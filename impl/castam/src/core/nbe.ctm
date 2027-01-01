@@ -7840,6 +7840,27 @@ unfoldNeutralGlobalApplication: (EvalCtx, SemVal) -> {
 }
 unfoldNeutralGlobalApplication = (ctx, val) => unfoldNeutralGlobalApp(ctx, val)
 
+neutralSpineArgumentDomains: (EvalCtx, SemVal, List(Pair(Int, SemVal))) -> {
+  frames: List(Maybe(List(SemVal))),
+  ctx: EvalCtx
+}
+neutralSpineArgumentDomains = (ctx, val, varTypes) =>
+  match (val) {
+    @SemNeutral(head, spine, gOpt, _) =>
+      let headTy = neutralHeadType(ctx, head, gOpt, varTypes) in
+      let doms = neutralSpineDomainsLoop(headTy.ctx, headTy.ty, spine) in
+      let mapped = mapList<DomainFrame, Maybe(List(SemVal))>(
+        doms.frames,
+        f =>
+          match (f) {
+            @DomainsKnown(ds) => Some(ds),
+            @DomainsUnknown => None
+          }
+      ) in
+      { frames = mapped, ctx = doms.ctx },
+    _ => { frames = [], ctx = ctx }
+  }
+
 semSameRepresentation: (EvalCtx, SemVal, SemVal) -> ConvertResult
 semSameRepresentation = (ctx, left0, right0) =>
   let lRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, left0)) {
@@ -8059,6 +8080,7 @@ export {
   convertCanonical,
   convertNeutral,
   unfoldNeutralGlobalApplication,
+  neutralSpineArgumentDomains,
   semSameRepresentation,
   typeCompat,
   substSem,

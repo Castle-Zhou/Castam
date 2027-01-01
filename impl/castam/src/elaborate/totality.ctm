@@ -1,0 +1,3293 @@
+M = import("std:map")
+Strings = import("std:string")
+@{ Span, Diagnostic } = import("frontend/span")
+@{
+  CoreDefKind,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listLenInt,
+  listGetInt,
+  lookupCoreDef
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemVal,
+  EvalCtx,
+  makeSemNeutralVar,
+  allocateSyntheticLevels
+} = import("core/value")
+@{ forceSem, evalCore, instantiatePiResult } = import("core/nbe")
+@{ kernelCheckTypeTermGlobals } = import("core/context")
+@{
+  ElabState,
+  ElabResult,
+  elabFail,
+  stateWithEvalCtx,
+  strMember
+} = import("elaborate/state")
+
+TotalRel = choice {
+  RelLess,
+  RelLeq,
+  RelUnknown
+}
+
+impl Eq(TotalRel) = {
+  eq = (a, b) =>
+    match (a) {
+      @RelLess =>
+        match (b) {
+          @RelLess => True,
+          _ => False
+        },
+      @RelLeq =>
+        match (b) {
+          @RelLeq => True,
+          _ => False
+        },
+      @RelUnknown =>
+        match (b) {
+          @RelUnknown => True,
+          _ => False
+        }
+    }
+}
+
+TotalFrame = {
+  relations: List(Pair(Int, TotalRel)),
+  callTarget: Maybe(String),
+  accBelowP: Bool,
+  constructor: Maybe(String)
+}
+
+TotalNode = {
+  key: String,
+  arity: Int,
+  binders: List(Binder),
+  inner: CoreTerm,
+  coverageOk: Bool,
+  initialOuterFrames: List(TotalFrame)
+}
+
+TotalFailure = {
+  reason: String,
+  caller: Maybe(String),
+  callee: Maybe(String),
+  callSpan: Maybe(Span),
+  parameterIndex: Maybe(Int),
+  parameterName: Maybe(String),
+  constructors: List(String)
+}
+
+TotalEdge = {
+  caller: String,
+  callee: String,
+  matrix: List(List(TotalRel)),
+  span: Maybe(Span),
+  contexts: List(List(String))
+}
+
+TotalityCtx = {
+  nodes: M.Map(String, TotalNode),
+  edges: List(TotalEdge),
+  globalEnv: GlobalEnv,
+  currentNode: Maybe(TotalNode),
+  failure: Maybe(TotalFailure),
+  nodeFailures: M.Map(String, TotalFailure),
+  groupRecordIds: M.Map(String, Bool),
+  definitionId: Maybe(String)
+}
+
+emptyFrame: TotalFrame = {
+  relations = [],
+  callTarget = None,
+  accBelowP = False,
+  constructor = None
+}
+
+totalRecordFailure: (TotalityCtx, TotalFailure) -> TotalityCtx
+totalRecordFailure = (tctx, fail) =>
+  let nextNodeFailures = match (tctx.currentNode) {
+    @Some(cur) =>
+      if M.member<String, TotalFailure>(tctx.nodeFailures, cur.key) then
+        tctx.nodeFailures
+      else
+        M.insert<String, TotalFailure>(tctx.nodeFailures, cur.key, fail),
+    @None => tctx.nodeFailures
+  } in
+  let nextFailure = match (tctx.failure) {
+    @Some(_) => tctx.failure,
+    @None => Some(fail)
+  } in
+  { ...tctx, failure = nextFailure, nodeFailures = nextNodeFailures }
+
+totalRelationBetterP: (TotalRel, TotalRel) -> Bool
+totalRelationBetterP = (cand, cur) =>
+  match (cand) {
+    @RelLess => cur != RelLess,
+    @RelLeq => cur == RelUnknown,
+    @RelUnknown => False
+  }
+
+totalFlattenApplication: CoreTerm -> { head: CoreTerm, args: List(CoreTerm) }
+totalFlattenApplication <- term =>
+  match (term) {
+    @AppGroup(fn, args, _) =>
+      let inner = totalFlattenApplication(fn) in
+      { head = inner.head, args = appendList<CoreTerm>(inner.args, args) },
+    _ => { head = term, args = [] }
+  }
+
+totalFlattenLambda: CoreTerm -> { binders: List(Binder), inner: CoreTerm }
+totalFlattenLambda <- term =>
+  match (term) {
+    @LamGroup(bs, body, _) =>
+      let inner = totalFlattenLambda(body) in
+      { binders = appendList<Binder>(bs, inner.binders), inner = inner.inner },
+    _ => { binders = [], inner = term }
+  }
+
+totalParameterFramesLoop: (List(Binder), Int, List(TotalFrame)) ->
+  List(TotalFrame)
+totalParameterFramesLoop <- (binders, pos, acc) =>
+  match (binders) {
+    @[] => acc,
+    @[_, ...rest] =>
+      let frame: TotalFrame = {
+        relations = [{ first = pos, second = RelLeq }],
+        callTarget = None,
+        accBelowP = False,
+        constructor = None
+      } in
+      totalParameterFramesLoop(rest, pos + 1, [frame, ...acc])
+  }
+
+totalParameterFrames: List(Binder) -> List(TotalFrame)
+totalParameterFrames = binders => totalParameterFramesLoop(binders, 0, [])
+
+totalTermRelations: (CoreTerm, List(TotalFrame)) -> List(Pair(Int, TotalRel))
+totalTermRelations <- (term, stack) =>
+  match (term) {
+    @Var(idx, _) =>
+      match (listGetInt<TotalFrame>(stack, idx)) {
+        @Some(frame) => frame.relations,
+        @None => []
+      },
+    @Coerce(inner, _, _) => totalTermRelations(inner, stack),
+    @Projection(obj, _, _) =>
+      mapList<Pair(Int, TotalRel), Pair(Int, TotalRel)>(
+        totalTermRelations(obj, stack),
+        p => { first = p.first, second = RelLess }
+      ),
+    @AppGroup(_, _, _) =>
+      let flat = totalFlattenApplication(term) in
+      match (flat.head) {
+        @Var(idx, _) =>
+          match (listGetInt<TotalFrame>(stack, idx)) {
+            @Some(frame) => if frame.accBelowP then frame.relations else [],
+            @None => []
+          },
+        _ => []
+      },
+    _ => []
+  }
+
+unwrapCoerces: CoreTerm -> CoreTerm
+unwrapCoerces <- term =>
+  match (term) {
+    @Coerce(inner, _, _) => unwrapCoerces(inner),
+    _ => term
+  }
+
+ProjCallTarget = {
+  target: String,
+  baseId: String,
+  field: String,
+  baseArgs: List(CoreTerm)
+}
+
+totalProjectionCallTarget: CoreTerm -> Maybe(ProjCallTarget)
+totalProjectionCallTarget = term =>
+  match (unwrapCoerces(term)) {
+    @Projection(obj, key, _) =>
+      let flat = totalFlattenApplication(obj) in
+      match (unwrapCoerces(flat.head)) {
+        @Global(baseId, _) =>
+          Some({
+            target = baseId + "." + key,
+            baseId = baseId,
+            field = key,
+            baseArgs = flat.args
+          }),
+        _ => None
+      },
+    _ => None
+  }
+
+CallTarget = choice {
+  CallNone,
+  CallProjection(ProjCallTarget),
+  CallGlobal(String),
+  CallInternal(String)
+}
+
+totalCallTarget: (CoreTerm, List(TotalFrame)) -> CallTarget
+totalCallTarget <- (term, stack) =>
+  match (totalProjectionCallTarget(term)) {
+    @Some(pt) => CallProjection(pt),
+    @None =>
+      match (term) {
+        @Coerce(inner, _, _) => totalCallTarget(inner, stack),
+        @Global(id, _) => CallGlobal(id),
+        @Var(idx, _) =>
+          match (listGetInt<TotalFrame>(stack, idx)) {
+            @Some(frame) =>
+              match (frame.callTarget) {
+                @Some(ct) => CallInternal(ct),
+                @None => CallNone
+              },
+            @None => CallNone
+          },
+        @AppGroup(fn, _, _) => totalCallTarget(fn, stack),
+        _ => CallNone
+      }
+  }
+
+totalTermAccBelowP: (CoreTerm, List(TotalFrame)) -> Bool
+totalTermAccBelowP <- (term, stack) =>
+  match (term) {
+    @Var(idx, _) =>
+      match (listGetInt<TotalFrame>(stack, idx)) {
+        @Some(frame) => frame.accBelowP,
+        @None => False
+      },
+    @Coerce(inner, _, _) => totalTermAccBelowP(inner, stack),
+    _ => False
+  }
+
+totalTermConstructorContexts: (CoreTerm, List(TotalFrame)) -> List(String)
+totalTermConstructorContexts <- (term, stack) =>
+  match (term) {
+    @Var(idx, _) =>
+      match (listGetInt<TotalFrame>(stack, idx)) {
+        @Some(frame) =>
+          match (frame.constructor) {
+            @Some(c) => [c],
+            @None => []
+          },
+        @None => []
+      },
+    @Coerce(inner, _, _) => totalTermConstructorContexts(inner, stack),
+    @Constructor(_, name, _, _, _) => [name],
+    @AppGroup(_, _, _) =>
+      let flat = totalFlattenApplication(term) in
+      match (flat.head) {
+        @Constructor(_, name, _, _, _) => [name],
+        @Var(idx, _) =>
+          match (listGetInt<TotalFrame>(stack, idx)) {
+            @Some(frame) =>
+              match (frame.constructor) {
+                @Some(c) => [c],
+                @None => []
+              },
+            @None => []
+          },
+        _ => []
+      },
+    _ => []
+  }
+
+dedupStrings: List(String) -> List(String)
+dedupStrings = xs =>
+  reverse<String>(
+    foldl<String, List(String)>(
+      xs,
+      [],
+      (acc, s) => if strMember(s, acc) then acc else [s, ...acc]
+    )
+  )
+
+totalCheckExternalGlobal: (TotalityCtx, String, Maybe(Span)) -> TotalityCtx
+totalCheckExternalGlobal = (tctx, id, span) =>
+  let caller = match (tctx.currentNode) {
+    @Some(n) => Some(n.key),
+    @None => None
+  } in
+  match (lookupCoreDef(tctx.globalEnv, id)) {
+    @None =>
+      totalRecordFailure(
+        tctx,
+        {
+          reason = "unknown-global",
+          caller = caller,
+          callee = Some(id),
+          callSpan = span,
+          parameterIndex = None,
+          parameterName = None,
+          constructors = []
+        }
+      ),
+    @Some(def) =>
+      if !def.pureP then
+        totalRecordFailure(
+          tctx,
+          {
+            reason = "impure-call",
+            caller = caller,
+            callee = Some(id),
+            callSpan = span,
+            parameterIndex = None,
+            parameterName = None,
+            constructors = []
+          }
+        )
+      else if !def.totalP then
+        totalRecordFailure(
+          tctx,
+          {
+            reason = "external-non-total",
+            caller = caller,
+            callee = Some(id),
+            callSpan = span,
+            parameterIndex = None,
+            parameterName = None,
+            constructors = []
+          }
+        )
+      else
+        tctx
+  }
+
+lookupRelPair: (List(Pair(Int, TotalRel)), Int) -> TotalRel
+lookupRelPair <- (rels, target) =>
+  match (rels) {
+    @[] => RelUnknown,
+    @[p, ...rest] =>
+      if p.first == target then p.second else lookupRelPair(rest, target)
+  }
+
+buildMatrixRowLoop: (List(Pair(Int, TotalRel)), Int, Int) -> List(TotalRel)
+buildMatrixRowLoop <- (rels, param, callerArity) =>
+  if param >= callerArity then
+    []
+  else
+    [
+      lookupRelPair(rels, param),
+      ...buildMatrixRowLoop(rels, param + 1, callerArity)
+    ]
+
+buildMatrixRowsLoop: (List(CoreTerm), List(TotalFrame), Int, Int, Int) ->
+  List(List(TotalRel))
+buildMatrixRowsLoop <- (args, stack, idx, targetArity, callerArity) =>
+  if idx >= targetArity then
+    []
+  else
+    let rels = match (listGetInt<CoreTerm>(args, idx)) {
+      @Some(arg) => totalTermRelations(arg, stack),
+      @None => []
+    } in
+    [
+      buildMatrixRowLoop(rels, 0, callerArity),
+      ...buildMatrixRowsLoop(args, stack, idx + 1, targetArity, callerArity)
+    ]
+
+totalMakeMatrix: (TotalityCtx, String, List(CoreTerm), List(TotalFrame)) ->
+  List(List(TotalRel))
+totalMakeMatrix = (tctx, targetKey, args, stack) =>
+  let targetArity = match (M.lookup<String, TotalNode>(tctx.nodes, targetKey)) {
+    @Some(n) => n.arity,
+    @None => listLenInt<CoreTerm>(args)
+  } in
+  let callerArity = match (tctx.currentNode) {
+    @Some(n) => n.arity,
+    @None => 0
+  } in
+  buildMatrixRowsLoop(args, stack, 0, targetArity, callerArity)
+
+totalRecordCall: (
+  TotalityCtx,
+  String,
+  List(CoreTerm),
+  List(TotalFrame),
+  Maybe(Span)
+) -> TotalityCtx
+totalRecordCall = (tctx, targetKey, args, stack, span) =>
+  match (M.lookup<String, TotalNode>(tctx.nodes, targetKey)) {
+    @None => totalCheckExternalGlobal(tctx, targetKey, span),
+    @Some(_) =>
+      let callerKey = match (tctx.currentNode) {
+        @Some(n) => n.key,
+        @None => ""
+      } in
+      let matrix = totalMakeMatrix(tctx, targetKey, args, stack) in
+      let contexts = mapList<CoreTerm, List(String)>(
+        args,
+        a => dedupStrings(totalTermConstructorContexts(a, stack))
+      ) in
+      let edge: TotalEdge = {
+        caller = callerKey,
+        callee = targetKey,
+        matrix = matrix,
+        span = span,
+        contexts = contexts
+      } in
+      { ...tctx, edges = [edge, ...tctx.edges] }
+  }
+
+totalImplRecordEntries: Maybe(CoreTerm) ->
+  Maybe({ leadingBinders: List(Binder), entries: List(RecordEntry) })
+totalImplRecordEntries = bodyOpt =>
+  match (bodyOpt) {
+    @None => None,
+    @Some(body) =>
+      let flat = totalFlattenLambda(body) in
+      match (flat.inner) {
+        @RecordValue(entries, _) =>
+          let hasLam = foldl<RecordEntry, Bool>(
+            entries,
+            False,
+            (acc, e) =>
+              acc
+                || match (e.value) {
+                  @LamGroup(_, _, _) => True,
+                  _ => False
+                }
+          ) in
+          if hasLam then
+            Some({ leadingBinders = flat.binders, entries = entries })
+          else
+            None,
+        _ => None
+      }
+  }
+
+totalCollectTermGroupDictIdsLoop: (
+  CoreTerm,
+  M.Map(String, Bool),
+  List(String)
+) -> List(String)
+totalCollectTermGroupDictIdsLoop <- (node, groupIds, acc) =>
+  match (node) {
+    @Global(id, _) =>
+      if M.member<String, Bool>(groupIds, id) && !strMember(id, acc) then
+        [id, ...acc]
+      else
+        acc,
+    @Coerce(inner, _, _) =>
+      totalCollectTermGroupDictIdsLoop(inner, groupIds, acc),
+    @AppGroup(fn, args, _) =>
+      let a1 = totalCollectTermGroupDictIdsLoop(fn, groupIds, acc) in
+      foldl<CoreTerm, List(String)>(
+        args,
+        a1,
+        (a, arg) => totalCollectTermGroupDictIdsLoop(arg, groupIds, a)
+      ),
+    @Projection(obj, _, _) =>
+      totalCollectTermGroupDictIdsLoop(obj, groupIds, acc),
+    _ => acc
+  }
+
+totalCollectTermGroupDictIds: (CoreTerm, M.Map(String, Bool)) -> List(String)
+totalCollectTermGroupDictIds = (term, groupIds) =>
+  reverse<String>(totalCollectTermGroupDictIdsLoop(term, groupIds, []))
+
+takeListTot: <A: Type>(List(A), Int) -> List(A)
+takeListTot <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    []
+  else
+    match (xs) {
+      @[] => [],
+      @[h, ...t] => [h, ...takeListTot<A>(t, n - 1)]
+    }
+
+dropListTot: <A: Type>(List(A), Int) -> List(A)
+dropListTot <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    xs
+  else
+    match (xs) {
+      @[] => [],
+      @[_, ...t] => dropListTot<A>(t, n - 1)
+    }
+
+MethodSelectorBeta = {
+  dictTerm: CoreTerm,
+  field: String,
+  extraArgs: List(CoreTerm),
+  callArgs: List(CoreTerm)
+}
+
+filterOutPosLoop: <A: Type>(List(A), Int, Int) -> List(A)
+filterOutPosLoop <- <A: Type>(xs, cur, skip) =>
+  match (xs) {
+    @[] => [],
+    @[h, ...t] =>
+      if cur == skip then
+        filterOutPosLoop<A>(t, cur + 1, skip)
+      else
+        [h, ...filterOutPosLoop<A>(t, cur + 1, skip)]
+  }
+
+totalMethodSelectorBetaRedex: (CoreTerm, List(CoreTerm)) ->
+  Maybe(MethodSelectorBeta)
+totalMethodSelectorBetaRedex = (fn, args) =>
+  match (fn) {
+    @LamGroup(lbinders, @Projection(@Var(vidx, _), field, _), _) =>
+      let nb = listLenInt<Binder>(lbinders) in
+      let pos = nb - 1 - vidx in
+      if pos >= 0 && pos < nb && listLenInt<CoreTerm>(args) >= nb then
+        match (listGetInt<CoreTerm>(args, pos)) {
+          @Some(dictTerm) =>
+            Some({
+              dictTerm = dictTerm,
+              field = field,
+              extraArgs = filterOutPosLoop<CoreTerm>(
+                takeListTot<CoreTerm>(args, nb),
+                0,
+                pos
+              ),
+              callArgs = dropListTot<CoreTerm>(args, nb)
+            }),
+          @None => None
+        }
+      else
+        None,
+    _ => None
+  }
+
+CalledSpec = { field: String, outerIndices: List(Int) }
+
+eqIntList: (List(Int), List(Int)) -> Bool
+eqIntList <- (xs, ys) =>
+  match (xs) {
+    @[] =>
+      match (ys) {
+        @[] => True,
+        _ => False
+      },
+    @[x, ...xr] =>
+      match (ys) {
+        @[] => False,
+        @[y, ...yr] => x == y && eqIntList(xr, yr)
+      }
+  }
+
+hasCalledSpec: (List(CalledSpec), CalledSpec) -> Bool
+hasCalledSpec <- (xs, target) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] =>
+      if x.field == target.field
+        && eqIntList(x.outerIndices, target.outerIndices) then
+        True
+      else
+        hasCalledSpec(rest, target)
+  }
+
+assocIntInt: (List(Pair(Int, Int)), Int) -> Maybe(Int)
+assocIntInt <- (pairs, key) =>
+  match (pairs) {
+    @[] => None,
+    @[p, ...rest] =>
+      if p.first == key then Some(p.second) else assocIntInt(rest, key)
+  }
+
+FwdState = { safeP: Bool, calledSpecs: List(CalledSpec) }
+
+lessOuterParamLoop: (List(Pair(Int, TotalRel)), List(Pair(Int, Int))) ->
+  Maybe(Int)
+lessOuterParamLoop <- (rels, paramMap) =>
+  match (rels) {
+    @[] => None,
+    @[r, ...rest] =>
+      if r.second == RelLess then
+        match (assocIntInt(paramMap, r.first)) {
+          @Some(outerIdx) => Some(outerIdx),
+          @None => lessOuterParamLoop(rest, paramMap)
+        }
+      else
+        lessOuterParamLoop(rest, paramMap)
+  }
+
+leOuterParamLoop: (List(Pair(Int, TotalRel)), List(Pair(Int, Int))) -> Bool
+leOuterParamLoop <- (rels, paramMap) =>
+  match (rels) {
+    @[] => False,
+    @[r, ...rest] =>
+      if (r.second == RelLess || r.second == RelLeq)
+        && isSome(assocIntInt(paramMap, r.first)) then
+        True
+      else
+        leOuterParamLoop(rest, paramMap)
+  }
+
+mapDirectProjArgsLoop: (
+  List(CoreTerm),
+  List(TotalFrame),
+  List(Pair(Int, Int)),
+  List(Int)
+) -> Maybe(List(Int))
+mapDirectProjArgsLoop <- (args, stack, paramMap, revAcc) =>
+  match (args) {
+    @[] => Some(reverse<Int>(revAcc)),
+    @[a, ...rest] =>
+      match (lessOuterParamLoop(totalTermRelations(a, stack), paramMap)) {
+        @Some(outerIdx) =>
+          mapDirectProjArgsLoop(rest, stack, paramMap, [outerIdx, ...revAcc]),
+        @None => None
+      }
+  }
+
+dictVarP: (CoreTerm, List(TotalFrame), Int) -> Bool
+dictVarP = (term, stack, dictLevel) =>
+  match (term) {
+    @Var(idx, _) => idx == listLenInt<TotalFrame>(stack) - 1 - dictLevel,
+    _ => False
+  }
+
+repeatEmptyFrames: (Int, List(TotalFrame)) -> List(TotalFrame)
+repeatEmptyFrames <- (n, stack) =>
+  if n <= 0 then stack else repeatEmptyFrames(n - 1, [emptyFrame, ...stack])
+
+repeatSubRelFrames: (Int, List(Pair(Int, TotalRel)), List(TotalFrame)) ->
+  List(TotalFrame)
+repeatSubRelFrames <- (n, subRels, stack) =>
+  if n <= 0 then
+    stack
+  else
+    let fr: TotalFrame = {
+      relations = subRels,
+      callTarget = None,
+      accBelowP = False,
+      constructor = None
+    } in
+    repeatSubRelFrames(n - 1, subRels, [fr, ...stack])
+
+mutual {
+  fwdWalkList: (
+    List(CoreTerm),
+    List(TotalFrame),
+    Int,
+    Maybe(String),
+    Int,
+    List(Pair(Int, Int)),
+    FwdState
+  ) -> FwdState
+  fwdWalkList <- (terms, stack, dictLvl, selfId, activeArity, pMap, st) =>
+    if !st.safeP then
+      st
+    else
+      match (terms) {
+        @[] => st,
+        @[t, ...rest] =>
+          let st1 = fwdWalkTerm(
+            t,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkList(rest, stack, dictLvl, selfId, activeArity, pMap, st1)
+      }
+
+  fwdWalkBinders: (
+    List(Binder),
+    List(TotalFrame),
+    Int,
+    Maybe(String),
+    Int,
+    List(Pair(Int, Int)),
+    FwdState
+  ) -> { stack: List(TotalFrame), st: FwdState }
+  fwdWalkBinders <- (binders, stack, dictLvl, selfId, activeArity, pMap, st) =>
+    if !st.safeP then
+      { stack = stack, st = st }
+    else
+      match (binders) {
+        @[] => { stack = stack, st = st },
+        @[b, ...rest] =>
+          let st1 = fwdWalkTerm(
+            b.type,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkBinders(
+            rest,
+            [emptyFrame, ...stack],
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          )
+      }
+
+  fwdWalkKeys: (
+    List(Key),
+    List(TotalFrame),
+    Int,
+    Maybe(String),
+    Int,
+    List(Pair(Int, Int)),
+    FwdState
+  ) -> FwdState
+  fwdWalkKeys <- (keys, stack, dictLvl, selfId, activeArity, pMap, st) =>
+    if !st.safeP then
+      st
+    else
+      match (keys) {
+        @[] => st,
+        @[k, ...rest] =>
+          let st1 = fwdWalkTerm(
+            k.type,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkKeys(
+            rest,
+            [emptyFrame, ...stack],
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          )
+      }
+
+  fwdWalkSelfArgs: (
+    List(CoreTerm),
+    Int,
+    List(TotalFrame),
+    Int,
+    Maybe(String),
+    Int,
+    List(Pair(Int, Int)),
+    FwdState
+  ) -> FwdState
+  fwdWalkSelfArgs <- (
+    args,
+    pos,
+    stack,
+    dictLvl,
+    selfId,
+    activeArity,
+    pMap,
+    st
+  ) =>
+    if !st.safeP then
+      st
+    else
+      match (args) {
+        @[] => st,
+        @[a, ...rest] =>
+          let st1 = if pos == dictLvl then
+            st
+          else
+            let stW = fwdWalkTerm(
+              a,
+              stack,
+              dictLvl,
+              selfId,
+              activeArity,
+              pMap,
+              st
+            ) in
+            if stW.safeP && isSome(assocIntInt(pMap, pos)) then
+              if leOuterParamLoop(totalTermRelations(a, stack), pMap) then
+                stW
+              else
+                { ...stW, safeP = False }
+            else
+              stW in
+          fwdWalkSelfArgs(
+            rest,
+            pos + 1,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          )
+      }
+
+  fwdWalkCaseAlts: (
+    List(CaseAlternative),
+    List(Pair(Int, TotalRel)),
+    List(TotalFrame),
+    Int,
+    Maybe(String),
+    Int,
+    List(Pair(Int, Int)),
+    FwdState
+  ) -> FwdState
+  fwdWalkCaseAlts <- (
+    alts,
+    scrRels,
+    stack,
+    dictLvl,
+    selfId,
+    activeArity,
+    pMap,
+    st
+  ) =>
+    if !st.safeP then
+      st
+    else
+      match (alts) {
+        @[] => st,
+        @[alt, ...rest] =>
+          let st1 = if alt.isImpossible then
+            st
+          else
+            match (alt.body) {
+              @None => st,
+              @Some(body) =>
+                let subRels = mapList<Pair(Int, TotalRel), Pair(Int, TotalRel)>(
+                  scrRels,
+                  p => { first = p.first, second = RelLess }
+                ) in
+                let stIdx = repeatEmptyFrames(
+                  listLenInt<Binder>(alt.indexBinders),
+                  stack
+                ) in
+                let stPay = repeatSubRelFrames(
+                  listLenInt<Binder>(alt.binders),
+                  subRels,
+                  stIdx
+                ) in
+                fwdWalkTerm(body, stPay, dictLvl, selfId, activeArity, pMap, st)
+            } in
+          fwdWalkCaseAlts(
+            rest,
+            scrRels,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          )
+      }
+
+  fwdWalkTerm: (
+    CoreTerm,
+    List(TotalFrame),
+    Int,
+    Maybe(String),
+    Int,
+    List(Pair(Int, Int)),
+    FwdState
+  ) -> FwdState
+  fwdWalkTerm <- (term, stack, dictLvl, selfId, activeArity, pMap, st) =>
+    if !st.safeP then
+      st
+    else
+      match (term) {
+        @Var(_, _) =>
+          if dictVarP(term, stack, dictLvl) then
+            { ...st, safeP = False }
+          else
+            st,
+        @Global(_, _) => st,
+        @Literal(_, _) => st,
+        @Meta(_, _) => st,
+        @Universe(lvl, _) =>
+          fwdWalkTerm(lvl, stack, dictLvl, selfId, activeArity, pMap, st),
+        @PiGroup(bs, res, _, _, _, _) =>
+          let br = fwdWalkBinders(
+            bs,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkTerm(res, br.stack, dictLvl, selfId, activeArity, pMap, br.st),
+        @LamGroup(bs, body, _) =>
+          let br = fwdWalkBinders(
+            bs,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkTerm(
+            body,
+            br.stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            br.st
+          ),
+        @AppGroup(_, _, _) =>
+          let flat = totalFlattenApplication(term) in
+          let fn = flat.head in
+          let args = flat.args in
+          let directProj: Maybe({
+            field: String,
+            extraArgs: List(CoreTerm),
+            projArgs: List(CoreTerm)
+          }) = match (fn) {
+            @Projection(obj, field, _) =>
+              if dictVarP(obj, stack, dictLvl) then
+                Some({ field = field, extraArgs = [], projArgs = args })
+              else
+                None,
+            _ =>
+              match (totalMethodSelectorBetaRedex(fn, args)) {
+                @Some(beta) =>
+                  if dictVarP(beta.dictTerm, stack, dictLvl) then
+                    Some({
+                      field = beta.field,
+                      extraArgs = beta.extraArgs,
+                      projArgs = beta.callArgs
+                    })
+                  else
+                    None,
+                @None => None
+              }
+          } in
+          match (directProj) {
+            @Some(dp) =>
+              let st1 = fwdWalkList(
+                dp.extraArgs,
+                stack,
+                dictLvl,
+                selfId,
+                activeArity,
+                pMap,
+                st
+              ) in
+              let st2 = fwdWalkList(
+                dp.projArgs,
+                stack,
+                dictLvl,
+                selfId,
+                activeArity,
+                pMap,
+                st1
+              ) in
+              if !st2.safeP then
+                st2
+              else
+                match (mapDirectProjArgsLoop(dp.projArgs, stack, pMap, [])) {
+                  @Some(mapped) =>
+                    if listLenInt<Int>(mapped) > 0 then
+                      let spec: CalledSpec = {
+                        field = dp.field,
+                        outerIndices = mapped
+                      } in
+                      if hasCalledSpec(st2.calledSpecs, spec) then
+                        st2
+                      else
+                        { ...st2, calledSpecs = [spec, ...st2.calledSpecs] }
+                    else
+                      { ...st2, safeP = False },
+                  @None => { ...st2, safeP = False }
+                },
+            @None =>
+              let isSelfCall = match (selfId) {
+                @Some(sid) =>
+                  match (fn) {
+                    @Global(gid, _) =>
+                      gid == sid
+                        && listLenInt<CoreTerm>(args) == activeArity
+                        && match (listGetInt<CoreTerm>(args, dictLvl)) {
+                          @Some(da) => dictVarP(da, stack, dictLvl),
+                          @None => False
+                        },
+                    _ => False
+                  },
+                @None => False
+              } in
+              if isSelfCall then
+                fwdWalkSelfArgs(
+                  args,
+                  0,
+                  stack,
+                  dictLvl,
+                  selfId,
+                  activeArity,
+                  pMap,
+                  st
+                )
+              else
+                let st1 = fwdWalkTerm(
+                  fn,
+                  stack,
+                  dictLvl,
+                  selfId,
+                  activeArity,
+                  pMap,
+                  st
+                ) in
+                fwdWalkList(
+                  args,
+                  stack,
+                  dictLvl,
+                  selfId,
+                  activeArity,
+                  pMap,
+                  st1
+                )
+          },
+        @RecordType(ks, _) =>
+          fwdWalkKeys(ks, stack, dictLvl, selfId, activeArity, pMap, st),
+        @RecordValue(entries, _) =>
+          fwdWalkList(
+            mapList<RecordEntry, CoreTerm>(entries, e => e.value),
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ),
+        @Projection(obj, _, _) =>
+          fwdWalkTerm(obj, stack, dictLvl, selfId, activeArity, pMap, st),
+        @Let(b, val, body, _) =>
+          let st1 = fwdWalkTerm(
+            val,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let st2 = fwdWalkTerm(
+            b.type,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ) in
+          let fr: TotalFrame = {
+            relations = totalTermRelations(val, stack),
+            callTarget = None,
+            accBelowP = False,
+            constructor = None
+          } in
+          fwdWalkTerm(
+            body,
+            [fr, ...stack],
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st2
+          ),
+        @Choice(_, specs, _) =>
+          foldl<ConstructorSpec, FwdState>(
+            specs,
+            st,
+            (s, sp) =>
+              fwdWalkList(
+                sp.payloadTypes,
+                stack,
+                dictLvl,
+                selfId,
+                activeArity,
+                pMap,
+                s
+              )
+          ),
+        @Constructor(owner, _, _, payloads, _) =>
+          let st1 = fwdWalkTerm(
+            owner,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkList(payloads, stack, dictLvl, selfId, activeArity, pMap, st1),
+        @Case(scrut, _, _, _, branches, _) =>
+          let st1 = fwdWalkTerm(
+            scrut,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let scrRels = totalTermRelations(scrut, stack) in
+          fwdWalkCaseAlts(
+            branches,
+            scrRels,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ),
+        @RecGroup(entries, _) =>
+          let st1 = fwdWalkList(
+            mapList<RecEntry, CoreTerm>(entries, e => e.type),
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let stExt = repeatEmptyFrames(listLenInt<RecEntry>(entries), stack) in
+          fwdWalkList(
+            mapList<RecEntry, CoreTerm>(entries, e => e.body),
+            stExt,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ),
+        @Newtype(_, u, _) =>
+          fwdWalkTerm(u, stack, dictLvl, selfId, activeArity, pMap, st),
+        @Coerce(inner, _, _) =>
+          fwdWalkTerm(inner, stack, dictLvl, selfId, activeArity, pMap, st),
+        @MultiplicityType(_, ty, _) =>
+          fwdWalkTerm(ty, stack, dictLvl, selfId, activeArity, pMap, st),
+        @CoreRefl(ty, v, _) =>
+          let st1 = fwdWalkTerm(
+            ty,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          fwdWalkTerm(v, stack, dictLvl, selfId, activeArity, pMap, st1),
+        @Rewrite(m, p, v, _) =>
+          let st1 = fwdWalkTerm(
+            m,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let st2 = fwdWalkTerm(
+            p,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ) in
+          fwdWalkTerm(v, stack, dictLvl, selfId, activeArity, pMap, st2),
+        @CoreAcc(tys, rel, idxs, _) =>
+          let st1 = fwdWalkList(
+            tys,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let st2 = fwdWalkTerm(
+            rel,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ) in
+          fwdWalkList(idxs, stack, dictLvl, selfId, activeArity, pMap, st2),
+        @CoreAccIntro(tys, rel, idxs, below, _) =>
+          let st1 = fwdWalkList(
+            tys,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let st2 = fwdWalkTerm(
+            rel,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ) in
+          let st3 = fwdWalkList(
+            idxs,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st2
+          ) in
+          fwdWalkTerm(below, stack, dictLvl, selfId, activeArity, pMap, st3),
+        @WfRec(ev, step, idxs, _) =>
+          let st1 = fwdWalkTerm(
+            ev,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st
+          ) in
+          let st2 = fwdWalkTerm(
+            step,
+            stack,
+            dictLvl,
+            selfId,
+            activeArity,
+            pMap,
+            st1
+          ) in
+          fwdWalkList(idxs, stack, dictLvl, selfId, activeArity, pMap, st2)
+      }
+}
+
+findRecordEntryByName: (List(RecordEntry), String) -> Maybe(RecordEntry)
+findRecordEntryByName <- (entries, name) =>
+  match (entries) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.name == name then Some(e) else findRecordEntryByName(rest, name)
+  }
+
+makeMethodParamMapLoop: (Int, Int, Int) -> List(Pair(Int, Int))
+makeMethodParamMapLoop <- (nLeading, j, nMethod) =>
+  if j >= nMethod then
+    []
+  else
+    [
+      { first = nLeading + j, second = j },
+      ...makeMethodParamMapLoop(nLeading, j + 1, nMethod)
+    ]
+
+analyzeHelperDelegationArgsLoop: (
+  List(CoreTerm),
+  Int,
+  Int,
+  Int,
+  Maybe(Int),
+  List(Pair(Int, Int)),
+  Bool
+) -> { ok: Bool, dictPos: Maybe(Int), paramMap: List(Pair(Int, Int)) }
+analyzeHelperDelegationArgsLoop <- (
+  args,
+  pos,
+  outerDictIdx,
+  nMethod,
+  dictPos,
+  revMap,
+  ok
+) =>
+  match (args) {
+    @[] => {
+      ok = ok,
+      dictPos = dictPos,
+      paramMap = reverse<Pair(Int, Int)>(revMap)
+    },
+    @[a, ...rest] =>
+      match (a) {
+        @Var(vidx, _) =>
+          if vidx == outerDictIdx then
+            if isSome(dictPos) then
+              analyzeHelperDelegationArgsLoop(
+                rest,
+                pos + 1,
+                outerDictIdx,
+                nMethod,
+                dictPos,
+                revMap,
+                False
+              )
+            else
+              analyzeHelperDelegationArgsLoop(
+                rest,
+                pos + 1,
+                outerDictIdx,
+                nMethod,
+                Some(pos),
+                revMap,
+                ok
+              )
+          else if vidx < nMethod then
+            analyzeHelperDelegationArgsLoop(
+              rest,
+              pos + 1,
+              outerDictIdx,
+              nMethod,
+              dictPos,
+              [{ first = pos, second = nMethod - 1 - vidx }, ...revMap],
+              ok
+            )
+          else
+            analyzeHelperDelegationArgsLoop(
+              rest,
+              pos + 1,
+              outerDictIdx,
+              nMethod,
+              dictPos,
+              revMap,
+              ok
+            ),
+        _ =>
+          analyzeHelperDelegationArgsLoop(
+            rest,
+            pos + 1,
+            outerDictIdx,
+            nMethod,
+            dictPos,
+            revMap,
+            ok
+          )
+      }
+  }
+
+totalVerifyStructuralDictForwarding: (GlobalEnv, String, String, Int) -> {
+  ok: Bool,
+  calledSpecs: List(CalledSpec)
+}
+totalVerifyStructuralDictForwarding = (globalEnv, baseId, field, dictArgIdx) =>
+  match (lookupCoreDef(globalEnv, baseId)) {
+    @None => { ok = False, calledSpecs = [] },
+    @Some(baseDef) =>
+      if !baseDef.pureP || !baseDef.totalP then
+        { ok = False, calledSpecs = [] }
+      else
+        match (totalImplRecordEntries(baseDef.body)) {
+          @None => { ok = False, calledSpecs = [] },
+          @Some(rec) =>
+            let nLeading = listLenInt<Binder>(rec.leadingBinders) in
+            if dictArgIdx < 0 || dictArgIdx >= nLeading then
+              { ok = False, calledSpecs = [] }
+            else
+              match (findRecordEntryByName(rec.entries, field)) {
+                @None => { ok = False, calledSpecs = [] },
+                @Some(entry) =>
+                  let flat = totalFlattenLambda(entry.value) in
+                  let methodBinders = flat.binders in
+                  let methodBody = flat.inner in
+                  let nMethod = listLenInt<Binder>(methodBinders) in
+                  let allBinders = appendList<Binder>(
+                    rec.leadingBinders,
+                    methodBinders
+                  ) in
+                  let defaultActive = {
+                    binders = allBinders,
+                    body = methodBody,
+                    selfId = None,
+                    dictLvl = dictArgIdx,
+                    paramMap = makeMethodParamMapLoop(nLeading, 0, nMethod)
+                  } in
+                  let active: {
+                    binders: List(Binder),
+                    body: CoreTerm,
+                    selfId: Maybe(String),
+                    dictLvl: Int,
+                    paramMap: List(Pair(Int, Int))
+                  } = match (methodBody) {
+                    @AppGroup(_, _, _) =>
+                      let hf = totalFlattenApplication(methodBody) in
+                      match (hf.head) {
+                        @Global(hid, _) =>
+                          match (lookupCoreDef(globalEnv, hid)) {
+                            @Some(hdef) =>
+                              if hdef.pureP && hdef.totalP then
+                                match (hdef.body) {
+                                  @Some(hbRaw) =>
+                                    let hflat = totalFlattenLambda(hbRaw) in
+                                    if listLenInt<CoreTerm>(hf.args)
+                                      == listLenInt<Binder>(hflat.binders) then
+                                      let outerDictIdx = nLeading
+                                        + nMethod
+                                        - 1
+                                        - dictArgIdx in
+                                      let an = analyzeHelperDelegationArgsLoop(
+                                        hf.args,
+                                        0,
+                                        outerDictIdx,
+                                        nMethod,
+                                        None,
+                                        [],
+                                        True
+                                      ) in
+                                      if an.ok then
+                                        match (an.dictPos) {
+                                          @Some(dp) => {
+                                            binders = hflat.binders,
+                                            body = hflat.inner,
+                                            selfId = Some(hid),
+                                            dictLvl = dp,
+                                            paramMap = an.paramMap
+                                          },
+                                          @None => defaultActive
+                                        }
+                                      else
+                                        defaultActive
+                                    else
+                                      defaultActive,
+                                  @None => defaultActive
+                                }
+                              else
+                                defaultActive,
+                            @None => defaultActive
+                          },
+                        _ => defaultActive
+                      },
+                    _ => defaultActive
+                  } in
+                  let initSt: FwdState = { safeP = True, calledSpecs = [] } in
+                  let finalSt = fwdWalkTerm(
+                    active.body,
+                    totalParameterFrames(active.binders),
+                    active.dictLvl,
+                    active.selfId,
+                    listLenInt<Binder>(active.binders),
+                    active.paramMap,
+                    initSt
+                  ) in
+                  if finalSt.safeP then
+                    {
+                      ok = True,
+                      calledSpecs = reverse<CalledSpec>(finalSt.calledSpecs)
+                    }
+                  else
+                    { ok = False, calledSpecs = [] }
+              }
+        }
+  }
+
+totalDecomposeDictArg: (CoreTerm, M.Map(String, Bool)) ->
+  Maybe({ memberId: String, leadingArgs: List(CoreTerm) })
+totalDecomposeDictArg = (term, groupIds) =>
+  match (term) {
+    @Global(id, _) =>
+      if M.member<String, Bool>(groupIds, id) then
+        Some({ memberId = id, leadingArgs = [] })
+      else
+        None,
+    @AppGroup(_, _, _) =>
+      let flat = totalFlattenApplication(term) in
+      match (flat.head) {
+        @Global(id, _) =>
+          if M.member<String, Bool>(groupIds, id) then
+            Some({ memberId = id, leadingArgs = flat.args })
+          else
+            None,
+        _ => None
+      },
+    _ => None
+  }
+
+combineInnerCalledSpecsLoop: (
+  GlobalEnv,
+  String,
+  Int,
+  List(CalledSpec),
+  List(CalledSpec)
+) -> { ok: Bool, specs: List(CalledSpec) }
+combineInnerCalledSpecsLoop <- (
+  globalEnv,
+  innerId,
+  iidx,
+  calledSpecs,
+  revAcc
+) =>
+  match (calledSpecs) {
+    @[] => { ok = True, specs = reverse<CalledSpec>(revAcc) },
+    @[spec, ...rest] =>
+      let v = totalVerifyStructuralDictForwarding(
+        globalEnv,
+        innerId,
+        spec.field,
+        iidx
+      ) in
+      if !v.ok then
+        { ok = False, specs = [] }
+      else
+        let nextAcc = foldl<CalledSpec, List(CalledSpec)>(
+          v.calledSpecs,
+          revAcc,
+          (acc, ss) =>
+            let mapped = mapList<Int, Int>(
+              ss.outerIndices,
+              si =>
+                match (listGetInt<Int>(spec.outerIndices, si)) {
+                  @Some(oi) => oi,
+                  @None => 0
+                }
+            ) in
+            [{ field = ss.field, outerIndices = mapped }, ...acc]
+        ) in
+        combineInnerCalledSpecsLoop(globalEnv, innerId, iidx, rest, nextAcc)
+  }
+
+checkInnerDictArgsLoop: (
+  GlobalEnv,
+  M.Map(String, Bool),
+  String,
+  List(CoreTerm),
+  Int,
+  List(CalledSpec),
+  List(Pair(Int, List(CalledSpec)))
+) -> { ok: Bool, work: List(Pair(Int, List(CalledSpec))) }
+checkInnerDictArgsLoop <- (
+  globalEnv,
+  groupIds,
+  innerId,
+  innerArgs,
+  iidx,
+  calledSpecs,
+  revWork
+) =>
+  match (innerArgs) {
+    @[] => { ok = True, work = revWork },
+    @[iarg, ...rest] =>
+      if listLenInt<String>(totalCollectTermGroupDictIds(iarg, groupIds))
+        > 0 then
+        let c = combineInnerCalledSpecsLoop(
+          globalEnv,
+          innerId,
+          iidx,
+          calledSpecs,
+          []
+        ) in
+        if !c.ok then
+          { ok = False, work = [] }
+        else
+          checkInnerDictArgsLoop(
+            globalEnv,
+            groupIds,
+            innerId,
+            rest,
+            iidx + 1,
+            calledSpecs,
+            [{ first = iidx, second = c.specs }, ...revWork]
+          )
+      else
+        checkInnerDictArgsLoop(
+          globalEnv,
+          groupIds,
+          innerId,
+          rest,
+          iidx + 1,
+          calledSpecs,
+          revWork
+        )
+  }
+
+lookupWorkByIdx: (List(Pair(Int, List(CalledSpec))), Int) ->
+  Maybe(List(CalledSpec))
+lookupWorkByIdx <- (work, idx) =>
+  match (work) {
+    @[] => None,
+    @[w, ...rest] =>
+      if w.first == idx then Some(w.second) else lookupWorkByIdx(rest, idx)
+  }
+
+mutual {
+  totalWalkList: (TotalityCtx, List(CoreTerm), List(TotalFrame)) -> TotalityCtx
+  totalWalkList <- (tctx, terms, stack) =>
+    match (terms) {
+      @[] => tctx,
+      @[t, ...rest] => totalWalkList(totalWalkTerm(tctx, t, stack), rest, stack)
+    }
+
+  totalWalkBinderList: (TotalityCtx, List(Binder), List(TotalFrame)) -> {
+    tctx: TotalityCtx,
+    stack: List(TotalFrame)
+  }
+  totalWalkBinderList <- (tctx, binders, stack) =>
+    match (binders) {
+      @[] => { tctx = tctx, stack = stack },
+      @[b, ...rest] =>
+        let t1 = totalWalkTerm(tctx, b.type, stack) in
+        totalWalkBinderList(t1, rest, [emptyFrame, ...stack])
+    }
+
+  totalWalkKeys: (TotalityCtx, List(Key), List(TotalFrame)) -> TotalityCtx
+  totalWalkKeys <- (tctx, keys, stack) =>
+    match (keys) {
+      @[] => tctx,
+      @[k, ...rest] =>
+        let t1 = totalWalkTerm(tctx, k.type, stack) in
+        totalWalkKeys(t1, rest, [emptyFrame, ...stack])
+    }
+
+  totalWalkForwardedInnerArgsLoop: (
+    TotalityCtx,
+    List(CoreTerm),
+    Int,
+    List(Pair(Int, List(CalledSpec))),
+    List(CoreTerm),
+    List(TotalFrame),
+    Maybe(Span)
+  ) -> TotalityCtx
+  totalWalkForwardedInnerArgsLoop <- (
+    tctx,
+    innerArgs,
+    iidx,
+    work,
+    outerArgs,
+    stack,
+    span
+  ) =>
+    match (innerArgs) {
+      @[] => tctx,
+      @[iarg, ...rest] =>
+        let t1 = match (lookupWorkByIdx(work, iidx)) {
+          @Some(specs) =>
+            let r = totalWalkForwardedDictArg(
+              tctx,
+              iarg,
+              specs,
+              outerArgs,
+              stack,
+              span
+            ) in
+            if r.handled then r.tctx else totalWalkTerm(r.tctx, iarg, stack),
+          @None => totalWalkTerm(tctx, iarg, stack)
+        } in
+        totalWalkForwardedInnerArgsLoop(
+          t1,
+          rest,
+          iidx + 1,
+          work,
+          outerArgs,
+          stack,
+          span
+        )
+    }
+
+  totalWalkForwardedDictArg: (
+    TotalityCtx,
+    CoreTerm,
+    List(CalledSpec),
+    List(CoreTerm),
+    List(TotalFrame),
+    Maybe(Span)
+  ) -> { handled: Bool, tctx: TotalityCtx }
+  totalWalkForwardedDictArg <- (
+    tctx,
+    barg,
+    calledSpecs,
+    outerArgs,
+    stack,
+    span
+  ) =>
+    match (totalDecomposeDictArg(barg, tctx.groupRecordIds)) {
+      @Some(dec) =>
+        let t1 = totalWalkList(tctx, dec.leadingArgs, stack) in
+        let t2 = foldl<CalledSpec, TotalityCtx>(
+          calledSpecs,
+          t1,
+          (tc, spec) =>
+            let memberTarget = dec.memberId + "." + spec.field in
+            if M.member<String, TotalNode>(tc.nodes, memberTarget) then
+              let mappedArgs = mapList<Int, CoreTerm>(
+                spec.outerIndices,
+                idx =>
+                  match (listGetInt<CoreTerm>(outerArgs, idx)) {
+                    @Some(a) => a,
+                    @None => Var(0, None)
+                  }
+              ) in
+              totalRecordCall(
+                tc,
+                memberTarget,
+                appendList<CoreTerm>(dec.leadingArgs, mappedArgs),
+                stack,
+                span
+              )
+            else
+              tc
+        ) in
+        { handled = True, tctx = t2 },
+      @None =>
+        match (barg) {
+          @AppGroup(_, _, _) =>
+            if listLenInt<String>(
+              totalCollectTermGroupDictIds(barg, tctx.groupRecordIds)
+            )
+              > 0 then
+              let flat = totalFlattenApplication(barg) in
+              match (flat.head) {
+                @Global(innerId, _) =>
+                  let chk = checkInnerDictArgsLoop(
+                    tctx.globalEnv,
+                    tctx.groupRecordIds,
+                    innerId,
+                    flat.args,
+                    0,
+                    calledSpecs,
+                    []
+                  ) in
+                  if chk.ok then
+                    let t1 = totalCheckExternalGlobal(tctx, innerId, span) in
+                    let t2 = totalWalkForwardedInnerArgsLoop(
+                      t1,
+                      flat.args,
+                      0,
+                      chk.work,
+                      outerArgs,
+                      stack,
+                      span
+                    ) in
+                    { handled = True, tctx = t2 }
+                  else
+                    { handled = False, tctx = tctx },
+                _ => { handled = False, tctx = tctx }
+              }
+            else
+              { handled = False, tctx = tctx },
+          _ => { handled = False, tctx = tctx }
+        }
+    }
+
+  totalWalkProjectedBaseArgsLoop: (
+    TotalityCtx,
+    String,
+    String,
+    List(CoreTerm),
+    Int,
+    List(CoreTerm),
+    List(TotalFrame),
+    Maybe(Span)
+  ) -> TotalityCtx
+  totalWalkProjectedBaseArgsLoop <- (
+    tctx,
+    baseId,
+    field,
+    baseArgs,
+    bidx,
+    callArgs,
+    stack,
+    span
+  ) =>
+    match (baseArgs) {
+      @[] => tctx,
+      @[barg, ...rest] =>
+        let t1 = if listLenInt<String>(
+          totalCollectTermGroupDictIds(barg, tctx.groupRecordIds)
+        )
+          > 0 then
+          let ver = totalVerifyStructuralDictForwarding(
+            tctx.globalEnv,
+            baseId,
+            field,
+            bidx
+          ) in
+          if ver.ok then
+            let fw = totalWalkForwardedDictArg(
+              tctx,
+              barg,
+              ver.calledSpecs,
+              callArgs,
+              stack,
+              span
+            ) in
+            if fw.handled then fw.tctx else totalWalkTerm(fw.tctx, barg, stack)
+          else
+            totalWalkTerm(tctx, barg, stack)
+        else
+          totalWalkTerm(tctx, barg, stack) in
+        totalWalkProjectedBaseArgsLoop(
+          t1,
+          baseId,
+          field,
+          rest,
+          bidx + 1,
+          callArgs,
+          stack,
+          span
+        )
+    }
+
+  totalWalkProjectedCall: (
+    TotalityCtx,
+    String,
+    String,
+    String,
+    List(CoreTerm),
+    List(CoreTerm),
+    List(TotalFrame),
+    Maybe(Span)
+  ) -> TotalityCtx
+  totalWalkProjectedCall <- (
+    tctx,
+    target,
+    baseId,
+    field,
+    baseArgs,
+    callArgs,
+    stack,
+    span
+  ) =>
+    if M.member<String, TotalNode>(tctx.nodes, target) then
+      let t1 = totalWalkList(tctx, baseArgs, stack) in
+      totalRecordCall(
+        t1,
+        target,
+        appendList<CoreTerm>(baseArgs, callArgs),
+        stack,
+        span
+      )
+    else
+      let t1 = if M.member<String, Bool>(tctx.groupRecordIds, baseId) then
+        tctx
+      else
+        totalCheckExternalGlobal(tctx, baseId, span) in
+      totalWalkProjectedBaseArgsLoop(
+        t1,
+        baseId,
+        field,
+        baseArgs,
+        0,
+        callArgs,
+        stack,
+        span
+      )
+
+  totalWalkCaseAltBindersLoop: (
+    TotalityCtx,
+    List(Binder),
+    List(TotalFrame),
+    List(Pair(Int, TotalRel)),
+    Bool,
+    Maybe(String)
+  ) -> { tctx: TotalityCtx, stack: List(TotalFrame) }
+  totalWalkCaseAltBindersLoop <- (
+    tctx,
+    binders,
+    stack,
+    strictRels,
+    accScrutP,
+    ctorName
+  ) =>
+    match (binders) {
+      @[] => { tctx = tctx, stack = stack },
+      @[b, ...rest] =>
+        let t1 = totalWalkTerm(tctx, b.type, stack) in
+        let fr: TotalFrame = {
+          relations = strictRels,
+          callTarget = None,
+          accBelowP = accScrutP,
+          constructor = ctorName
+        } in
+        totalWalkCaseAltBindersLoop(
+          t1,
+          rest,
+          [fr, ...stack],
+          strictRels,
+          accScrutP,
+          ctorName
+        )
+    }
+
+  totalWalkCaseAlts: (
+    TotalityCtx,
+    List(CaseAlternative),
+    List(TotalFrame),
+    List(Pair(Int, TotalRel)),
+    Bool
+  ) -> TotalityCtx
+  totalWalkCaseAlts <- (tctx, alts, stack, strictRels, accScrutP) =>
+    match (alts) {
+      @[] => tctx,
+      @[alt, ...rest] =>
+        let tNext = if alt.isImpossible then
+          tctx
+        else
+          let idxRes = totalWalkBinderList(tctx, alt.indexBinders, stack) in
+          let payRes = totalWalkCaseAltBindersLoop(
+            idxRes.tctx,
+            alt.binders,
+            idxRes.stack,
+            strictRels,
+            accScrutP,
+            Some(alt.constructorName)
+          ) in
+          match (alt.body) {
+            @Some(body) => totalWalkTerm(payRes.tctx, body, payRes.stack),
+            @None => payRes.tctx
+          } in
+        totalWalkCaseAlts(tNext, rest, stack, strictRels, accScrutP)
+    }
+
+  totalWalkTerm: (TotalityCtx, CoreTerm, List(TotalFrame)) -> TotalityCtx
+  totalWalkTerm <- (tctx, term, stack) =>
+    match (term) {
+      @Var(_, _) => tctx,
+      @Literal(_, _) => tctx,
+      @Meta(_, _) => tctx,
+      @Global(id, span) =>
+        let caller = match (tctx.currentNode) {
+          @Some(n) => Some(n.key),
+          @None => None
+        } in
+        if M.member<String, TotalNode>(tctx.nodes, id) then
+          let isSelf = match (tctx.currentNode) {
+            @None => True,
+            @Some(cur) => cur.key == id
+          } in
+          if isSelf then
+            totalRecordFailure(
+              tctx,
+              {
+                reason = "unapplied-recursion",
+                caller = caller,
+                callee = Some(id),
+                callSpan = span,
+                parameterIndex = None,
+                parameterName = None,
+                constructors = []
+              }
+            )
+          else
+            tctx
+        else if M.member<String, Bool>(tctx.groupRecordIds, id) then
+          totalRecordFailure(
+            tctx,
+            {
+              reason = "unapplied-recursion",
+              caller = caller,
+              callee = Some(id),
+              callSpan = span,
+              parameterIndex = None,
+              parameterName = None,
+              constructors = []
+            }
+          )
+        else
+          totalCheckExternalGlobal(tctx, id, span),
+      @Universe(lvl, _) => totalWalkTerm(tctx, lvl, stack),
+      @PiGroup(bs, res, _, _, _, _) =>
+        let br = totalWalkBinderList(tctx, bs, stack) in
+        totalWalkTerm(br.tctx, res, br.stack),
+      @LamGroup(bs, body, _) =>
+        let br = totalWalkBinderList(tctx, bs, stack) in
+        totalWalkTerm(br.tctx, body, br.stack),
+      @AppGroup(_, _, span) =>
+        let flat = totalFlattenApplication(term) in
+        let fn = flat.head in
+        let args = flat.args in
+        match (totalMethodSelectorBetaRedex(fn, args)) {
+          @Some(beta) =>
+            let t1 = totalWalkList(tctx, beta.extraArgs, stack) in
+            let t2 = totalWalkList(t1, beta.callArgs, stack) in
+            let df = totalFlattenApplication(beta.dictTerm) in
+            match (unwrapCoerces(df.head)) {
+              @Global(baseId, _) =>
+                totalWalkProjectedCall(
+                  t2,
+                  baseId + "." + beta.field,
+                  baseId,
+                  beta.field,
+                  df.args,
+                  beta.callArgs,
+                  stack,
+                  span
+                ),
+              _ => totalWalkTerm(t2, beta.dictTerm, stack)
+            },
+          @None =>
+            match (totalCallTarget(fn, stack)) {
+              @CallProjection(pt) =>
+                let t1 = totalWalkList(tctx, args, stack) in
+                totalWalkProjectedCall(
+                  t1,
+                  pt.target,
+                  pt.baseId,
+                  pt.field,
+                  pt.baseArgs,
+                  args,
+                  stack,
+                  span
+                ),
+              @CallGlobal(target) =>
+                let t1 = totalWalkList(tctx, args, stack) in
+                totalRecordCall(t1, target, args, stack, span),
+              @CallInternal(target) =>
+                let t1 = totalWalkList(tctx, args, stack) in
+                totalRecordCall(t1, target, args, stack, span),
+              @CallNone =>
+                let t1 = totalWalkTerm(tctx, fn, stack) in
+                totalWalkList(t1, args, stack)
+            }
+        },
+      @RecordType(ks, _) => totalWalkKeys(tctx, ks, stack),
+      @RecordValue(entries, _) =>
+        totalWalkList(
+          tctx,
+          mapList<RecordEntry, CoreTerm>(entries, e => e.value),
+          stack
+        ),
+      @Projection(obj, _, span) =>
+        match (totalProjectionCallTarget(term)) {
+          @Some(pt) =>
+            if M.member<String, TotalNode>(tctx.nodes, pt.target) then
+              let caller = match (tctx.currentNode) {
+                @Some(n) => Some(n.key),
+                @None => None
+              } in
+              totalRecordFailure(
+                tctx,
+                {
+                  reason = "unapplied-recursion",
+                  caller = caller,
+                  callee = Some(pt.target),
+                  callSpan = span,
+                  parameterIndex = None,
+                  parameterName = None,
+                  constructors = []
+                }
+              )
+            else
+              totalWalkTerm(tctx, obj, stack),
+          @None => totalWalkTerm(tctx, obj, stack)
+        },
+      @Let(_, val, body, _) =>
+        let rels = totalTermRelations(val, stack) in
+        let accP = totalTermAccBelowP(val, stack) in
+        let targetOpt: Maybe(String) = match (totalCallTarget(val, stack)) {
+          @CallGlobal(id) => Some(id),
+          @CallInternal(id) => Some(id),
+          @CallProjection(pt) => Some(pt.target),
+          @CallNone => None
+        } in
+        let t1 = totalWalkTerm(tctx, val, stack) in
+        let fr: TotalFrame = {
+          relations = rels,
+          callTarget = targetOpt,
+          accBelowP = accP,
+          constructor = None
+        } in
+        totalWalkTerm(t1, body, [fr, ...stack]),
+      @Choice(_, specs, _) =>
+        foldl<ConstructorSpec, TotalityCtx>(
+          specs,
+          tctx,
+          (tc, sp) => totalWalkList(tc, sp.payloadTypes, stack)
+        ),
+      @Constructor(owner, _, _, payloads, _) =>
+        let t1 = totalWalkTerm(tctx, owner, stack) in
+        totalWalkList(t1, payloads, stack),
+      @Case(scrut, scrutTy, resTy, motiveOpt, branches, _) =>
+        let t1 = totalWalkTerm(tctx, scrut, stack) in
+        let t2 = totalWalkTerm(t1, scrutTy, stack) in
+        let t3 = totalWalkTerm(t2, resTy, stack) in
+        let t4 = match (motiveOpt) {
+          @Some(m) => totalWalkTerm(t3, m, stack),
+          @None => t3
+        } in
+        let strictRels = mapList<Pair(Int, TotalRel), Pair(Int, TotalRel)>(
+          totalTermRelations(scrut, stack),
+          p => { first = p.first, second = RelLess }
+        ) in
+        let accScrutP = match (scrutTy) {
+          @CoreAcc(_, _, _, _) => True,
+          _ => False
+        } in
+        totalWalkCaseAlts(t4, branches, stack, strictRels, accScrutP),
+      @RecGroup(entries, _) =>
+        let defPrefix = match (tctx.definitionId) {
+          @Some(id) => id,
+          @None => "group"
+        } in
+        let groupFrames = mapList<RecEntry, TotalFrame>(
+          entries,
+          e => {
+            relations = [],
+            callTarget = Some(defPrefix + "#" + e.name),
+            accBelowP = False,
+            constructor = None
+          }
+        ) in
+        let outer = appendList<TotalFrame>(
+          reverse<TotalFrame>(groupFrames),
+          stack
+        ) in
+        foldl<RecEntry, TotalityCtx>(
+          entries,
+          tctx,
+          (tc, e) =>
+            let t1 = totalWalkTerm(tc, e.type, stack) in
+            let flat = totalFlattenLambda(e.body) in
+            let pFrames = totalParameterFrames(flat.binders) in
+            totalWalkTerm(
+              t1,
+              flat.inner,
+              appendList<TotalFrame>(pFrames, outer)
+            )
+        ),
+      @Newtype(_, u, _) => totalWalkTerm(tctx, u, stack),
+      @Coerce(inner, ty, _) =>
+        totalWalkTerm(totalWalkTerm(tctx, inner, stack), ty, stack),
+      @MultiplicityType(_, ty, _) => totalWalkTerm(tctx, ty, stack),
+      @CoreRefl(ty, v, _) =>
+        totalWalkTerm(totalWalkTerm(tctx, ty, stack), v, stack),
+      @Rewrite(m, p, v, _) =>
+        let t1 = totalWalkTerm(tctx, m, stack) in
+        let t2 = totalWalkTerm(t1, p, stack) in
+        totalWalkTerm(t2, v, stack),
+      @CoreAcc(tys, rel, idxs, _) =>
+        let t1 = totalWalkList(tctx, tys, stack) in
+        let t2 = totalWalkTerm(t1, rel, stack) in
+        totalWalkList(t2, idxs, stack),
+      @CoreAccIntro(tys, rel, idxs, below, _) =>
+        let t1 = totalWalkList(tctx, tys, stack) in
+        let t2 = totalWalkTerm(t1, rel, stack) in
+        let t3 = totalWalkList(t2, idxs, stack) in
+        totalWalkTerm(t3, below, stack),
+      @WfRec(ev, step, idxs, _) =>
+        let t1 = totalWalkTerm(tctx, ev, stack) in
+        let t2 = totalWalkTerm(t1, step, stack) in
+        totalWalkList(t2, idxs, stack)
+    }
+}
+
+totalRelCompose: (TotalRel, TotalRel) -> TotalRel
+totalRelCompose = (later, earlier) =>
+  if later == RelUnknown || earlier == RelUnknown then
+    RelUnknown
+  else if later == RelLess || earlier == RelLess then
+    RelLess
+  else
+    RelLeq
+
+matrixCellAt: (List(List(TotalRel)), Int, Int) -> TotalRel
+matrixCellAt = (mat, row, col) =>
+  match (listGetInt<List(TotalRel)>(mat, row)) {
+    @None => RelUnknown,
+    @Some(r) =>
+      match (listGetInt<TotalRel>(r, col)) {
+        @Some(v) => v,
+        @None => RelUnknown
+      }
+  }
+
+composeCellLoop: (
+  List(TotalRel),
+  List(List(TotalRel)),
+  Int,
+  Int,
+  Int,
+  TotalRel
+) -> TotalRel
+composeCellLoop <- (laterRow, earlier, midIdx, midArity, srcIdx, best) =>
+  if midIdx >= midArity then
+    best
+  else
+    let lr = match (listGetInt<TotalRel>(laterRow, midIdx)) {
+      @Some(v) => v,
+      @None => RelUnknown
+    } in
+    let er = matrixCellAt(earlier, midIdx, srcIdx) in
+    let res = totalRelCompose(lr, er) in
+    let nextBest = if totalRelationBetterP(res, best) then res else best in
+    composeCellLoop(laterRow, earlier, midIdx + 1, midArity, srcIdx, nextBest)
+
+composeRowLoop: (List(TotalRel), List(List(TotalRel)), Int, Int, Int) ->
+  List(TotalRel)
+composeRowLoop <- (laterRow, earlier, midArity, srcIdx, srcArity) =>
+  if srcIdx >= srcArity then
+    []
+  else
+    [
+      composeCellLoop(laterRow, earlier, 0, midArity, srcIdx, RelUnknown),
+      ...composeRowLoop(laterRow, earlier, midArity, srcIdx + 1, srcArity)
+    ]
+
+totalMatrixCompose: (List(List(TotalRel)), List(List(TotalRel))) ->
+  List(List(TotalRel))
+totalMatrixCompose = (later, earlier) =>
+  let midArity = listLenInt<List(TotalRel)>(earlier) in
+  let srcArity = match (earlier) {
+    @[firstRow, ..._] => listLenInt<TotalRel>(firstRow),
+    @[] => 0
+  } in
+  mapList<List(TotalRel), List(TotalRel)>(
+    later,
+    laterRow => composeRowLoop(laterRow, earlier, midArity, 0, srcArity)
+  )
+
+eqRelList: (List(TotalRel), List(TotalRel)) -> Bool
+eqRelList <- (xs, ys) =>
+  match (xs) {
+    @[] =>
+      match (ys) {
+        @[] => True,
+        _ => False
+      },
+    @[x, ...xr] =>
+      match (ys) {
+        @[] => False,
+        @[y, ...yr] => x == y && eqRelList(xr, yr)
+      }
+  }
+
+eqMatrix: (List(List(TotalRel)), List(List(TotalRel))) -> Bool
+eqMatrix <- (a, b) =>
+  match (a) {
+    @[] =>
+      match (b) {
+        @[] => True,
+        _ => False
+      },
+    @[ra, ...ar] =>
+      match (b) {
+        @[] => False,
+        @[rb, ...br] => eqRelList(ra, rb) && eqMatrix(ar, br)
+      }
+  }
+
+totalMatrixStrictP: List(List(TotalRel)) -> Bool
+totalMatrixStrictP = mat =>
+  foldl<List(TotalRel), Bool>(
+    mat,
+    False,
+    (acc, row) =>
+      acc || foldl<TotalRel, Bool>(row, False, (a, r) => a || r == RelLess)
+  )
+
+SctEntry = { from: String, to: String, matrix: List(List(TotalRel)) }
+
+sctEntryEq: (SctEntry, SctEntry) -> Bool
+sctEntryEq = (a, b) =>
+  a.from == b.from && a.to == b.to && eqMatrix(a.matrix, b.matrix)
+
+sctHasEntry: (List(SctEntry), SctEntry) -> Bool
+sctHasEntry <- (xs, target) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] =>
+      if sctEntryEq(x, target) then True else sctHasEntry(rest, target)
+  }
+
+sctComposePairsLoop: (List(SctEntry), List(SctEntry), List(SctEntry), Bool) -> {
+  entries: List(SctEntry),
+  changed: Bool
+}
+sctComposePairsLoop <- (firsts, allSecond, curEntries, changed) =>
+  match (firsts) {
+    @[] => { entries = curEntries, changed = changed },
+    @[f, ...fRest] =>
+      let res = foldl<SctEntry, { entries: List(SctEntry), changed: Bool }>(
+        allSecond,
+        { entries = curEntries, changed = changed },
+        (acc, s) =>
+          if f.to == s.from then
+            let comp: SctEntry = {
+              from = f.from,
+              to = s.to,
+              matrix = totalMatrixCompose(s.matrix, f.matrix)
+            } in
+            if sctHasEntry(acc.entries, comp) then
+              acc
+            else
+              { entries = [comp, ...acc.entries], changed = True }
+          else
+            acc
+      ) in
+      sctComposePairsLoop(fRest, allSecond, res.entries, res.changed)
+  }
+
+sctClosureLoop: (List(SctEntry), Int) -> {
+  tooMany: Bool,
+  entries: List(SctEntry)
+}
+sctClosureLoop <- (entries, iter) =>
+  if listLenInt<SctEntry>(entries) > 800 || iter >= 100 then
+    { tooMany = True, entries = entries }
+  else
+    let step = sctComposePairsLoop(entries, entries, entries, False) in
+    if !step.changed then
+      { tooMany = False, entries = step.entries }
+    else
+      sctClosureLoop(step.entries, iter + 1)
+
+SctWitness = {
+  reason: String,
+  caller: Maybe(String),
+  callee: Maybe(String),
+  matrix: Maybe(List(List(TotalRel))),
+  scc: List(String)
+}
+
+checkIdempotentDecreasingLoop: (List(SctEntry), List(String)) ->
+  Maybe(SctWitness)
+checkIdempotentDecreasingLoop <- (entries, sccKeys) =>
+  match (entries) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.from == e.to
+        && eqMatrix(e.matrix, totalMatrixCompose(e.matrix, e.matrix))
+        && !totalMatrixStrictP(e.matrix) then
+        Some({
+          reason = "non-decreasing-recursion",
+          caller = Some(e.from),
+          callee = Some(e.to),
+          matrix = Some(e.matrix),
+          scc = sccKeys
+        })
+      else
+        checkIdempotentDecreasingLoop(rest, sccKeys)
+  }
+
+totalSizeChangeOkP: (List(TotalEdge), List(String)) -> Maybe(SctWitness)
+totalSizeChangeOkP = (edges, sccKeys) =>
+  let initEntries = foldl<TotalEdge, List(SctEntry)>(
+    edges,
+    [],
+    (acc, edge) =>
+      if strMember(edge.caller, sccKeys) && strMember(edge.callee, sccKeys) then
+        let entry: SctEntry = {
+          from = edge.caller,
+          to = edge.callee,
+          matrix = edge.matrix
+        } in
+        if sctHasEntry(acc, entry) then acc else [entry, ...acc]
+      else
+        acc
+  ) in
+  let closed = sctClosureLoop(initEntries, 0) in
+  if closed.tooMany then
+    Some({
+      reason = "size-change-limit",
+      caller = None,
+      callee = None,
+      matrix = None,
+      scc = sccKeys
+    })
+  else
+    checkIdempotentDecreasingLoop(closed.entries, sccKeys)
+
+bfsReachableLoop: (List(String), List(String), List(TotalEdge), String) -> Bool
+bfsReachableLoop <- (queue, visited, edges, target) =>
+  match (queue) {
+    @[] => strMember(target, visited),
+    @[cur, ...rest] =>
+      if cur == target then
+        True
+      else
+        let nextRes = foldl<TotalEdge, { q: List(String), v: List(String) }>(
+          edges,
+          { q = rest, v = visited },
+          (acc, edge) =>
+            if edge.caller == cur && !strMember(edge.callee, acc.v) then
+              {
+                q = appendList<String>(acc.q, [edge.callee]),
+                v = [edge.callee, ...acc.v]
+              }
+            else
+              acc
+        ) in
+        bfsReachableLoop(nextRes.q, nextRes.v, edges, target)
+  }
+
+reachableP: (String, String, List(TotalEdge)) -> Bool
+reachableP = (from, to, edges) =>
+  if from == to then True else bfsReachableLoop([from], [from], edges, to)
+
+totalSccGroupsLoop: (List(String), List(TotalEdge), List(List(String))) ->
+  List(List(String))
+totalSccGroupsLoop <- (remaining, edges, acc) =>
+  match (remaining) {
+    @[] => acc,
+    @[key, ..._] =>
+      let group = filter<String>(
+        remaining,
+        other => reachableP(key, other, edges) && reachableP(other, key, edges)
+      ) in
+      let nextRem = filter<String>(remaining, x => !strMember(x, group)) in
+      totalSccGroupsLoop(nextRem, edges, [group, ...acc])
+  }
+
+totalSccGroups: (List(TotalNode), List(TotalEdge)) -> List(List(String))
+totalSccGroups = (nodes, edges) =>
+  totalSccGroupsLoop(mapList<TotalNode, String>(nodes, n => n.key), edges, [])
+
+totalNodeSelfLoopP: (String, List(TotalEdge)) -> Bool
+totalNodeSelfLoopP <- (nodeKey, edges) =>
+  match (edges) {
+    @[] => False,
+    @[e, ...rest] =>
+      if e.caller == nodeKey && e.callee == nodeKey then
+        True
+      else
+        totalNodeSelfLoopP(nodeKey, rest)
+  }
+
+totalEdgesValidLoop: (List(List(String)), List(TotalEdge)) -> Maybe(SctWitness)
+totalEdgesValidLoop <- (groups, edges) =>
+  match (groups) {
+    @[] => None,
+    @[group, ...rest] =>
+      let skipSingle = match (group) {
+        @[only] => !totalNodeSelfLoopP(only, edges),
+        _ => False
+      } in
+      if skipSingle then
+        totalEdgesValidLoop(rest, edges)
+      else
+        match (totalSizeChangeOkP(edges, group)) {
+          @Some(w) => Some(w),
+          @None => totalEdgesValidLoop(rest, edges)
+        }
+  }
+
+totalBuildNodes: CoreDef -> List(TotalNode)
+totalBuildNodes = def =>
+  let id = def.id in
+  let cov = def.coverageCompleteP in
+  match (def.body) {
+    @None => [],
+    @Some(body) =>
+      match (body) {
+        @RecGroup(entries, _) =>
+          let groupFrames = mapList<RecEntry, TotalFrame>(
+            entries,
+            e => {
+              relations = [],
+              callTarget = Some(id + "#" + e.name),
+              accBelowP = False,
+              constructor = None
+            }
+          ) in
+          let outerFrames = reverse<TotalFrame>(groupFrames) in
+          mapList<RecEntry, TotalNode>(
+            entries,
+            e =>
+              let flat = totalFlattenLambda(e.body) in
+              {
+                key = id + "#" + e.name,
+                arity = listLenInt<Binder>(flat.binders),
+                binders = flat.binders,
+                inner = flat.inner,
+                coverageOk = cov,
+                initialOuterFrames = outerFrames
+              }
+          ),
+        _ =>
+          match (totalImplRecordEntries(Some(body))) {
+            @Some(rec) =>
+              mapList<RecordEntry, TotalNode>(
+                rec.entries,
+                entry =>
+                  let flat = totalFlattenLambda(entry.value) in
+                  let allBinders = appendList<Binder>(
+                    rec.leadingBinders,
+                    flat.binders
+                  ) in
+                  {
+                    key = id + "." + entry.name,
+                    arity = listLenInt<Binder>(allBinders),
+                    binders = allBinders,
+                    inner = flat.inner,
+                    coverageOk = cov,
+                    initialOuterFrames = []
+                  }
+              ),
+            @None =>
+              let flat = totalFlattenLambda(body) in
+              [
+                {
+                  key = id,
+                  arity = listLenInt<Binder>(flat.binders),
+                  binders = flat.binders,
+                  inner = flat.inner,
+                  coverageOk = cov,
+                  initialOuterFrames = []
+                }
+              ]
+          }
+      }
+  }
+
+friendlyParamName: Maybe(String) -> Maybe(String)
+friendlyParamName = opt =>
+  match (opt) {
+    @None => None,
+    @Some(s) => if s == "" || Strings.startsWith(s, "$") then None else Some(s)
+  }
+
+findEdgeByPred: (List(TotalEdge), TotalEdge -> Bool) -> Maybe(TotalEdge)
+findEdgeByPred <- (edges, pred) =>
+  match (edges) {
+    @[] => None,
+    @[e, ...rest] => if pred(e) then Some(e) else findEdgeByPred(rest, pred)
+  }
+
+findNodeByKey: (List(TotalNode), String) -> Maybe(TotalNode)
+findNodeByKey <- (nodes, key) =>
+  match (nodes) {
+    @[] => None,
+    @[n, ...rest] => if n.key == key then Some(n) else findNodeByKey(rest, key)
+  }
+
+findNonDecreasingColLoop: (List(List(TotalRel)), Int, Int) -> Maybe(Int)
+findNonDecreasingColLoop <- (mat, col, numCols) =>
+  if col >= numCols then
+    None
+  else
+    let hasLess = foldl<List(TotalRel), Bool>(
+      mat,
+      False,
+      (acc, row) =>
+        acc
+          || match (listGetInt<TotalRel>(row, col)) {
+            @Some(r) => r == RelLess,
+            @None => False
+          }
+    ) in
+    if !hasLess then
+      Some(col)
+    else
+      findNonDecreasingColLoop(mat, col + 1, numCols)
+
+totalFailureFromWitness: (List(TotalNode), List(TotalEdge), SctWitness) ->
+  TotalFailure
+totalFailureFromWitness = (nodes, edges, witness) =>
+  if witness.reason == "size-change-limit" then
+    {
+      reason = "size-change-limit",
+      caller = witness.caller,
+      callee = witness.callee,
+      callSpan = None,
+      parameterIndex = None,
+      parameterName = None,
+      constructors = []
+    }
+  else
+    let cand1 = match (witness.caller) {
+      @Some(ck) => findEdgeByPred(edges, e => e.caller == ck && e.callee == ck),
+      @None => None
+    } in
+    let cand2 = match (cand1) {
+      @Some(_) => cand1,
+      @None =>
+        findEdgeByPred(
+          edges,
+          e =>
+            (listLenInt<String>(witness.scc) == 0
+              || strMember(e.caller, witness.scc))
+              && (listLenInt<String>(witness.scc) == 0
+                || strMember(e.callee, witness.scc))
+        )
+    } in
+    let candidate: Maybe(TotalEdge) = match (cand2) {
+      @Some(_) => cand2,
+      @None =>
+        match (edges) {
+          @[first, ..._] => Some(first),
+          @[] => None
+        }
+    } in
+    let mat: List(List(TotalRel)) = match (witness.matrix) {
+      @Some(m) => m,
+      @None =>
+        match (candidate) {
+          @Some(e) => e.matrix,
+          @None => []
+        }
+    } in
+    let nodeKey = match (candidate) {
+      @Some(e) => Some(e.caller),
+      @None => witness.caller
+    } in
+    let numCols = match (mat) {
+      @[firstRow, ..._] => listLenInt<TotalRel>(firstRow),
+      @[] => 0
+    } in
+    let paramIdx: Maybe(Int) = if numCols > 0 then
+      match (findNonDecreasingColLoop(mat, 0, numCols)) {
+        @Some(c) => Some(c),
+        @None => Some(0)
+      }
+    else
+      None in
+    let paramName: Maybe(String) = match (nodeKey) {
+      @Some(nk) =>
+        match (findNodeByKey(nodes, nk)) {
+          @Some(node) =>
+            match (paramIdx) {
+              @Some(pi) =>
+                match (listGetInt<Binder>(node.binders, pi)) {
+                  @Some(b) => friendlyParamName(b.name),
+                  @None => None
+                },
+              @None => None
+            },
+          @None => None
+        },
+      @None => None
+    } in
+    let ctors = match (candidate) {
+      @Some(e) =>
+        dedupStrings(flatMapList<List(String), String>(e.contexts, xs => xs)),
+      @None => []
+    } in
+    {
+      reason = "non-decreasing-recursion",
+      caller = match (candidate) {
+        @Some(e) => Some(e.caller),
+        @None => witness.caller
+      },
+      callee = match (candidate) {
+        @Some(e) => Some(e.callee),
+        @None => witness.callee
+      },
+      callSpan = match (candidate) {
+        @Some(e) => e.span,
+        @None => None
+      },
+      parameterIndex = paramIdx,
+      parameterName = paramName,
+      constructors = ctors
+    }
+
+analyzeDefinitionTotal: (CoreDef, GlobalEnv) -> {
+  totalP: Bool,
+  failure: Maybe(TotalFailure)
+}
+analyzeDefinitionTotal = (def, globalEnv) =>
+  let nodes = totalBuildNodes(def) in
+  let nodeTable = foldl<TotalNode, M.Map(String, TotalNode)>(
+    nodes,
+    M.empty<String, TotalNode>(),
+    (m, n) => M.insert<String, TotalNode>(m, n.key, n)
+  ) in
+  let initCtx: TotalityCtx = {
+    nodes = nodeTable,
+    edges = [],
+    globalEnv = globalEnv,
+    currentNode = None,
+    failure = None,
+    nodeFailures = M.empty<String, TotalFailure>(),
+    groupRecordIds = M.empty<String, Bool>(),
+    definitionId = Some(def.id)
+  } in
+  let walked = foldl<TotalNode, TotalityCtx>(
+    nodes,
+    initCtx,
+    (tc, node) =>
+      if node.coverageOk then
+        let stack = appendList<TotalFrame>(
+          totalParameterFrames(node.binders),
+          node.initialOuterFrames
+        ) in
+        totalWalkTerm({ ...tc, currentNode = Some(node) }, node.inner, stack)
+      else
+        tc
+  ) in
+  let allCov = foldl<TotalNode, Bool>(
+    nodes,
+    True,
+    (a, n) => a && n.coverageOk
+  ) in
+  let failOpt: Maybe(TotalFailure) = match (walked.failure) {
+    @Some(f) => Some(f),
+    @None =>
+      if !allCov then
+        Some({
+          reason = "coverage-incomplete",
+          caller = None,
+          callee = None,
+          callSpan = None,
+          parameterIndex = None,
+          parameterName = None,
+          constructors = []
+        })
+      else
+        let groups = totalSccGroups(nodes, walked.edges) in
+        match (totalEdgesValidLoop(groups, walked.edges)) {
+          @None => None,
+          @Some(w) => Some(totalFailureFromWitness(nodes, walked.edges, w))
+        }
+  } in
+  { totalP = isNone(failOpt), failure = failOpt }
+
+coreTypeRequiresTotalP: (CoreTerm, Maybe(GlobalEnv)) -> Bool
+coreTypeRequiresTotalP <- (ty, globalEnvOpt) =>
+  match (ty) {
+    @PiGroup(_, res, isTotal, _, _, _) =>
+      isTotal || coreTypeRequiresTotalP(res, globalEnvOpt),
+    @LamGroup(_, body, _) => coreTypeRequiresTotalP(body, globalEnvOpt),
+    @RecordType(ks, _) =>
+      foldl<Key, Bool>(
+        ks,
+        False,
+        (acc, k) => acc || coreTypeRequiresTotalP(k.type, None)
+      ),
+    @MultiplicityType(_, inner, _) =>
+      coreTypeRequiresTotalP(inner, globalEnvOpt),
+    @Global(id, _) =>
+      match (globalEnvOpt) {
+        @Some(gEnv) =>
+          match (lookupCoreDef(gEnv, id)) {
+            @Some(def) =>
+              match (def.body) {
+                @Some(b) => coreTypeRequiresTotalP(b, None),
+                @None => False
+              },
+            @None => False
+          },
+        @None => False
+      },
+    @AppGroup(_, _, _) =>
+      match (globalEnvOpt) {
+        @Some(gEnv) =>
+          let flat = totalFlattenApplication(ty) in
+          match (flat.head) {
+            @Global(id, _) =>
+              match (lookupCoreDef(gEnv, id)) {
+                @Some(def) =>
+                  match (def.body) {
+                    @Some(b) => coreTypeRequiresTotalP(b, None),
+                    @None => False
+                  },
+                @None => False
+              },
+            _ => False
+          },
+        @None => False
+      },
+    _ => False
+  }
+
+makeNeutralsTot: (Int, Int) -> List(SemVal)
+makeNeutralsTot <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralsTot(start + 1, count - 1)]
+
+totalTypeLevelLoop: (EvalCtx, SemVal, Int) -> {
+  isTypeLevel: Bool,
+  ctx: EvalCtx
+}
+totalTypeLevelLoop <- (ctx, val, steps) =>
+  if steps <= 0 then
+    { isTypeLevel = False, ctx = ctx }
+  else
+    match (forceSem(ctx, val)) {
+      @Err(_) => { isTypeLevel = False, ctx = ctx },
+      @Ok(f) =>
+        match (f.value) {
+          @SemUniverse(_, _, _, _) => { isTypeLevel = True, ctx = f.ctx },
+          @SemPiGroup(@PiGroup(bs, _, _, _, _, _), _, _, _, _) =>
+            let n = listLenInt<Binder>(bs) in
+            let alloc = allocateSyntheticLevels(f.ctx, n) in
+            let probes = makeNeutralsTot(alloc.base, n) in
+            match (instantiatePiResult(alloc.ctx, f.value, probes)) {
+              @Err(_) => { isTypeLevel = False, ctx = alloc.ctx },
+              @Ok(r) => totalTypeLevelLoop(r.ctx, r.value, steps - 1)
+            },
+          _ => { isTypeLevel = False, ctx = f.ctx }
+        }
+    }
+
+totalTypeLevelSignatureP: (EvalCtx, CoreDef, GlobalEnv) -> {
+  isTypeLevel: Bool,
+  ctx: EvalCtx
+}
+totalTypeLevelSignatureP = (ctx, def, globalEnv) =>
+  let workCtx = { ...ctx, globals = globalEnv } in
+  match (evalCore(workCtx, def.signature, [])) {
+    @Err(_) => { isTypeLevel = False, ctx = ctx },
+    @Ok(r) =>
+      let res = totalTypeLevelLoop(r.ctx, r.value, 64) in
+      {
+        isTypeLevel = res.isTypeLevel,
+        ctx = { ...res.ctx, globals = ctx.globals }
+      }
+  }
+
+totalFailureMessage: (String, Bool, Maybe(TotalFailure)) -> String
+totalFailureMessage = (id, typeLevel, failOpt) =>
+  match (failOpt) {
+    @None =>
+      if typeLevel then
+        "type-level definition " + id + " could not be proved total"
+      else
+        "could not prove definition " + id + " is total",
+    @Some(f) =>
+      let callee = match (f.callee) {
+        @Some(c) => c,
+        @None => id
+      } in
+      if f.reason == "non-decreasing-recursion" then
+        "definition "
+          + id
+          + " is not total: recursive call to "
+          + callee
+          + " does not decrease structurally"
+      else if f.reason == "external-non-total" then
+        "definition "
+          + id
+          + " is not total: call to "
+          + callee
+          + " lacks a termination proof"
+      else if f.reason == "impure-call" then
+        "definition " + id + " is not total: call to " + callee + " is not pure"
+      else if f.reason == "unknown-global" then
+        "definition "
+          + id
+          + " is not total: call to unknown definition "
+          + callee
+      else if f.reason == "unapplied-recursion" then
+        "definition "
+          + id
+          + " is not total: recursive definition "
+          + callee
+          + " is used as a value"
+      else if f.reason == "coverage-incomplete" then
+        "definition " + id + " is not total: pattern coverage is incomplete"
+      else if f.reason == "size-change-limit" then
+        "definition "
+          + id
+          + " is not total: termination analysis exceeded its size-change limit"
+      else if f.reason == "impure-definition" then
+        "definition " + id + " cannot be total because it is not pure"
+      else if typeLevel then
+        "type-level definition " + id + " could not be proved total"
+      else
+        "could not prove definition " + id + " is total"
+  }
+
+isSkippedTotalityKind: CoreDefKind -> Bool
+isSkippedTotalityKind =
+  @DefInductive => True
+  <| @DefNominal => True
+  <| @DefOracle => True
+  <| _ => False
+
+finalizeDefinitionTotality: (ElabState, CoreDef, GlobalEnv) ->
+  ElabResult(CoreDef)
+finalizeDefinitionTotality = (state, def, globalEnv) =>
+  if isSkippedTotalityKind(def.kind) then
+    Ok({ value = def, state = state })
+  else
+    let explicitTotal = coreTypeRequiresTotalP(
+      def.signature,
+      Some(globalEnv)
+    ) in
+    let tlRes = totalTypeLevelSignatureP(state.evalCtx, def, globalEnv) in
+    let st1 = stateWithEvalCtx(state, tlRes.ctx) in
+    let an: {
+      totalP: Bool,
+      failure: Maybe(TotalFailure)
+    } = if def.pureP then
+      analyzeDefinitionTotal(def, globalEnv)
+    else
+      {
+        totalP = False,
+        failure = Some({
+          reason = "impure-definition",
+          caller = None,
+          callee = None,
+          callSpan = None,
+          parameterIndex = None,
+          parameterName = None,
+          constructors = []
+        })
+      } in
+    if (explicitTotal || tlRes.isTypeLevel) && !an.totalP then
+      let failSpan = match (an.failure) {
+        @Some(f) =>
+          match (f.callSpan) {
+            @Some(s) => Some(s),
+            @None => def.span
+          },
+        @None => def.span
+      } in
+      elabFail<CoreDef>(
+        st1,
+        "not-total",
+        totalFailureMessage(def.id, tlRes.isTypeLevel, an.failure),
+        failSpan
+      )
+    else
+      Ok({ value = { ...def, totalP = an.totalP }, state = st1 })
+
+propagateFailuresLoop: (List(TotalEdge), M.Map(String, TotalFailure)) ->
+  M.Map(String, TotalFailure)
+propagateFailuresLoop <- (edges, failures) =>
+  let step = foldl<
+    TotalEdge,
+    { map: M.Map(String, TotalFailure), changed: Bool }
+  >(
+    edges,
+    { map = failures, changed = False },
+    (acc, edge) =>
+      if M.member<String, TotalFailure>(acc.map, edge.callee)
+        && !M.member<String, TotalFailure>(acc.map, edge.caller) then
+        let fail: TotalFailure = {
+          reason = "external-non-total",
+          caller = Some(edge.caller),
+          callee = Some(edge.callee),
+          callSpan = edge.span,
+          parameterIndex = None,
+          parameterName = None,
+          constructors = []
+        } in
+        {
+          map = M.insert<String, TotalFailure>(acc.map, edge.caller, fail),
+          changed = True
+        }
+      else
+        acc
+  ) in
+  if step.changed then propagateFailuresLoop(edges, step.map) else step.map
+
+analyzeMutualDefinitionsTotal: (List(CoreDef), GlobalEnv) ->
+  M.Map(String, { totalP: Bool, failure: Maybe(TotalFailure) })
+analyzeMutualDefinitionsTotal = (defs, globalEnv) =>
+  let groupEnv = foldl<CoreDef, GlobalEnv>(
+    defs,
+    globalEnv,
+    (env, d) => M.insert<String, CoreDef>(env, d.id, { ...d, totalP = True })
+  ) in
+  let setup = foldl<
+    CoreDef,
+    {
+      allNodes: List(TotalNode),
+      nodeTable: M.Map(String, TotalNode),
+      nodeOwner: M.Map(String, String),
+      defNodes: M.Map(String, List(TotalNode)),
+      groupRecordIds: M.Map(String, Bool),
+      nodeFailures: M.Map(String, TotalFailure)
+    }
+  >(
+    defs,
+    {
+      allNodes = [],
+      nodeTable = M.empty<String, TotalNode>(),
+      nodeOwner = M.empty<String, String>(),
+      defNodes = M.empty<String, List(TotalNode)>(),
+      groupRecordIds = M.empty<String, Bool>(),
+      nodeFailures = M.empty<String, TotalFailure>()
+    },
+    (acc, def) =>
+      if isSkippedTotalityKind(def.kind) then
+        acc
+      else
+        let nextRecIds = match (totalImplRecordEntries(def.body)) {
+          @Some(_) => M.insert<String, Bool>(acc.groupRecordIds, def.id, True),
+          @None => acc.groupRecordIds
+        } in
+        let nodes = totalBuildNodes(def) in
+        let inner = foldl<
+          TotalNode,
+          {
+            allNodes: List(TotalNode),
+            nodeTable: M.Map(String, TotalNode),
+            nodeOwner: M.Map(String, String),
+            nodeFailures: M.Map(String, TotalFailure)
+          }
+        >(
+          nodes,
+          {
+            allNodes = acc.allNodes,
+            nodeTable = acc.nodeTable,
+            nodeOwner = acc.nodeOwner,
+            nodeFailures = acc.nodeFailures
+          },
+          (a, node) =>
+            let nf1 = if !def.pureP then
+              M.insert<String, TotalFailure>(
+                a.nodeFailures,
+                node.key,
+                {
+                  reason = "impure-definition",
+                  caller = Some(node.key),
+                  callee = None,
+                  callSpan = def.span,
+                  parameterIndex = None,
+                  parameterName = None,
+                  constructors = []
+                }
+              )
+            else
+              a.nodeFailures in
+            let nf2 = if !node.coverageOk
+              && !M.member<String, TotalFailure>(nf1, node.key) then
+              M.insert<String, TotalFailure>(
+                nf1,
+                node.key,
+                {
+                  reason = "coverage-incomplete",
+                  caller = Some(node.key),
+                  callee = None,
+                  callSpan = def.span,
+                  parameterIndex = None,
+                  parameterName = None,
+                  constructors = []
+                }
+              )
+            else
+              nf1 in
+            {
+              allNodes = [node, ...a.allNodes],
+              nodeTable = M.insert<String, TotalNode>(
+                a.nodeTable,
+                node.key,
+                node
+              ),
+              nodeOwner = M.insert<String, String>(
+                a.nodeOwner,
+                node.key,
+                def.id
+              ),
+              nodeFailures = nf2
+            }
+        ) in
+        {
+          allNodes = inner.allNodes,
+          nodeTable = inner.nodeTable,
+          nodeOwner = inner.nodeOwner,
+          defNodes = M.insert<String, List(TotalNode)>(
+            acc.defNodes,
+            def.id,
+            nodes
+          ),
+          groupRecordIds = nextRecIds,
+          nodeFailures = inner.nodeFailures
+        }
+  ) in
+  let allNodes = reverse<TotalNode>(setup.allNodes) in
+  let initCtx: TotalityCtx = {
+    nodes = setup.nodeTable,
+    edges = [],
+    globalEnv = groupEnv,
+    currentNode = None,
+    failure = None,
+    nodeFailures = setup.nodeFailures,
+    groupRecordIds = setup.groupRecordIds,
+    definitionId = None
+  } in
+  let walked = foldl<TotalNode, TotalityCtx>(
+    allNodes,
+    initCtx,
+    (tc, node) =>
+      let stack = appendList<TotalFrame>(
+        totalParameterFrames(node.binders),
+        node.initialOuterFrames
+      ) in
+      totalWalkTerm(
+        {
+          ...tc,
+          currentNode = Some(node),
+          definitionId = M.lookup<String, String>(setup.nodeOwner, node.key)
+        },
+        node.inner,
+        stack
+      )
+  ) in
+  let sccs = totalSccGroups(allNodes, walked.edges) in
+  let nfAfterSccs = foldl<List(String), M.Map(String, TotalFailure)>(
+    sccs,
+    walked.nodeFailures,
+    (nf, scc) =>
+      let skipSingle = match (scc) {
+        @[only] => !totalNodeSelfLoopP(only, walked.edges),
+        _ => False
+      } in
+      if skipSingle then
+        nf
+      else
+        match (totalSizeChangeOkP(walked.edges, scc)) {
+          @None => nf,
+          @Some(w) =>
+            let fail = totalFailureFromWitness(allNodes, walked.edges, w) in
+            foldl<String, M.Map(String, TotalFailure)>(
+              scc,
+              nf,
+              (m, key) =>
+                if M.member<String, TotalFailure>(m, key) then
+                  m
+                else
+                  M.insert<String, TotalFailure>(m, key, fail)
+            )
+        }
+  ) in
+  let finalFailures = propagateFailuresLoop(walked.edges, nfAfterSccs) in
+  foldl<CoreDef, M.Map(String, { totalP: Bool, failure: Maybe(TotalFailure) })>(
+    defs,
+    M.empty<String, { totalP: Bool, failure: Maybe(TotalFailure) }>(),
+    (res, def) =>
+      if isSkippedTotalityKind(def.kind) then
+        M.insert<String, { totalP: Bool, failure: Maybe(TotalFailure) }>(
+          res,
+          def.id,
+          { totalP = True, failure = None }
+        )
+      else
+        let nodes = match (
+          M.lookup<String, List(TotalNode)>(setup.defNodes, def.id)
+        ) {
+          @Some(ns) => ns,
+          @None => []
+        } in
+        let firstFail = foldl<TotalNode, Maybe(TotalFailure)>(
+          nodes,
+          None,
+          (acc, n) =>
+            match (acc) {
+              @Some(_) => acc,
+              @None => M.lookup<String, TotalFailure>(finalFailures, n.key)
+            }
+        ) in
+        M.insert<String, { totalP: Bool, failure: Maybe(TotalFailure) }>(
+          res,
+          def.id,
+          { totalP = isNone(firstFail), failure = firstFail }
+        )
+  )
+
+applyMutualTotalityLoop: (
+  ElabState,
+  List(CoreDef),
+  GlobalEnv,
+  M.Map(String, { totalP: Bool, failure: Maybe(TotalFailure) })
+) -> ElabResult(List(CoreDef))
+applyMutualTotalityLoop <- (state, defs, groupEnv, results) =>
+  match (defs) {
+    @[] => Ok({ value = [], state = state }),
+    @[def, ...rest] =>
+      if isSkippedTotalityKind(def.kind) then
+        let @Ok(tail) = applyMutualTotalityLoop(state, rest, groupEnv, results)
+          else! @Err(e) => Err(e) in
+        Ok({ value = [def, ...tail.value], state = tail.state })
+      else
+        let entry: {
+          totalP: Bool,
+          failure: Maybe(TotalFailure)
+        } = match (
+          M.lookup<String, { totalP: Bool, failure: Maybe(TotalFailure) }>(
+            results,
+            def.id
+          )
+        ) {
+          @Some(e) => e,
+          @None => { totalP = True, failure = None }
+        } in
+        let explicitTotal = coreTypeRequiresTotalP(
+          def.signature,
+          Some(groupEnv)
+        ) in
+        let tlRes = totalTypeLevelSignatureP(state.evalCtx, def, groupEnv) in
+        let st1 = stateWithEvalCtx(state, tlRes.ctx) in
+        if (explicitTotal || tlRes.isTypeLevel) && !entry.totalP then
+          let failSpan = match (entry.failure) {
+            @Some(f) =>
+              match (f.callSpan) {
+                @Some(s) => Some(s),
+                @None => def.span
+              },
+            @None => def.span
+          } in
+          elabFail<List(CoreDef)>(
+            st1,
+            "not-total",
+            totalFailureMessage(def.id, tlRes.isTypeLevel, entry.failure),
+            failSpan
+          )
+        else
+          let updated = { ...def, totalP = entry.totalP } in
+          let @Ok(tail) = applyMutualTotalityLoop(st1, rest, groupEnv, results)
+            else! @Err(e) => Err(e) in
+          Ok({ value = [updated, ...tail.value], state = tail.state })
+  }
+
+checkMutualTypeTermGlobalsLoop: (EvalCtx, List(CoreDef), GlobalEnv) ->
+  Result(Unit, Diagnostic)
+checkMutualTypeTermGlobalsLoop <- (ctx, defs, finalGroupEnv) =>
+  match (defs) {
+    @[] => Ok({}),
+    @[def, ...rest] =>
+      let @Ok(_) = kernelCheckTypeTermGlobals(
+        ctx,
+        def.signature,
+        Some(finalGroupEnv),
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(_) = if def.kind == DefInductive || def.kind == DefNominal then
+        match (def.body) {
+          @Some(body) =>
+            kernelCheckTypeTermGlobals(ctx, body, Some(finalGroupEnv), []),
+          @None => Ok({})
+        }
+      else
+        Ok({})
+        else! @Err(e) => Err(e) in
+      checkMutualTypeTermGlobalsLoop(ctx, rest, finalGroupEnv)
+  }
+
+finalizeMutualDefinitionsTotality: (ElabState, List(CoreDef), GlobalEnv) ->
+  ElabResult(List(CoreDef))
+finalizeMutualDefinitionsTotality = (state, defs, globalEnv) =>
+  let groupEnv = foldl<CoreDef, GlobalEnv>(
+    defs,
+    globalEnv,
+    (env, d) => M.insert<String, CoreDef>(env, d.id, d)
+  ) in
+  let results = analyzeMutualDefinitionsTotal(defs, globalEnv) in
+  let @Ok(updatedRes) = applyMutualTotalityLoop(state, defs, groupEnv, results)
+    else! @Err(e) => Err(e) in
+  let finalGroupEnv = foldl<CoreDef, GlobalEnv>(
+    updatedRes.value,
+    globalEnv,
+    (env, d) => M.insert<String, CoreDef>(env, d.id, d)
+  ) in
+  let @Ok(_) = checkMutualTypeTermGlobalsLoop(
+    updatedRes.state.evalCtx,
+    updatedRes.value,
+    finalGroupEnv
+  )
+    else! @Err(e) => Err(e) in
+  Ok(updatedRes)
+
+export {
+  TotalFailure,
+  analyzeDefinitionTotal,
+  analyzeMutualDefinitionsTotal,
+  coreTypeRequiresTotalP,
+  finalizeDefinitionTotality,
+  finalizeMutualDefinitionsTotality
+}

@@ -1,0 +1,227 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  testIO,
+  expectAll,
+  expectTrue,
+  fail
+} = import("std:test")
+Strings = import("std:string")
+@{ Diagnostic, showDiag } = import("frontend/span")
+@{
+  PreludeSnapshot,
+  loadPreludeSnapshot,
+  elaborateSourceProgram
+} = import("elaborate/program")
+
+readFirstExisting: (List(String), affine IO) -> {
+  res: Result(String, String),
+  io: affine IO
+}
+readFirstExisting <- (paths, io) =>
+  match (paths) {
+    @[] => { res = Err("could not read file"), io = io },
+    @[p, ...rest] =>
+      let @{ res = result, io1 = io } = os.readFile(p, io) in
+      match (res) {
+        @Ok(txt) => { res = Ok(txt), io = io1 },
+        @Err(_) => readFirstExisting(rest, io1)
+      }
+  }
+
+loadTestPrelude: affine IO -> {
+  res: Result(PreludeSnapshot, String),
+  io: affine IO
+}
+loadTestPrelude = io =>
+  let r1 = readFirstExisting(
+    ["stdlib/primitive.ctm", "../../stdlib/primitive.ctm"],
+    io
+  ) in
+  match (r1.res) {
+    @Err(e) => { res = Err("primitive.ctm: " + e), io = r1.io },
+    @Ok(primSrc) =>
+      let r2 = readFirstExisting(
+        ["stdlib/prelude.ctm", "../../stdlib/prelude.ctm"],
+        r1.io
+      ) in
+      match (r2.res) {
+        @Err(e) => { res = Err("prelude.ctm: " + e), io = r2.io },
+        @Ok(preSrc) =>
+          match (loadPreludeSnapshot(primSrc, preSrc)) {
+            @Ok(snap) => { res = Ok(snap), io = r2.io },
+            @Err(d) => {
+              res = Err("prelude bootstrap failed: " + showDiag(d)),
+              io = r2.io
+            }
+          }
+      }
+  }
+
+expectAccept: (PreludeSnapshot, String, String) -> TestResult
+expectAccept = (snap, label, src) =>
+  match (elaborateSourceProgram(snap, src, "test_" + label)) {
+    @Ok(_) => Pass,
+    @Err(d) => fail(label + " should accept, got: " + showDiag(d))
+  }
+
+expectReject: (PreludeSnapshot, String, String, String) -> TestResult
+expectReject = (snap, label, expectedCode, src) =>
+  match (elaborateSourceProgram(snap, src, "test_" + label)) {
+    @Ok(_) =>
+      fail(label + " should reject (" + expectedCode + "), but accepted"),
+    @Err(d) =>
+      if expectedCode == "" || d.code == expectedCode then
+        Pass
+      else
+        fail(
+          label
+            + " expected code "
+            + expectedCode
+            + ", got "
+            + d.code
+            + ": "
+            + d.message
+        )
+  }
+
+tests: List(Test) = [
+  suite(
+    "elaborate/pattern",
+    [
+      testIO(
+        "decision trees, ranges, lists, records, or-patterns, exhaustiveness, else!, Vect/Fin",
+        io =>
+          let lp = loadTestPrelude(io) in
+          match (lp.res) {
+            @Err(msg) => { result = fail(msg), io = lp.io },
+            @Ok(snap) =>
+              let res = expectAll([
+                expectAccept(
+                  snap,
+                  "ctor_decision_tree",
+                  "Color = choice { Red, Green, Blue }\n"
+                    + "toCode: Color -> Int = @Red => 1 <| @Green => 2 <| @Blue => 3\n"
+                ),
+                expectAccept(
+                  snap,
+                  "nested_ctors_and_literals",
+                  "f: (Maybe(Int), Bool) -> Int = (m, b) =>\n"
+                    + "  match (m, b) {\n"
+                    + "    (@Some(0), True) => 10,\n"
+                    + "    (@Some(n), True) => n,\n"
+                    + "    (@Some(_), False) => -1,\n"
+                    + "    (@None, _) => 0\n"
+                    + "  }\n"
+                ),
+                expectAccept(
+                  snap,
+                  "char_and_int_ranges",
+                  "classifyChar: Char -> Int = c =>\n"
+                    + "  match (c) {\n"
+                    + "    'a'..'z' => 1,\n"
+                    + "    'A'..'Z' => 2,\n"
+                    + "    '0'..'9' => 3,\n"
+                    + "    _ => 0\n"
+                    + "  }\n"
+                    + "classifyInt: Int -> Int = n =>\n"
+                    + "  match (n) {\n"
+                    + "    ..0 => -1,\n"
+                    + "    1..9 => 1,\n"
+                    + "    10.. => 2\n"
+                    + "  }\n"
+                ),
+                expectAccept(
+                  snap,
+                  "list_patterns",
+                  "sumHead2: List(Int) -> Int = xs =>\n"
+                    + "  match (xs) {\n"
+                    + "    @[] => 0,\n"
+                    + "    @[x] => x,\n"
+                    + "    @[x, y, ..._] => x + y\n"
+                    + "  }\n"
+                ),
+                expectAccept(
+                  snap,
+                  "record_and_named_patterns",
+                  "Pt = { x: Int, y: Int }\n"
+                    + "norm: Pt -> Int = p =>\n"
+                    + "  match (p) {\n"
+                    + "    whole@{ 0 = x, y } => y + whole.x,\n"
+                    + "    @{ x, y } => x + y\n"
+                    + "  }\n"
+                ),
+                expectAccept(
+                  snap,
+                  "or_patterns",
+                  "E = choice { A(Int), B(Int), C }\n"
+                    + "val: E -> Int = e =>\n"
+                    + "  match (e) {\n"
+                    + "    @A(x) | @B(x) => x,\n"
+                    + "    @C => 0\n"
+                    + "  }\n"
+                ),
+                expectAccept(
+                  snap,
+                  "else_bang_handler_exhaustive",
+                  "Tri = choice { T1(Int), T2(Int), T3 }\n"
+                    + "extract: Tri -> Int = t =>\n"
+                    + "  let @T1(x) = t\n"
+                    + "    else! @T2(y) => y\n"
+                    + "    <| @T3 => 0 in\n"
+                    + "  x + 1\n"
+                ),
+                expectReject(
+                  snap,
+                  "else_bang_non_exhaustive",
+                  "non-exhaustive-pattern",
+                  "Tri = choice { T1(Int), T2(Int), T3 }\n"
+                    + "bad: Tri -> Int = t =>\n"
+                    + "  let @T1(x) = t\n"
+                    + "    else! @T2(y) => y in\n"
+                    + "  x\n"
+                ),
+                expectReject(
+                  snap,
+                  "non_exhaustive_choice",
+                  "non-exhaustive-pattern",
+                  "Color = choice { Red, Green, Blue }\n"
+                    + "bad: Color -> Int = @Red => 1 <| @Green => 2\n"
+                ),
+                expectAccept(
+                  snap,
+                  "vect_fin_indexed_impossible",
+                  "headV: <A: Type, n: erase Nat>(Vect(S(n), A)) -> A =\n"
+                    + "  <A: Type, n: erase Nat>(xs) =>\n"
+                    + "    match (xs) {\n"
+                    + "      @Cons(x, _) => x\n"
+                    + "    }\n"
+                    + "lookupV: <A: Type, n: erase Nat>(Vect(n, A), Fin(n)) -> A\n"
+                    + "lookupV <- <A: Type, n: erase Nat>(xs, i) =>\n"
+                    + "  match (xs, i) {\n"
+                    + "    (@Nil, @FZ) => impossible,\n"
+                    + "    (@Nil, @FS(_)) => impossible,\n"
+                    + "    (@Cons(x, _), @FZ) => x,\n"
+                    + "    (@Cons(_, rest), @FS(j)) => lookupV(rest, j)\n"
+                    + "  }\n"
+                ),
+                expectReject(
+                  snap,
+                  "invalid_impossible_reachable",
+                  "",
+                  "bad: Bool -> Int = b =>\n"
+                    + "  match (b) {\n"
+                    + "    @True => 1,\n"
+                    + "    @False => impossible\n"
+                    + "  }\n"
+                )
+              ]) in
+              { result = res, io = lp.io }
+          }
+      )
+    ]
+  )
+]
+
+export { tests }

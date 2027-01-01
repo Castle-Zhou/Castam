@@ -175,6 +175,16 @@ VerificationEvidenceEntry = {
   span: Maybe(Span)
 }
 
+WfSelfRecursionInfo = {
+  name: String,
+  targetId: String,
+  recVarName: String,
+  arity: Int,
+  implicitLevels: List(Int),
+  signatureType: SemVal,
+  span: Maybe(Span)
+}
+
 ActiveNominalKey = choice {
   ActiveNominalId(String),
   ActiveNominalEnv(String),
@@ -298,6 +308,7 @@ ElabState = {
   definitionCoverageCompleteP: Bool,
   expectedMultiplicity: Multiplicity,
   verificationEvidence: List(VerificationEvidenceEntry),
+  activeWfSelfRecursion: Maybe(WfSelfRecursionInfo),
   patternCounter: Int,
   choiceCounter: Int,
   fallbackCounter: Int,
@@ -441,6 +452,7 @@ makeElabState = (moduleName, globalEnv, allowOracles) => {
   definitionCoverageCompleteP = True,
   expectedMultiplicity = Default,
   verificationEvidence = [],
+  activeWfSelfRecursion = None,
   patternCounter = 0,
   choiceCounter = 0,
   fallbackCounter = 0,
@@ -922,9 +934,12 @@ surfaceKeywordNames: List(String) = [
   "rewrite"
 ]
 
+surfaceKeywordNameP: String -> Bool
+surfaceKeywordNameP = name => strMember(name, surfaceKeywordNames)
+
 reservedSurfaceNameP: String -> Bool
 reservedSurfaceNameP = name =>
-  strMember(name, reservedSurfaceNames) || strMember(name, surfaceKeywordNames)
+  strMember(name, reservedSurfaceNames) || surfaceKeywordNameP(name)
 
 mutual {
   surfacePatternBoundNamesList: List(SurfacePattern) -> List(String)
@@ -999,6 +1014,7 @@ export {
   EnsuresContract,
   ThreadedToken,
   VerificationEvidenceEntry,
+  WfSelfRecursionInfo,
   ActiveNominalKey,
   ElabHole,
   ConstraintOrigin,
@@ -1048,6 +1064,7 @@ export {
   pushSolvingMeta,
   popSolvingMeta,
   resolveModuleSpecId,
+  surfaceKeywordNameP,
   reservedSurfaceNameP,
   surfacePatternBoundNames
 }

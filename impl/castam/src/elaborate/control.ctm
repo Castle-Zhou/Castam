@@ -1,0 +1,5214 @@
+M = import("std:map")
+@{ Span, DiagPhase, Diagnostic } = import("frontend/span")
+@{
+  WhereKind,
+  DoToken,
+  RecordPatEntry,
+  SurfacePattern,
+  Param,
+  PatParam,
+  SurfaceItem,
+  SurfaceExpr,
+  patSpan,
+  itemSpan,
+  exprSpan
+} = import("frontend/ast")
+@{
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  Binder,
+  Key,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  listLenInt,
+  listGetInt,
+  makeBinder,
+  coreShift,
+  coreVisit,
+  lookupCoreDef
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemVal,
+  EvalCtx,
+  makeSemNeutralVar,
+  semEnvExtend,
+  unwrapSemMultiplicity,
+  unwrapSemNewtype
+} = import("core/value")
+@{
+  coreTypeLevelResultP,
+  forceSem,
+  evalCore,
+  instantiatePiDomain,
+  instantiatePiResult,
+  instantiateRecordFieldType,
+  readbackValue
+} = import("core/nbe")
+@{
+  kernelExtendDict,
+  kernelExtendLocal,
+  kernelEnvForDepth,
+  kernelEnvForContext,
+  kernelEvaluateType,
+  kernelErasedType
+} = import("core/context")
+@{ inferCore } = import("core/check")
+@{ mcCombine, mcRequiredResultMultiplicity } = import("core/multiplicity")
+@{
+  ElabCtx,
+  LocalBinding,
+  ThreadedToken,
+  ElabHole,
+  ElabState,
+  ElabResult,
+  InferOut,
+  ElabHooks,
+  elabFail,
+  stateWithEvalCtx,
+  elabCtxLookup,
+  addElabHole,
+  intMember,
+  strMember
+} = import("elaborate/state")
+@{
+  freshMeta,
+  metaSemanticValue,
+  ensureElabTypeCompatible,
+  piGroupImplicitP,
+  safeEvaluateCore
+} = import("elaborate/meta")
+@{ resolveReadyConstraints } = import("elaborate/solver")
+@{
+  elaborateBoolType,
+  annotationMultiplicityCore,
+  elaborateSurfaceType,
+  elaborateSurfaceTypeAnnotation,
+  elaborateBinderAnnotation,
+  elaborateSurfaceImplicitBinders,
+  elaborateRecursiveChoiceSignature,
+  semanticKnownMultiplicity
+} = import("elaborate/types")
+@{
+  patternSubjectTempName,
+  PatternBinding,
+  PatternPlan,
+  MatchItem,
+  BranchColumn,
+  BranchRow,
+  elaboratePatternPlan,
+  extendContextWithSubjectAndPattern,
+  wrapLetPatternBindings,
+  makePatternSubjectLet,
+  checkPatternExhaustiveness,
+  patternContainsRefutableP,
+  extendMatchContext,
+  wrapMatchBindings,
+  compilePatternItems,
+  patternIrrefutableP,
+  branchPatternsCoveredP,
+  patternExhaustiveP,
+  branchImpossibleBodyP,
+  normalizedBranchParameters,
+  branchPatternMatrixRows,
+  compileBranchDecisionTree
+} = import("elaborate/pattern")
+
+LetWrapSpec = { binder: Binder, value: CoreTerm, span: Maybe(Span) }
+
+wrapRecordValueLetsLoop: (List(LetWrapSpec), CoreTerm) -> CoreTerm
+wrapRecordValueLetsLoop <- (revSpecs, body) =>
+  match (revSpecs) {
+    @[] => body,
+    @[spec, ...rest] =>
+      wrapRecordValueLetsLoop(
+        rest,
+        Let(spec.binder, spec.value, body, spec.span)
+      )
+  }
+
+wrapRecordValueLets: (List(LetWrapSpec), CoreTerm) -> CoreTerm
+wrapRecordValueLets = (specs, inner) =>
+  wrapRecordValueLetsLoop(reverse<LetWrapSpec>(specs), inner)
+
+isSemUniverseCtrl: SemVal -> Bool
+isSemUniverseCtrl = @SemUniverse(_, _, _, _) => True <| _ => False
+
+semPiBindersOf: SemVal -> List(Binder)
+semPiBindersOf =
+  @SemPiGroup(@PiGroup(bs, _, _, _, _, _), _, _, _, _) => bs
+  <| _ => []
+
+semPiResultMultOf: SemVal -> Multiplicity
+semPiResultMultOf =
+  @SemPiGroup(@PiGroup(_, _, _, rm, _, _), _, _, _, _) => rm
+  <| _ => Default
+
+semRecordFieldsCtrl: SemVal -> List(Key)
+semRecordFieldsCtrl =
+  @SemRecordType(@RecordType(ks, _), _, _, _, _) => ks
+  <| _ => []
+
+findKeyByName: (List(Key), String) -> Maybe(Key)
+findKeyByName <- (fields, name) =>
+  match (fields) {
+    @[] => None,
+    @[k, ...rest] =>
+      if k.name == name then Some(k) else findKeyByName(rest, name)
+  }
+
+findKeyIndexByName: (List(Key), String, Int) -> Maybe(Int)
+findKeyIndexByName <- (fields, name, idx) =>
+  match (fields) {
+    @[] => None,
+    @[k, ...rest] =>
+      if k.name == name then
+        Some(idx)
+      else
+        findKeyIndexByName(rest, name, idx + 1)
+  }
+
+evalArgCoresLoop: (EvalCtx, List(CoreTerm), List(SemVal)) ->
+  Result({ values: List(SemVal), ctx: EvalCtx }, Diagnostic)
+evalArgCoresLoop <- (ctx, args, env) =>
+  match (args) {
+    @[] => Ok({ values = [], ctx = ctx }),
+    @[a, ...rest] =>
+      let @Ok(r) = evalCore(ctx, a, env) else! @Err(e) => Err(e) in
+      let @Ok(tail) = evalArgCoresLoop(r.ctx, rest, env)
+        else! @Err(e) => Err(e) in
+      Ok({ values = [r.value, ...tail.values], ctx = tail.ctx })
+  }
+
+evalArgsInCtxLoop: (EvalCtx, ElabCtx, List(CoreTerm)) ->
+  Maybe({ values: List(SemVal), ctx: EvalCtx })
+evalArgsInCtxLoop <- (ctx, kctx, args) =>
+  match (args) {
+    @[] => Some({ values = [], ctx = ctx }),
+    @[a, ...rest] =>
+      match (kernelEvaluateType(ctx, kctx, a)) {
+        @Err(_) => None,
+        @Ok(r) =>
+          match (evalArgsInCtxLoop(r.ctx, kctx, rest)) {
+            @None => None,
+            @Some(tail) =>
+              Some({ values = [r.value, ...tail.values], ctx = tail.ctx })
+          }
+      }
+  }
+
+listTakeCtrl: <A: Type>(List(A), Int) -> List(A)
+listTakeCtrl <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    []
+  else
+    match (xs) {
+      @[] => [],
+      @[h, ...t] => [h, ...listTakeCtrl<A>(t, n - 1)]
+    }
+
+coreExpressionKnownMultiplicity: (ElabState, ElabCtx, CoreTerm) -> {
+  mult: Multiplicity,
+  state: ElabState
+}
+coreExpressionKnownMultiplicity <- (state, ctx, core) =>
+  match (core) {
+    @Var(idx, _) =>
+      match (listGetInt<LocalBinding>(ctx.bindings, idx)) {
+        @None => { mult = Default, state = state },
+        @Some(b) =>
+          if b.multiplicity == Erased then
+            { mult = Erased, state = state }
+          else
+            let r = semanticKnownMultiplicity(
+              state.evalCtx,
+              b.type,
+              b.multiplicity
+            ) in
+            { mult = r.multiplicity, state = stateWithEvalCtx(state, r.ctx) }
+      },
+    @Global(id, _) =>
+      match (lookupCoreDef(state.evalCtx.globals, id)) {
+        @None => { mult = Default, state = state },
+        @Some(def) =>
+          match (evalCore(state.evalCtx, def.signature, [])) {
+            @Err(_) => { mult = def.valueMultiplicity, state = state },
+            @Ok(ev) =>
+              let r = semanticKnownMultiplicity(
+                ev.ctx,
+                ev.value,
+                def.valueMultiplicity
+              ) in
+              { mult = r.multiplicity, state = stateWithEvalCtx(state, r.ctx) }
+          }
+      },
+    @Coerce(inner, _, _) => coreExpressionKnownMultiplicity(state, ctx, inner),
+    @MultiplicityType(kind, _, _) => { mult = kind, state = state },
+    @Projection(obj, key, _) =>
+      match (inferCore(state.evalCtx, ctx, obj)) {
+        @Err(_) => { mult = Default, state = state },
+        @Ok(inf) =>
+          let st1 = stateWithEvalCtx(state, inf.ctx) in
+          match (forceSem(st1.evalCtx, inf.value)) {
+            @Err(_) => { mult = Default, state = st1 },
+            @Ok(f) =>
+              let recTy = unwrapSemNewtype(f.value) in
+              let fields = semRecordFieldsCtrl(recTy) in
+              match (findKeyIndexByName(fields, key, 0)) {
+                @None => {
+                  mult = Default,
+                  state = stateWithEvalCtx(st1, f.ctx)
+                },
+                @Some(idx) =>
+                  let fMult = match (listGetInt<Key>(fields, idx)) {
+                    @Some(k) => k.multiplicity,
+                    @None => Default
+                  } in
+                  let priors = mapList<Key, SemVal>(
+                    listTakeCtrl<Key>(fields, idx),
+                    _ => makeSemNeutralVar(ctx.depth)
+                  ) in
+                  match (
+                    instantiateRecordFieldType(f.ctx, recTy, idx, priors)
+                  ) {
+                    @Err(_) => {
+                      mult = fMult,
+                      state = stateWithEvalCtx(st1, f.ctx)
+                    },
+                    @Ok(ft) =>
+                      let r = semanticKnownMultiplicity(
+                        ft.ctx,
+                        ft.value,
+                        fMult
+                      ) in
+                      {
+                        mult = r.multiplicity,
+                        state = stateWithEvalCtx(st1, r.ctx)
+                      }
+                  }
+              }
+          }
+      },
+    @Let(binder, valCore, bodyCore, _) =>
+      let vMult = coreExpressionKnownMultiplicity(state, ctx, valCore) in
+      match (
+        evalCore(vMult.state.evalCtx, binder.type, kernelEnvForContext(ctx))
+      ) {
+        @Err(_) => { mult = Default, state = vMult.state },
+        @Ok(ev) =>
+          let effMult = if vMult.mult == Erased then
+            Erased
+          else
+            binder.multiplicity in
+          let innerCtx = kernelExtendLocal(
+            ctx,
+            binder.name,
+            ev.value,
+            effMult,
+            binder.visibility,
+            None,
+            binder.span
+          ) in
+          coreExpressionKnownMultiplicity(
+            stateWithEvalCtx(vMult.state, ev.ctx),
+            innerCtx,
+            bodyCore
+          )
+      },
+    @AppGroup(fnCore, args, _) =>
+      match (inferCore(state.evalCtx, ctx, fnCore)) {
+        @Err(_) => { mult = Default, state = state },
+        @Ok(inf) =>
+          let st1 = stateWithEvalCtx(state, inf.ctx) in
+          match (forceSem(st1.evalCtx, inf.value)) {
+            @Err(_) => { mult = Default, state = st1 },
+            @Ok(f) =>
+              match (f.value) {
+                @SemPiGroup(@PiGroup(_, _, _, resMult, _, _), _, _, _, _) =>
+                  if resMult != Default then
+                    { mult = resMult, state = stateWithEvalCtx(st1, f.ctx) }
+                  else
+                    match (evalArgsInCtxLoop(f.ctx, ctx, args)) {
+                      @None => {
+                        mult = Default,
+                        state = stateWithEvalCtx(st1, f.ctx)
+                      },
+                      @Some(evArgs) =>
+                        match (
+                          instantiatePiResult(
+                            evArgs.ctx,
+                            f.value,
+                            evArgs.values
+                          )
+                        ) {
+                          @Err(_) => {
+                            mult = Default,
+                            state = stateWithEvalCtx(st1, evArgs.ctx)
+                          },
+                          @Ok(resTy) =>
+                            let r = semanticKnownMultiplicity(
+                              resTy.ctx,
+                              resTy.value,
+                              Default
+                            ) in
+                            {
+                              mult = r.multiplicity,
+                              state = stateWithEvalCtx(st1, r.ctx)
+                            }
+                        }
+                    },
+                _ => { mult = Default, state = stateWithEvalCtx(st1, f.ctx) }
+              }
+          }
+      },
+    _ =>
+      match (inferCore(state.evalCtx, ctx, core)) {
+        @Err(_) => { mult = Default, state = state },
+        @Ok(inf) =>
+          let r = semanticKnownMultiplicity(inf.ctx, inf.value, Default) in
+          { mult = r.multiplicity, state = stateWithEvalCtx(state, r.ctx) }
+      }
+  }
+
+freshElabTypeMeta: (ElabState, ElabCtx, Maybe(Span), Maybe(String)) ->
+  ElabResult(SemVal)
+freshElabTypeMeta = (state, ctx, span, reason) =>
+  let univCore = Universe(Global("std:Z", span), span) in
+  let @Ok(univRes) = evalCore(state.evalCtx, univCore, [])
+    else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(state, univRes.ctx) in
+  let @Ok(fm) = freshMeta(st1, univRes.value, ctx, span, reason)
+    else! @Err(e) => Err(e) in
+  Ok({ value = metaSemanticValue(fm.id, span), state = fm.state })
+
+elaborateCheckImplicit: (
+  ElabState,
+  List(PatParam),
+  List(SurfaceExpr),
+  Maybe(Span)
+) -> ElabResult(Unit)
+elaborateCheckImplicit = (state, implParams, _, span) =>
+  if listLenInt<PatParam>(implParams) > 0 then
+    elabFail<Unit>(
+      state,
+      "unsupported-implicit-parameter",
+      "implicit parameters are not supported here",
+      span
+    )
+  else
+    Ok({ value = {}, state = state })
+
+boolCaseCore: (
+  ElabState,
+  ElabCtx,
+  CoreTerm,
+  CoreTerm,
+  CoreTerm,
+  CoreTerm,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+boolCaseCore = (state, ctx, condCore, resTyCore, thenCore, elseCore, span) =>
+  let @Ok(bRes) = elaborateBoolType(state) else! @Err(e) => Err(e) in
+  let @Ok(rb) = readbackValue(bRes.state.evalCtx, bRes.value, ctx.depth)
+    else! @Err(e) => Err(e) in
+  let altTrue: CaseAlternative = {
+    constructorName = trueCtorName,
+    constructorUniqueId = Some(trueCtorUid),
+    binders = [],
+    indexBinders = [],
+    isImpossible = False,
+    body = Some(thenCore),
+    span = span
+  } in
+  let altFalse: CaseAlternative = {
+    constructorName = falseCtorName,
+    constructorUniqueId = Some(falseCtorUid),
+    binders = [],
+    indexBinders = [],
+    isImpossible = False,
+    body = Some(elseCore),
+    span = span
+  } in
+  Ok({
+    value = Case(
+      condCore,
+      rb.value,
+      resTyCore,
+      None,
+      [altTrue, altFalse],
+      span
+    ),
+    state = stateWithEvalCtx(bRes.state, rb.ctx)
+  })
+
+BindImplicitOut = {
+  binders: List(Binder),
+  context: ElabCtx,
+  resultType: SemVal
+}
+
+bindExpectedImplicitLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SemVal,
+  List(Binder),
+  List(PatParam),
+  Int,
+  List(SemVal),
+  List(Binder),
+  Maybe(Span)
+) -> ElabResult(BindImplicitOut)
+bindExpectedImplicitLoop <- (
+  hooks,
+  state,
+  cur,
+  expectedTy,
+  expBinders,
+  surfaceParams,
+  surfIdx,
+  priorVals,
+  revBinders,
+  span
+) =>
+  match (expBinders) {
+    @[] =>
+      let surfCount = listLenInt<PatParam>(surfaceParams) in
+      if surfCount > 0 && surfIdx != surfCount then
+        elabFail<BindImplicitOut>(
+          state,
+          "binder-mismatch",
+          "too many implicit lambda parameters",
+          span
+        )
+      else
+        let @Ok(resTy) = instantiatePiResult(
+          state.evalCtx,
+          expectedTy,
+          priorVals
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = {
+            binders = reverse<Binder>(revBinders),
+            context = cur,
+            resultType = resTy.value
+          },
+          state = stateWithEvalCtx(state, resTy.ctx)
+        }),
+    @[expBinder, ...restBinders] =>
+      let curDepth = cur.depth in
+      let @Ok(domRes) = instantiatePiDomain(
+        state.evalCtx,
+        expectedTy,
+        priorVals
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(domRb) = readbackValue(domRes.ctx, domRes.value, curDepth)
+        else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(state, domRb.ctx) in
+      let isUser = match (expBinder.role) {
+        @NoneRole => True,
+        _ => False
+      } in
+      let surfParamOpt: Maybe(PatParam) = if isUser then
+        listGetInt<PatParam>(surfaceParams, surfIdx)
+      else
+        None in
+      let nextSurfIdx = match (surfParamOpt) {
+        @Some(_) => surfIdx + 1,
+        @None => surfIdx
+      } in
+      let @Ok(nameRes) = match (surfParamOpt) {
+        @None =>
+          let fallback = match (expBinder.name) {
+            @Some(n) => n,
+            @None => "$implicit" + show(listLenInt<Binder>(revBinders))
+          } in
+          Ok({ value = fallback, state = st1 }),
+        @Some(sp) =>
+          let @Ok(nm) = match (sp.pattern) {
+            @PVar(n, _) => Ok({ value = n, state = st1 }),
+            @PWild(_) =>
+              let fallback = match (expBinder.name) {
+                @Some(n) => n,
+                @None => "$implicit" + show(nextSurfIdx)
+              } in
+              Ok({ value = fallback, state = st1 }),
+            _ =>
+              elabFail<String>(
+                st1,
+                "unsupported-pattern",
+                "implicit lambda patterns must be variable or wildcard",
+                Some(sp.span)
+              )
+          }
+            else! @Err(e) => Err(e) in
+          match (sp.annotation) {
+            @None => Ok(nm),
+            @Some(ann) =>
+              let @Ok(bAnn) = elaborateBinderAnnotation(
+                hooks,
+                nm.state,
+                cur,
+                ann
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(comp) = ensureElabTypeCompatible(
+                bAnn.state,
+                bAnn.value.semantic,
+                domRes.value,
+                cur,
+                curDepth,
+                Some(sp.span),
+                "binder-type-mismatch"
+              )
+                else! @Err(e) => Err(e) in
+              Ok({ value = nm.value, state = comp.state })
+          }
+      }
+        else! @Err(e) => Err(e) in
+      let bSpan = match (expBinder.span) {
+        @Some(s) => Some(s),
+        @None => span
+      } in
+      let binder = makeBinder(
+        Some(nameRes.value),
+        domRb.value,
+        expBinder.multiplicity,
+        expBinder.visibility,
+        expBinder.role,
+        bSpan
+      ) in
+      let @Ok(nextCtxRes) = match (expBinder.role) {
+        @Dictionary(ifaceId, argCores) =>
+          match (expectedTy) {
+            @SemPiGroup(_, piEnv, piGlobals, _, _) =>
+              let savedGlobals = nameRes.state.evalCtx.globals in
+              let evalEnv = semEnvExtend(piEnv, priorVals) in
+              let @Ok(argValsRes) = evalArgCoresLoop(
+                { ...nameRes.state.evalCtx, globals = piGlobals },
+                argCores,
+                evalEnv
+              )
+                else! @Err(e) => Err(e) in
+              let stRestored = stateWithEvalCtx(
+                nameRes.state,
+                { ...argValsRes.ctx, globals = savedGlobals }
+              ) in
+              Ok({
+                value = kernelExtendDict(
+                  cur,
+                  Some(nameRes.value),
+                  domRes.value,
+                  expBinder.multiplicity,
+                  expBinder.visibility,
+                  None,
+                  Some(ifaceId),
+                  argValsRes.values,
+                  bSpan
+                ),
+                state = stRestored
+              }),
+            _ =>
+              Ok({
+                value = kernelExtendLocal(
+                  cur,
+                  Some(nameRes.value),
+                  domRes.value,
+                  expBinder.multiplicity,
+                  expBinder.visibility,
+                  None,
+                  bSpan
+                ),
+                state = nameRes.state
+              })
+          },
+        _ =>
+          Ok({
+            value = kernelExtendLocal(
+              cur,
+              Some(nameRes.value),
+              domRes.value,
+              expBinder.multiplicity,
+              expBinder.visibility,
+              None,
+              bSpan
+            ),
+            state = nameRes.state
+          })
+      }
+        else! @Err(e) => Err(e) in
+      bindExpectedImplicitLoop(
+        hooks,
+        nextCtxRes.state,
+        nextCtxRes.value,
+        expectedTy,
+        restBinders,
+        surfaceParams,
+        nextSurfIdx,
+        appendList<SemVal>(priorVals, [makeSemNeutralVar(curDepth)]),
+        [binder, ...revBinders],
+        span
+      )
+  }
+
+bindExpectedImplicitBinders: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SemVal,
+  List(PatParam),
+  Maybe(Span)
+) -> ElabResult(BindImplicitOut)
+bindExpectedImplicitBinders = (
+  hooks,
+  state,
+  ctx,
+  expectedTy,
+  surfaceParams,
+  span
+) =>
+  let expBinders = semPiBindersOf(expectedTy) in
+  let userCount = foldl<Binder, Int>(
+    expBinders,
+    0,
+    (acc, b) =>
+      match (b.role) {
+        @NoneRole => acc + 1,
+        _ => acc
+      }
+  ) in
+  let surfCount = listLenInt<PatParam>(surfaceParams) in
+  if surfCount > 0 && surfCount != userCount then
+    elabFail<BindImplicitOut>(
+      state,
+      "binder-mismatch",
+      "lambda provides "
+        + show(surfCount)
+        + " implicit parameters, expected "
+        + show(userCount),
+      span
+    )
+  else
+    bindExpectedImplicitLoop(
+      hooks,
+      state,
+      ctx,
+      expectedTy,
+      expBinders,
+      surfaceParams,
+      0,
+      [],
+      [],
+      span
+    )
+
+handlerSurfaceBranchPatternsLoop: (List(SurfaceExpr), List(SurfacePattern)) ->
+  Maybe(List(SurfacePattern))
+handlerSurfaceBranchPatternsLoop <- (branches, revPats) =>
+  match (branches) {
+    @[] => Some(reverse<SurfacePattern>(revPats)),
+    @[b, ...rest] =>
+      match (b) {
+        @ELam(_, _, @[singleParam], _, _, _, _) =>
+          handlerSurfaceBranchPatternsLoop(
+            rest,
+            [singleParam.pattern, ...revPats]
+          ),
+        _ => None
+      }
+  }
+
+handlerSurfaceBranchPatterns: SurfaceExpr -> Maybe(List(SurfacePattern))
+handlerSurfaceBranchPatterns = surface =>
+  match (surface) {
+    @EBranches(branches, _, _) =>
+      handlerSurfaceBranchPatternsLoop(branches, []),
+    @ELam(_, _, @[singleParam], _, _, _, _) => Some([singleParam.pattern]),
+    _ => None
+  }
+
+handlerSurfaceBranchesValidLoop: List(SurfaceExpr) -> Bool
+handlerSurfaceBranchesValidLoop <- branches =>
+  match (branches) {
+    @[] => True,
+    @[b, ...rest] =>
+      match (b) {
+        @ELam(@[], @[], @[_], _, _, _, _) =>
+          handlerSurfaceBranchesValidLoop(rest),
+        _ => False
+      }
+  }
+
+handlerSurfaceBranches: SurfaceExpr -> Maybe(List(SurfaceExpr))
+handlerSurfaceBranches = surface =>
+  match (surface) {
+    @EBranches(branches, _, _) =>
+      if listLenInt<SurfaceExpr>(branches) > 0
+        && handlerSurfaceBranchesValidLoop(branches) then
+        Some(branches)
+      else
+        None,
+    @ELam(@[], @[], @[_], _, _, _, _) => Some([surface]),
+    _ => None
+  }
+
+isEmptyBranchesBlock: SurfaceExpr -> Bool
+isEmptyBranchesBlock = @EBranches(@[], @True, _) => True <| _ => False
+
+isBranchesBlock: SurfaceExpr -> Bool
+isBranchesBlock = @EBranches(_, @True, _) => True <| _ => False
+
+ensureElseHandlerCoverage: (
+  ElabState,
+  ElabCtx,
+  SurfacePattern,
+  SurfaceExpr,
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(Unit)
+ensureElseHandlerCoverage = (
+  state,
+  ctx,
+  pat,
+  handlerSurface,
+  subjectTy,
+  span
+) =>
+  let emptyBlockP = isEmptyBranchesBlock(handlerSurface) in
+  let patsOpt = handlerSurfaceBranchPatterns(handlerSurface) in
+  let shouldCheck = emptyBlockP || isSome(patsOpt) in
+  if !shouldCheck then
+    Ok({ value = {}, state = state })
+  else
+    let pats = match (patsOpt) {
+      @Some(ps) => ps,
+      @None => []
+    } in
+    let subjectVal = makeSemNeutralVar(ctx.depth) in
+    let matrix = [
+      [pat],
+      ...mapList<SurfacePattern, List(SurfacePattern)>(pats, p => [p])
+    ] in
+    let @Ok(cov) = branchPatternsCoveredP(
+      state,
+      [subjectTy],
+      [subjectVal],
+      matrix,
+      ctx.depth + 1
+    )
+      else! @Err(e) => Err(e) in
+    if !cov.value then
+      elabFail<Unit>(
+        cov.state,
+        "non-exhaustive-pattern",
+        "else! branches do not cover all values not matched by the let pattern",
+        Some(exprSpan(handlerSurface))
+      )
+    else
+      Ok({ value = {}, state = cov.state })
+
+stripBranchImplicitParameters: SurfaceExpr -> SurfaceExpr
+stripBranchImplicitParameters =
+  @ELam(_, _, params, resAnn, body, grouped, span) =>
+    ELam([], [], params, resAnn, body, grouped, span)
+  <| other => other
+
+allBranchesSameImplicitCount: (List(SurfaceExpr), Int) -> Maybe(SurfaceExpr)
+allBranchesSameImplicitCount <- (branches, expectedLen) =>
+  match (branches) {
+    @[] => None,
+    @[b, ...rest] =>
+      let bLen = match (b) {
+        @ELam(ips, _, _, _, _, _, _) => listLenInt<PatParam>(ips),
+        _ => 0
+      } in
+      if bLen != expectedLen then
+        Some(b)
+      else
+        allBranchesSameImplicitCount(rest, expectedLen)
+  }
+
+validateBranchAritiesLoop: (ElabState, List(SurfaceExpr), Int) ->
+  ElabResult(Unit)
+validateBranchAritiesLoop <- (state, branches, paramCount) =>
+  match (branches) {
+    @[] => Ok({ value = {}, state = state }),
+    @[b, ...rest] =>
+      let @Ok(impOk) = match (b) {
+        @ELam(ips, ics, _, _, _, _, sp) =>
+          elaborateCheckImplicit(state, ips, ics, Some(sp)),
+        _ => Ok({ value = {}, state = state })
+      }
+        else! @Err(e) => Err(e) in
+      let norm = normalizedBranchParameters(b, paramCount) in
+      if listLenInt<PatParam>(norm) != paramCount then
+        elabFail<Unit>(
+          impOk.state,
+          "arity-mismatch",
+          "branch lambda has "
+            + show(listLenInt<PatParam>(norm))
+            + " parameters, expected "
+            + show(paramCount),
+          Some(exprSpan(b))
+        )
+      else
+        validateBranchAritiesLoop(impOk.state, rest, paramCount)
+  }
+
+buildBranchParamBindersLoop: (
+  ElabState,
+  ElabCtx,
+  SemVal,
+  List(Binder),
+  Int,
+  List(SemVal),
+  List(Binder),
+  List(SemVal)
+) -> ElabResult({
+    ctx: ElabCtx,
+    binders: List(Binder),
+    domains: List(SemVal),
+    priors: List(SemVal)
+  })
+buildBranchParamBindersLoop <- (
+  state,
+  cur,
+  expectedTy,
+  expBinders,
+  idx,
+  priors,
+  revBinders,
+  revDomains
+) =>
+  match (expBinders) {
+    @[] =>
+      Ok({
+        value = {
+          ctx = cur,
+          binders = reverse<Binder>(revBinders),
+          domains = reverse<SemVal>(revDomains),
+          priors = priors
+        },
+        state = state
+      }),
+    @[eb, ...rest] =>
+      let curDepth = cur.depth in
+      let @Ok(domRes) = instantiatePiDomain(state.evalCtx, expectedTy, priors)
+        else! @Err(e) => Err(e) in
+      let @Ok(domRb) = readbackValue(domRes.ctx, domRes.value, curDepth)
+        else! @Err(e) => Err(e) in
+      let effMult = if isSemUniverseCtrl(domRes.value)
+        || eb.multiplicity == Erased then
+        Erased
+      else
+        eb.multiplicity in
+      let bName = "$branch-arg" + show(idx) in
+      let b = makeBinder(
+        Some(bName),
+        domRb.value,
+        effMult,
+        eb.visibility,
+        NoneRole,
+        eb.span
+      ) in
+      let nextCtx = kernelExtendLocal(
+        cur,
+        Some(bName),
+        domRes.value,
+        effMult,
+        eb.visibility,
+        None,
+        eb.span
+      ) in
+      buildBranchParamBindersLoop(
+        stateWithEvalCtx(state, domRb.ctx),
+        nextCtx,
+        expectedTy,
+        rest,
+        idx + 1,
+        appendList<SemVal>(priors, [makeSemNeutralVar(curDepth)]),
+        [b, ...revBinders],
+        [domRes.value, ...revDomains]
+      )
+  }
+
+buildBranchParamColumnsLoop: (
+  List(SemVal),
+  List(SemVal),
+  List(Binder),
+  Int,
+  Int,
+  Maybe(Span)
+) -> List(BranchColumn)
+buildBranchParamColumnsLoop <- (
+  domains,
+  priors,
+  expBinders,
+  paramCount,
+  idx,
+  span
+) =>
+  match (domains) {
+    @[] => [],
+    @[dom, ...dRest] =>
+      let pVal = match (priors) {
+        @[v, ..._] => v,
+        @[] => makeSemNeutralVar(idx)
+      } in
+      let pRest: List(SemVal) = match (priors) {
+        @[_, ...r] => r,
+        @[] => []
+      } in
+      let ebMult = match (expBinders) {
+        @[b, ..._] => b.multiplicity,
+        @[] => Default
+      } in
+      let ebRest: List(Binder) = match (expBinders) {
+        @[_, ...r] => r,
+        @[] => []
+      } in
+      let col: BranchColumn = {
+        core = Var(paramCount - 1 - idx, span),
+        type = dom,
+        value = pVal,
+        multiplicity = ebMult
+      } in
+      [
+        col,
+        ...buildBranchParamColumnsLoop(
+          dRest,
+          pRest,
+          ebRest,
+          paramCount,
+          idx + 1,
+          span
+        )
+      ]
+  }
+
+elaborateBranchListInferParamsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(PatParam),
+  List(String),
+  List(Binder)
+) -> ElabResult({ ctx: ElabCtx, binders: List(Binder) })
+elaborateBranchListInferParamsLoop <- (
+  hooks,
+  state,
+  cur,
+  params,
+  seen,
+  revBinders
+) =>
+  match (params) {
+    @[] =>
+      Ok({
+        value = { ctx = cur, binders = reverse<Binder>(revBinders) },
+        state = state
+      }),
+    @[param, ...rest] =>
+      match (param.annotation) {
+        @None =>
+          elabFail<{ ctx: ElabCtx, binders: List(Binder) }>(
+            state,
+            "cannot-infer-lambda",
+            "unannotated branch parameter requires an expected function type",
+            Some(param.span)
+          ),
+        @Some(ann) =>
+          match (param.pattern) {
+            @PVar(name, _) =>
+              if strMember(name, seen) then
+                elabFail<{ ctx: ElabCtx, binders: List(Binder) }>(
+                  state,
+                  "duplicate-binding",
+                  "duplicate parameter " + name,
+                  Some(param.span)
+                )
+              else
+                let @Ok(bAnn) = elaborateBinderAnnotation(
+                  hooks,
+                  state,
+                  cur,
+                  ann
+                )
+                  else! @Err(e) => Err(e) in
+                let effMult = if bAnn.value.erased then
+                  Erased
+                else
+                  bAnn.value.multiplicity in
+                let b = makeBinder(
+                  Some(name),
+                  bAnn.value.core,
+                  effMult,
+                  Explicit,
+                  NoneRole,
+                  Some(param.span)
+                ) in
+                let nextCtx = kernelExtendLocal(
+                  cur,
+                  Some(name),
+                  bAnn.value.semantic,
+                  effMult,
+                  Explicit,
+                  None,
+                  Some(param.span)
+                ) in
+                elaborateBranchListInferParamsLoop(
+                  hooks,
+                  bAnn.state,
+                  nextCtx,
+                  rest,
+                  [name, ...seen],
+                  [b, ...revBinders]
+                ),
+            _ =>
+              elabFail<{ ctx: ElabCtx, binders: List(Binder) }>(
+                state,
+                "cannot-infer-lambda",
+                "pattern branch parameter requires an expected function type",
+                Some(param.span)
+              )
+          }
+      }
+  }
+
+branchInListBySpan: (SurfaceExpr, List(SurfaceExpr)) -> Bool
+branchInListBySpan <- (target, xs) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] =>
+      let ts = exprSpan(target) in
+      let xsSpan = exprSpan(x) in
+      if ts.startLine == xsSpan.startLine
+        && ts.startColumn == xsSpan.startColumn
+        && ts.endLine == xsSpan.endLine
+        && ts.endColumn == xsSpan.endColumn then
+        True
+      else
+        branchInListBySpan(target, rest)
+  }
+
+elaborateLetValue: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SurfaceExpr,
+  Maybe(SurfaceExpr)
+) -> ElabResult({ core: CoreTerm, type: SemVal, multiplicity: Multiplicity })
+elaborateLetValue = (hooks, state, ctx, valueSurface, annOpt) =>
+  match (annOpt) {
+    @Some(ann) =>
+      let @Ok(aRes) = elaborateSurfaceTypeAnnotation(hooks, state, ctx, ann)
+        else! @Err(e) => Err(e) in
+      let mult = aRes.value.multiplicity in
+      let adjusted = annotationMultiplicityCore(aRes.value.core, mult) in
+      let @Ok(effTyRes) = if mult == Default then
+        Ok({ value = aRes.value.semantic, state = aRes.state })
+      else
+        let @Ok(ev) = kernelEvaluateType(aRes.state.evalCtx, ctx, adjusted)
+          else! @Err(e) => Err(e) in
+        Ok({ value = ev.value, state = stateWithEvalCtx(aRes.state, ev.ctx) })
+        else! @Err(e) => Err(e) in
+      let savedMult = effTyRes.state.expectedMultiplicity in
+      let stMult = { ...effTyRes.state, expectedMultiplicity = mult } in
+      let @Ok(valRes) = hooks.elaborateCheck(
+        stMult,
+        ctx,
+        valueSurface,
+        effTyRes.value
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          core = valRes.value,
+          type = effTyRes.value,
+          multiplicity = mult
+        },
+        state = { ...valRes.state, expectedMultiplicity = savedMult }
+      }),
+    @None =>
+      let @Ok(inf) = hooks.elaborateInfer(state, ctx, valueSurface)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          core = inf.value.core,
+          type = inf.value.type,
+          multiplicity = Default
+        },
+        state = inf.state
+      })
+  }
+
+whereBindingEntriesLoop: (
+  ElabState,
+  List(SurfaceItem),
+  List(String),
+  List({ name: String, value: SurfaceExpr, span: Span })
+) -> ElabResult(List({ name: String, value: SurfaceExpr, span: Span }))
+whereBindingEntriesLoop <- (state, items, seen, revAcc) =>
+  match (items) {
+    @[] =>
+      Ok({
+        value = reverse<{ name: String, value: SurfaceExpr, span: Span }>(
+          revAcc
+        ),
+        state = state
+      }),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemBinding(name, annOpt, value, recP, span) =>
+          if recP then
+            elabFail<List({ name: String, value: SurfaceExpr, span: Span })>(
+              state,
+              "unsupported-recursive-definition",
+              "recursive where bindings are not supported",
+              Some(span)
+            )
+          else if isSome(annOpt) then
+            elabFail<List({ name: String, value: SurfaceExpr, span: Span })>(
+              state,
+              "unsupported-field-annotation",
+              "annotated where bindings are not supported",
+              Some(span)
+            )
+          else if strMember(name, seen) then
+            elabFail<List({ name: String, value: SurfaceExpr, span: Span })>(
+              state,
+              "duplicate-binding",
+              "duplicate where binding " + name,
+              Some(span)
+            )
+          else
+            whereBindingEntriesLoop(
+              state,
+              rest,
+              [name, ...seen],
+              [{ name = name, value = value, span = span }, ...revAcc]
+            ),
+        _ =>
+          elabFail<List({ name: String, value: SurfaceExpr, span: Span })>(
+            state,
+            "unsupported-syntax",
+            "where entries must be bindings",
+            Some(itemSpan(item))
+          )
+      }
+  }
+
+whereBindingEntries: (ElabState, SurfaceExpr, Span) ->
+  ElabResult(List({ name: String, value: SurfaceExpr, span: Span }))
+whereBindingEntries = (state, target, span) =>
+  match (target) {
+    @ECombination(items, _) => whereBindingEntriesLoop(state, items, [], []),
+    _ =>
+      elabFail<List({ name: String, value: SurfaceExpr, span: Span })>(
+        state,
+        "unsupported-syntax",
+        "where bindings must be a combination",
+        Some(span)
+      )
+  }
+
+elaborateWhereBindingsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List({ name: String, value: SurfaceExpr, span: Span }),
+  List(LetWrapSpec)
+) -> ElabResult({ ctx: ElabCtx, specs: List(LetWrapSpec) })
+elaborateWhereBindingsLoop <- (hooks, state, cur, bindings, revSpecs) =>
+  match (bindings) {
+    @[] =>
+      Ok({
+        value = { ctx = cur, specs = reverse<LetWrapSpec>(revSpecs) },
+        state = state
+      }),
+    @[b, ...rest] =>
+      let @Ok(inf) = hooks.elaborateInfer(state, cur, b.value)
+        else! @Err(e) => Err(e) in
+      let @Ok(rb) = readbackValue(inf.state.evalCtx, inf.value.type, cur.depth)
+        else! @Err(e) => Err(e) in
+      let er = kernelErasedType(rb.ctx, inf.value.type) in
+      let bMult = if er.erased then Erased else Default in
+      let binder = makeBinder(
+        Some(b.name),
+        rb.value,
+        bMult,
+        Explicit,
+        NoneRole,
+        Some(b.span)
+      ) in
+      let spec: LetWrapSpec = {
+        binder = binder,
+        value = inf.value.core,
+        span = Some(b.span)
+      } in
+      let nextCtx = kernelExtendLocal(
+        cur,
+        Some(b.name),
+        inf.value.type,
+        bMult,
+        Explicit,
+        None,
+        Some(b.span)
+      ) in
+      elaborateWhereBindingsLoop(
+        hooks,
+        stateWithEvalCtx(inf.state, er.ctx),
+        nextCtx,
+        rest,
+        [spec, ...revSpecs]
+      )
+  }
+
+threadedNormalizeResultType: (ElabState, SemVal) -> {
+  val: SemVal,
+  state: ElabState
+}
+threadedNormalizeResultType = (state, ty) =>
+  match (forceSem(state.evalCtx, ty)) {
+    @Err(_) => {
+      val = unwrapSemMultiplicity(unwrapSemNewtype(ty)),
+      state = state
+    },
+    @Ok(f) => {
+      val = unwrapSemMultiplicity(unwrapSemNewtype(f.value)),
+      state = stateWithEvalCtx(state, f.ctx)
+    }
+  }
+
+threadedDoTokenEntriesLoop: (
+  ElabState,
+  ElabCtx,
+  List(DoToken),
+  List(String),
+  List(ThreadedToken)
+) -> ElabResult(List(ThreadedToken))
+threadedDoTokenEntriesLoop <- (state, ctx, tokens, seen, revAcc) =>
+  match (tokens) {
+    @[] => Ok({ value = reverse<ThreadedToken>(revAcc), state = state }),
+    @[tok, ...rest] =>
+      if strMember(tok.name, seen) then
+        elabFail<List(ThreadedToken)>(
+          state,
+          "duplicate-binding",
+          "duplicate do token " + tok.name,
+          Some(tok.span)
+        )
+      else
+        match (elabCtxLookup(ctx, tok.name)) {
+          @None =>
+            elabFail<List(ThreadedToken)>(
+              state,
+              "unknown-name",
+              "do token " + tok.name + " is not bound in scope",
+              Some(tok.span)
+            ),
+          @Some(found) =>
+            let mRes = coreExpressionKnownMultiplicity(
+              state,
+              ctx,
+              Var(found.index, Some(tok.span))
+            ) in
+            let entry: ThreadedToken = {
+              name = tok.name,
+              type = found.binding.type,
+              multiplicity = mRes.mult,
+              span = Some(tok.span)
+            } in
+            threadedDoTokenEntriesLoop(
+              mRes.state,
+              ctx,
+              rest,
+              [tok.name, ...seen],
+              [entry, ...revAcc]
+            )
+        }
+  }
+
+findThreadedToken: (List(ThreadedToken), String) -> Maybe(ThreadedToken)
+findThreadedToken <- (tokens, name) =>
+  match (tokens) {
+    @[] => None,
+    @[t, ...rest] =>
+      if t.name == name then Some(t) else findThreadedToken(rest, name)
+  }
+
+spanOrFallback: (Maybe(Span), Span) -> Span
+spanOrFallback = (opt, fb) =>
+  match (opt) {
+    @Some(s) => s,
+    @None => fb
+  }
+
+threadedResultPattern: (
+  ElabState,
+  SurfacePattern,
+  SemVal,
+  List(ThreadedToken),
+  Span
+) -> ElabResult(SurfacePattern)
+threadedResultPattern = (state, userPat, recordTy, tokens, valueSpan) =>
+  let fields = semRecordFieldsCtrl(recordTy) in
+  let hasResult = isSome(findKeyByName(fields, "result")) in
+  let isWild = match (userPat) {
+    @PWild(_) => True,
+    _ => False
+  } in
+  if !hasResult && !isWild then
+    elabFail<SurfacePattern>(
+      state,
+      "missing-field",
+      "operation result record has no result field",
+      Some(valueSpan)
+    )
+  else
+    let pSpan = patSpan(userPat) in
+    let entries = reverse<RecordPatEntry>(
+      foldl<Key, List(RecordPatEntry)>(
+        fields,
+        [],
+        (acc, f) =>
+          if f.name == "result" then
+            [{ key = f.name, pattern = userPat, span = pSpan }, ...acc]
+          else
+            match (findThreadedToken(tokens, f.name)) {
+              @Some(tok) =>
+                let tSpan = spanOrFallback(tok.span, pSpan) in
+                [
+                  { key = f.name, pattern = PVar(f.name, tSpan), span = tSpan },
+                  ...acc
+                ],
+              @None => acc
+            }
+      )
+    ) in
+    Ok({ value = PRecord(entries, pSpan), state = state })
+
+threadedTokenPattern: (SemVal, List(ThreadedToken), Span) -> SurfacePattern
+threadedTokenPattern = (recordTy, tokens, span) =>
+  let fields = semRecordFieldsCtrl(recordTy) in
+  let entries = reverse<RecordPatEntry>(
+    foldl<Key, List(RecordPatEntry)>(
+      fields,
+      [],
+      (acc, f) =>
+        match (findThreadedToken(tokens, f.name)) {
+          @Some(tok) =>
+            let tSpan = spanOrFallback(tok.span, span) in
+            [
+              { key = f.name, pattern = PVar(f.name, tSpan), span = tSpan },
+              ...acc
+            ],
+          @None => acc
+        }
+    )
+  ) in
+  PRecord(entries, span)
+
+threadedUpdateTokensLoop: (
+  ElabState,
+  ElabCtx,
+  List(Key),
+  List(ThreadedToken),
+  List(ThreadedToken)
+) -> ElabResult(List(ThreadedToken))
+threadedUpdateTokensLoop <- (state, bodyCtx, fields, tokens, revAcc) =>
+  match (tokens) {
+    @[] => Ok({ value = reverse<ThreadedToken>(revAcc), state = state }),
+    @[tok, ...rest] =>
+      match (findKeyByName(fields, tok.name)) {
+        @Some(_) =>
+          match (elabCtxLookup(bodyCtx, tok.name)) {
+            @None =>
+              elabFail<List(ThreadedToken)>(
+                state,
+                "threaded-token-missing",
+                "token " + tok.name + " is not bound after let! binding",
+                tok.span
+              ),
+            @Some(found) =>
+              let mRes = coreExpressionKnownMultiplicity(
+                state,
+                bodyCtx,
+                Var(found.index, tok.span)
+              ) in
+              let updated: ThreadedToken = {
+                name = tok.name,
+                type = found.binding.type,
+                multiplicity = mRes.mult,
+                span = tok.span
+              } in
+              threadedUpdateTokensLoop(
+                mRes.state,
+                bodyCtx,
+                fields,
+                rest,
+                [updated, ...revAcc]
+              )
+          },
+        @None =>
+          threadedUpdateTokensLoop(
+            state,
+            bodyCtx,
+            fields,
+            rest,
+            [tok, ...revAcc]
+          )
+      }
+  }
+
+checkThreadedLetTypeAnnotation: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  ElabCtx,
+  Maybe(SurfaceExpr),
+  SemVal,
+  Span
+) -> ElabResult({ type: SemVal, multiplicity: Multiplicity })
+checkThreadedLetTypeAnnotation = (
+  hooks,
+  state,
+  ctx,
+  bodyCtx,
+  annOpt,
+  resultTy,
+  span
+) =>
+  match (annOpt) {
+    @None =>
+      Ok({
+        value = { type = resultTy, multiplicity = Default },
+        state = state
+      }),
+    @Some(ann) =>
+      let @Ok(aRes) = elaborateSurfaceTypeAnnotation(hooks, state, ctx, ann)
+        else! @Err(e) => Err(e) in
+      let mult = aRes.value.multiplicity in
+      let adjusted = annotationMultiplicityCore(aRes.value.core, mult) in
+      let @Ok(effRes) = if mult == Default then
+        Ok({ value = aRes.value.semantic, state = aRes.state })
+      else
+        let @Ok(ev) = kernelEvaluateType(aRes.state.evalCtx, ctx, adjusted)
+          else! @Err(e) => Err(e) in
+        Ok({ value = ev.value, state = stateWithEvalCtx(aRes.state, ev.ctx) })
+        else! @Err(e) => Err(e) in
+      let @Ok(comp) = ensureElabTypeCompatible(
+        effRes.state,
+        resultTy,
+        effRes.value,
+        bodyCtx,
+        bodyCtx.depth,
+        Some(span),
+        "type-mismatch"
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { type = effRes.value, multiplicity = mult },
+        state = comp.state
+      })
+  }
+
+MatchScrutEntry = choice {
+  ScrutVar(core: CoreTerm, type: SemVal, mult: Multiplicity),
+  ScrutBound(slotOffset: Int, type: SemVal, mult: Multiplicity, span: Span)
+}
+
+MatchLetWrapper = {
+  rhsCore: CoreTerm,
+  rhsTy: SemVal,
+  rhsMult: Multiplicity,
+  slotOffset: Int,
+  span: Span
+}
+
+elaborateMatchScrutineesLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  ElabCtx,
+  List(SurfaceExpr),
+  Int,
+  List(MatchLetWrapper),
+  List(MatchScrutEntry)
+) -> ElabResult({
+    matchCtx: ElabCtx,
+    boundCount: Int,
+    wrappers: List(MatchLetWrapper),
+    entries: List(MatchScrutEntry)
+  })
+elaborateMatchScrutineesLoop <- (
+  hooks,
+  state,
+  outerCtx,
+  matchCtx,
+  scrutinees,
+  boundCount,
+  revWrappers,
+  revEntries
+) =>
+  match (scrutinees) {
+    @[] =>
+      Ok({
+        value = {
+          matchCtx = matchCtx,
+          boundCount = boundCount,
+          wrappers = revWrappers,
+          entries = reverse<MatchScrutEntry>(revEntries)
+        },
+        state = state
+      }),
+    @[scrut, ...rest] =>
+      let @Ok(inf) = hooks.elaborateInfer(state, outerCtx, scrut)
+        else! @Err(e) => Err(e) in
+      let mRes = coreExpressionKnownMultiplicity(
+        inf.state,
+        outerCtx,
+        inf.value.core
+      ) in
+      let rhsCore = inf.value.core in
+      let rhsTy = inf.value.type in
+      let rhsMult = mRes.mult in
+      match (rhsCore) {
+        @Var(_, _) =>
+          elaborateMatchScrutineesLoop(
+            hooks,
+            mRes.state,
+            outerCtx,
+            matchCtx,
+            rest,
+            boundCount,
+            revWrappers,
+            [ScrutVar(rhsCore, rhsTy, rhsMult), ...revEntries]
+          ),
+        _ =>
+          let effMult = if rhsMult == Erased || isSemUniverseCtrl(rhsTy) then
+            Erased
+          else
+            rhsMult in
+          let sSpan = exprSpan(scrut) in
+          let nextMatchCtx = kernelExtendLocal(
+            matchCtx,
+            Some(patternSubjectTempName),
+            rhsTy,
+            effMult,
+            Explicit,
+            None,
+            Some(sSpan)
+          ) in
+          let wrapper: MatchLetWrapper = {
+            rhsCore = rhsCore,
+            rhsTy = rhsTy,
+            rhsMult = rhsMult,
+            slotOffset = boundCount,
+            span = sSpan
+          } in
+          elaborateMatchScrutineesLoop(
+            hooks,
+            mRes.state,
+            outerCtx,
+            nextMatchCtx,
+            rest,
+            boundCount + 1,
+            [wrapper, ...revWrappers],
+            [ScrutBound(boundCount, rhsTy, rhsMult, sSpan), ...revEntries]
+          )
+      }
+  }
+
+buildMatchColumnsLoop: (
+  ElabState,
+  ElabCtx,
+  Int,
+  Int,
+  List(MatchScrutEntry)
+) -> { columns: List(BranchColumn), state: ElabState }
+buildMatchColumnsLoop <- (state, matchCtx, baseDepth, boundCount, entries) =>
+  let finalDepth = baseDepth + boundCount in
+  match (entries) {
+    @[] => { columns = [], state = state },
+    @[entry, ...rest] =>
+      let colRes: { col: BranchColumn, state: ElabState } = match (entry) {
+        @ScrutVar(core, ty, mult) =>
+          let shifted = coreShift(core, boundCount, 0) in
+          let evRes: {
+            val: SemVal,
+            state: ElabState
+          } = match (kernelEvaluateType(state.evalCtx, matchCtx, shifted)) {
+            @Ok(r) => { val = r.value, state = stateWithEvalCtx(state, r.ctx) },
+            @Err(_) => { val = makeSemNeutralVar(finalDepth), state = state }
+          } in
+          {
+            col = {
+              core = shifted,
+              type = ty,
+              value = evRes.val,
+              multiplicity = mult
+            },
+            state = evRes.state
+          },
+        @ScrutBound(slotOffset, ty, mult, sp) =>
+          let varCore = Var(boundCount - 1 - slotOffset, Some(sp)) in
+          {
+            col = {
+              core = varCore,
+              type = ty,
+              value = makeSemNeutralVar(baseDepth + slotOffset),
+              multiplicity = mult
+            },
+            state = state
+          }
+      } in
+      let tail = buildMatchColumnsLoop(
+        colRes.state,
+        matchCtx,
+        baseDepth,
+        boundCount,
+        rest
+      ) in
+      { columns = [colRes.col, ...tail.columns], state = tail.state }
+  }
+
+wrapMatchLetWrappersLoop: (ElabState, CoreTerm, List(MatchLetWrapper), Int) ->
+  ElabResult(CoreTerm)
+wrapMatchLetWrappersLoop <- (state, core, wrappers, baseDepth) =>
+  match (wrappers) {
+    @[] => Ok({ value = core, state = state }),
+    @[w, ...rest] =>
+      let @Ok(wrapped) = makePatternSubjectLet(
+        state,
+        coreShift(w.rhsCore, w.slotOffset, 0),
+        w.rhsTy,
+        core,
+        baseDepth + w.slotOffset,
+        Some(w.span),
+        w.rhsMult
+      )
+        else! @Err(e) => Err(e) in
+      wrapMatchLetWrappersLoop(wrapped.state, wrapped.value, rest, baseDepth)
+  }
+
+validateMatchBranchAritiesLoop: (ElabState, List(SurfaceExpr), Int) ->
+  ElabResult(Unit)
+validateMatchBranchAritiesLoop <- (state, branches, paramCount) =>
+  match (branches) {
+    @[] => Ok({ value = {}, state = state }),
+    @[b, ...rest] =>
+      let norm = normalizedBranchParameters(b, paramCount) in
+      if listLenInt<PatParam>(norm) != paramCount then
+        elabFail<Unit>(
+          state,
+          "arity-mismatch",
+          "match branch expects "
+            + show(paramCount)
+            + " patterns, got "
+            + show(listLenInt<PatParam>(norm)),
+          Some(exprSpan(b))
+        )
+      else
+        validateMatchBranchAritiesLoop(state, rest, paramCount)
+  }
+
+mutual {
+  compileBranchLeaf: (
+    ElabHooks,
+    List(SurfaceExpr),
+    ElabState,
+    ElabCtx,
+    BranchRow,
+    SemVal
+  ) -> ElabResult(CoreTerm)
+  compileBranchLeaf <- (
+    hooks,
+    threadedBranches,
+    state,
+    ctx,
+    row,
+    resultTyVal
+  ) =>
+    if branchImpossibleBodyP(row.branch) then
+      elabFail<CoreTerm>(
+        state,
+        "invalid-impossible",
+        "impossible branch is reachable",
+        Some(exprSpan(row.branch))
+      )
+    else
+      let leafDepth = ctx.depth in
+      let ext = extendMatchContext(state, ctx, row.bindings) in
+      let bodyExpr = match (row.branch) {
+        @ELam(_, _, _, _, body, _, _) => body,
+        other => other
+      } in
+      let @Ok(rawBodyRes) = if branchInListBySpan(
+        row.branch,
+        threadedBranches
+      ) then
+        elaborateThreadedBodyCheck(
+          hooks,
+          ext.state,
+          ext.ctx,
+          bodyExpr,
+          resultTyVal
+        )
+      else
+        hooks.elaborateCheck(ext.state, ext.ctx, bodyExpr, resultTyVal)
+        else! @Err(e) => Err(e) in
+      wrapMatchBindings(
+        rawBodyRes.state,
+        rawBodyRes.value,
+        row.bindings,
+        leafDepth
+      )
+
+  elaborateBranchMatchCheck: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    CoreTerm,
+    SemVal,
+    List(SurfaceExpr),
+    Maybe(Span),
+    SemVal,
+    Bool,
+    List(SurfaceExpr)
+  ) -> ElabResult(CoreTerm)
+  elaborateBranchMatchCheck <- (
+    hooks,
+    state,
+    ctx,
+    subjectCore,
+    subjectTy,
+    branches,
+    span,
+    expectedTy,
+    checkExhaustiveness,
+    threadedBranches
+  ) =>
+    let @Ok(arOk) = validateMatchBranchAritiesLoop(state, branches, 1)
+      else! @Err(e) => Err(e) in
+    let depth = ctx.depth in
+    let rows = branchPatternMatrixRows(branches, 1) in
+    let subjValRes: {
+      val: SemVal,
+      state: ElabState
+    } = match (kernelEvaluateType(arOk.state.evalCtx, ctx, subjectCore)) {
+      @Ok(r) => { val = r.value, state = stateWithEvalCtx(arOk.state, r.ctx) },
+      @Err(_) => { val = makeSemNeutralVar(depth), state = arOk.state }
+    } in
+    let mRes = coreExpressionKnownMultiplicity(
+      subjValRes.state,
+      ctx,
+      subjectCore
+    ) in
+    let col: BranchColumn = {
+      core = subjectCore,
+      type = subjectTy,
+      value = subjValRes.val,
+      multiplicity = mRes.mult
+    } in
+    let @Ok(treeRes) = compileBranchDecisionTree(
+      mRes.state,
+      ctx,
+      [col],
+      expectedTy,
+      branches,
+      span,
+      (st, lCtx, row, resTy) =>
+        compileBranchLeaf(hooks, threadedBranches, st, lCtx, row, resTy)
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(cov) = branchPatternsCoveredP(
+      treeRes.state,
+      [subjectTy],
+      [subjValRes.val],
+      rows,
+      depth
+    )
+      else! @Err(e) => Err(e) in
+    if !cov.value then
+      let stMarked = { ...cov.state, definitionCoverageCompleteP = False } in
+      if checkExhaustiveness then
+        elabFail<CoreTerm>(
+          stMarked,
+          "non-exhaustive-pattern",
+          "pattern match is not exhaustive",
+          span
+        )
+      else
+        Ok({ value = treeRes.value, state = stMarked })
+    else
+      Ok({ value = treeRes.value, state = cov.state })
+
+  elaborateElseHandlerCore: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    SurfaceExpr,
+    CoreTerm,
+    SemVal,
+    SemVal,
+    Maybe(SemVal),
+    Maybe(Span)
+  ) -> ElabResult(InferOut)
+  elaborateElseHandlerCore <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    handlerSurface,
+    subjectCore,
+    subjectTy,
+    subjectVal,
+    expectedTyOpt,
+    span
+  ) =>
+    if isEmptyBranchesBlock(handlerSurface) then
+      let @Ok(covOk) = ensureElseHandlerCoverage(
+        state,
+        ctx,
+        pat,
+        handlerSurface,
+        subjectTy,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(expTyRes) = match (expectedTyOpt) {
+        @Some(t) => Ok({ value = t, state = covOk.state }),
+        @None =>
+          freshElabTypeMeta(covOk.state, ctx, span, Some("else-empty-result"))
+      }
+        else! @Err(e) => Err(e) in
+      let @Ok(coreRes) = elaborateBranchMatchCheck(
+        hooks,
+        expTyRes.state,
+        ctx,
+        subjectCore,
+        subjectTy,
+        [],
+        span,
+        expTyRes.value,
+        False,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { core = coreRes.value, type = expTyRes.value },
+        state = coreRes.state
+      })
+    else
+      match (handlerSurfaceBranches(handlerSurface)) {
+        @Some(branches) =>
+          let @Ok(expTyRes) = match (expectedTyOpt) {
+            @Some(t) => Ok({ value = t, state = state }),
+            @None =>
+              freshElabTypeMeta(state, ctx, span, Some("else-handler-result"))
+          }
+            else! @Err(e) => Err(e) in
+          let savedCov = expTyRes.state.definitionCoverageCompleteP in
+          let @Ok(coreRes) = elaborateBranchMatchCheck(
+            hooks,
+            expTyRes.state,
+            ctx,
+            subjectCore,
+            subjectTy,
+            branches,
+            span,
+            expTyRes.value,
+            False,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let stRestored = {
+            ...coreRes.state,
+            definitionCoverageCompleteP = savedCov
+          } in
+          let @Ok(covOk) = ensureElseHandlerCoverage(
+            stRestored,
+            ctx,
+            pat,
+            handlerSurface,
+            subjectTy,
+            span
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = coreRes.value, type = expTyRes.value },
+            state = covOk.state
+          }),
+        @None =>
+          match (expectedTyOpt) {
+            @Some(expectedTy) =>
+              let depth = ctx.depth in
+              let @Ok(domRb) = readbackValue(state.evalCtx, subjectTy, depth)
+                else! @Err(e) => Err(e) in
+              let @Ok(resRb) = readbackValue(domRb.ctx, expectedTy, depth + 1)
+                else! @Err(e) => Err(e) in
+              let piTerm = PiGroup(
+                [
+                  makeBinder(
+                    Some("$else-arg"),
+                    domRb.value,
+                    Default,
+                    Explicit,
+                    NoneRole,
+                    span
+                  )
+                ],
+                resRb.value,
+                False,
+                Default,
+                Default,
+                span
+              ) in
+              let @Ok(expHandlerTy) = kernelEvaluateType(resRb.ctx, ctx, piTerm)
+                else! @Err(e) => Err(e) in
+              let @Ok(hCore) = hooks.elaborateCheck(
+                stateWithEvalCtx(state, expHandlerTy.ctx),
+                ctx,
+                handlerSurface,
+                expHandlerTy.value
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = {
+                  core = AppGroup(hCore.value, [subjectCore], span),
+                  type = expectedTy
+                },
+                state = hCore.state
+              }),
+            @None =>
+              let @Ok(hInf) = hooks.elaborateInfer(state, ctx, handlerSurface)
+                else! @Err(e) => Err(e) in
+              let @Ok(f) = forceSem(hInf.state.evalCtx, hInf.value.type)
+                else! @Err(e) => Err(e) in
+              let st1 = stateWithEvalCtx(hInf.state, f.ctx) in
+              match (f.value) {
+                @SemPiGroup(@PiGroup(bs, _, _, _, _, _), _, _, _, _) =>
+                  if listLenInt<Binder>(bs) != 1 then
+                    elabFail<InferOut>(
+                      st1,
+                      "arity-mismatch",
+                      "else! handler must take one argument",
+                      Some(exprSpan(handlerSurface))
+                    )
+                  else
+                    let @Ok(resTy) = instantiatePiResult(
+                      st1.evalCtx,
+                      f.value,
+                      [subjectVal]
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({
+                      value = {
+                        core = AppGroup(hInf.value.core, [subjectCore], span),
+                        type = resTy.value
+                      },
+                      state = stateWithEvalCtx(st1, resTy.ctx)
+                    }),
+                _ =>
+                  elabFail<InferOut>(
+                    st1,
+                    "not-a-function",
+                    "else! handler must be a function",
+                    Some(exprSpan(handlerSurface))
+                  )
+              }
+          }
+      }
+
+  elaborateLetElseBranchesCore: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    SurfaceExpr,
+    SurfaceExpr,
+    CoreTerm,
+    SemVal,
+    SemVal,
+    Span,
+    Bool
+  ) -> ElabResult(InferOut)
+  elaborateLetElseBranchesCore <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    bodySurface,
+    elseSurface,
+    subjectCore,
+    subjectTy,
+    expectedTy,
+    span,
+    threadedBodyP
+  ) =>
+    let elseBranches = match (handlerSurfaceBranches(elseSurface)) {
+      @Some(bs) => bs,
+      @None => []
+    } in
+    let letBranch = ELam(
+      [],
+      [],
+      [{ pattern = pat, annotation = None, span = patSpan(pat) }],
+      None,
+      bodySurface,
+      False,
+      span
+    ) in
+    let allBranches = [letBranch, ...elseBranches] in
+    let threadedBranches: List(
+      SurfaceExpr
+    ) = if threadedBodyP then
+      if isBranchesBlock(elseSurface) then allBranches else [letBranch]
+    else
+      [] in
+    let savedCov = state.definitionCoverageCompleteP in
+    let @Ok(coreRes) = elaborateBranchMatchCheck(
+      hooks,
+      state,
+      ctx,
+      subjectCore,
+      subjectTy,
+      allBranches,
+      Some(span),
+      expectedTy,
+      False,
+      threadedBranches
+    )
+      else! @Err(e) => Err(e) in
+    let stRestored = {
+      ...coreRes.state,
+      definitionCoverageCompleteP = savedCov
+    } in
+    let @Ok(covOk) = ensureElseHandlerCoverage(
+      stRestored,
+      ctx,
+      pat,
+      elseSurface,
+      subjectTy,
+      Some(span)
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = { core = coreRes.value, type = expectedTy },
+      state = covOk.state
+    })
+
+  elaborateLetConstructorInfer: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Bool,
+    Span,
+    Bool
+  ) -> ElabResult(InferOut)
+  elaborateLetConstructorInfer <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    typeAnn,
+    valSurface,
+    elseOpt,
+    bodySurface,
+    elseHandlerP,
+    span,
+    threadedBodyP
+  ) =>
+    let baseDepth = ctx.depth in
+    let @Ok(metaOptRes) = match (elseOpt) {
+      @Some(_) =>
+        if elseHandlerP then
+          let @Ok(m) = freshElabTypeMeta(
+            state,
+            ctx,
+            Some(span),
+            Some("let-else-result")
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = Some(m.value), state = m.state })
+        else
+          Ok({ value = None, state = state }),
+      @None => Ok({ value = None, state = state })
+    }
+      else! @Err(e) => Err(e) in
+    let @Ok(rhsRes) = elaborateLetValue(
+      hooks,
+      metaOptRes.state,
+      ctx,
+      valSurface,
+      typeAnn
+    )
+      else! @Err(e) => Err(e) in
+    let rhsCore = rhsRes.value.core in
+    let rhsTy = rhsRes.value.type in
+    let annMult = rhsRes.value.multiplicity in
+    let @Ok(stExh) = match (elseOpt) {
+      @Some(_) => Ok(rhsRes.state),
+      @None =>
+        let @Ok(exh) = patternExhaustiveP(rhsRes.state, ctx, pat, rhsTy)
+          else! @Err(e) => Err(e) in
+        if !exh.value then
+          Err(
+            match (
+              elabFail<Unit>(
+                exh.state,
+                "non-exhaustive-pattern",
+                "refutable pattern binding requires an else branch",
+                Some(span)
+              )
+            ) {
+              @Err(e) => e,
+              @Ok(_) => {
+                phase = PhaseElab,
+                code = "non-exhaustive-pattern",
+                message = "refutable pattern binding requires an else branch",
+                span = Some(span),
+                path = exh.state.diagnosticPath
+              }
+            }
+          )
+        else
+          Ok(exh.state)
+    }
+      else! @Err(e) => Err(e) in
+    let rhsMultRes: {
+      mult: Multiplicity,
+      state: ElabState
+    } = if annMult != Default then
+      { mult = annMult, state = stExh }
+    else
+      coreExpressionKnownMultiplicity(stExh, ctx, rhsCore) in
+    let rhsMult = rhsMultRes.mult in
+    let subjEffMult = if rhsMult == Erased || isSemUniverseCtrl(rhsTy) then
+      Erased
+    else
+      rhsMult in
+    let subjCtx = kernelExtendLocal(
+      ctx,
+      Some(patternSubjectTempName),
+      rhsTy,
+      subjEffMult,
+      Explicit,
+      None,
+      Some(span)
+    ) in
+    let subjCore = Var(0, Some(span)) in
+    let subjVal = makeSemNeutralVar(baseDepth) in
+    match (elseOpt) {
+      @Some(elseSurf) =>
+        if elseHandlerP && isSome(handlerSurfaceBranches(elseSurf)) then
+          let resTyMeta = match (metaOptRes.value) {
+            @Some(t) => t,
+            @None => rhsTy
+          } in
+          let @Ok(brRes) = elaborateLetElseBranchesCore(
+            hooks,
+            rhsMultRes.state,
+            subjCtx,
+            pat,
+            bodySurface,
+            elseSurf,
+            subjCore,
+            rhsTy,
+            resTyMeta,
+            span,
+            threadedBodyP
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(letRes) = makePatternSubjectLet(
+            brRes.state,
+            rhsCore,
+            rhsTy,
+            brRes.value.core,
+            baseDepth,
+            Some(span),
+            rhsMult
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = letRes.value, type = brRes.value.type },
+            state = letRes.state
+          })
+        else
+          let @Ok(fbRes) = if elseHandlerP then
+            let @Ok(h) = elaborateElseHandlerCore(
+              hooks,
+              rhsMultRes.state,
+              subjCtx,
+              pat,
+              elseSurf,
+              subjCore,
+              rhsTy,
+              subjVal,
+              metaOptRes.value,
+              Some(span)
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = { core = Some(h.value.core), type = Some(h.value.type) },
+              state = h.state
+            })
+          else
+            let @Ok(eInf) = hooks.elaborateInfer(
+              rhsMultRes.state,
+              ctx,
+              elseSurf
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = {
+                core = Some(eInf.value.core),
+                type = Some(eInf.value.type)
+              },
+              state = eInf.state
+            })
+            else! @Err(e) => Err(e) in
+          let failDepth = if elseHandlerP then subjCtx.depth else baseDepth in
+          let item: MatchItem = {
+            pattern = pat,
+            core = subjCore,
+            type = rhsTy,
+            value = subjVal,
+            multiplicity = rhsMult
+          } in
+          let @Ok(matchRes) = compilePatternItems(
+            fbRes.state,
+            subjCtx,
+            [item],
+            [],
+            fbRes.value.core,
+            fbRes.value.type,
+            failDepth,
+            None,
+            None,
+            (stLeaf, leafCtx, bindings, _, _) =>
+              let ext = extendMatchContext(stLeaf, leafCtx, bindings) in
+              let @Ok(
+                rawBody
+              ) = if threadedBodyP then
+                elaborateThreadedBodyInfer(
+                  hooks,
+                  ext.state,
+                  ext.ctx,
+                  bodySurface
+                )
+              else
+                hooks.elaborateInfer(ext.state, ext.ctx, bodySurface)
+                else! @Err(e) => Err(e) in
+              let @Ok(wrapped) = wrapMatchBindings(
+                rawBody.state,
+                rawBody.value.core,
+                bindings,
+                leafCtx.depth
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(bodyTy) = inferCore(
+                wrapped.state.evalCtx,
+                leafCtx,
+                wrapped.value
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = { core = wrapped.value, type = bodyTy.value },
+                state = stateWithEvalCtx(wrapped.state, bodyTy.ctx)
+              })
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(stCompat) = if elseHandlerP then
+            match (metaOptRes.value) {
+              @Some(rtm) =>
+                let @Ok(c) = ensureElabTypeCompatible(
+                  matchRes.state,
+                  matchRes.value.type,
+                  rtm,
+                  ctx,
+                  baseDepth,
+                  Some(span),
+                  "branch-type-mismatch"
+                )
+                  else! @Err(e) => Err(e) in
+                Ok(c.state),
+              @None => Ok(matchRes.state)
+            }
+          else
+            Ok(matchRes.state)
+            else! @Err(e) => Err(e) in
+          let @Ok(letRes) = makePatternSubjectLet(
+            stCompat,
+            rhsCore,
+            rhsTy,
+            matchRes.value.core,
+            baseDepth,
+            Some(span),
+            rhsMult
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = letRes.value, type = matchRes.value.type },
+            state = letRes.state
+          }),
+      @None =>
+        let item: MatchItem = {
+          pattern = pat,
+          core = subjCore,
+          type = rhsTy,
+          value = subjVal,
+          multiplicity = rhsMult
+        } in
+        let @Ok(matchRes) = compilePatternItems(
+          rhsMultRes.state,
+          subjCtx,
+          [item],
+          [],
+          None,
+          None,
+          baseDepth,
+          None,
+          None,
+          (stLeaf, leafCtx, bindings, _, _) =>
+            let ext = extendMatchContext(stLeaf, leafCtx, bindings) in
+            let @Ok(rawBody) = if threadedBodyP then
+              elaborateThreadedBodyInfer(hooks, ext.state, ext.ctx, bodySurface)
+            else
+              hooks.elaborateInfer(ext.state, ext.ctx, bodySurface)
+              else! @Err(e) => Err(e) in
+            let @Ok(wrapped) = wrapMatchBindings(
+              rawBody.state,
+              rawBody.value.core,
+              bindings,
+              leafCtx.depth
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(bodyTy) = inferCore(
+              wrapped.state.evalCtx,
+              leafCtx,
+              wrapped.value
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = { core = wrapped.value, type = bodyTy.value },
+              state = stateWithEvalCtx(wrapped.state, bodyTy.ctx)
+            })
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(letRes) = makePatternSubjectLet(
+          matchRes.state,
+          rhsCore,
+          rhsTy,
+          matchRes.value.core,
+          baseDepth,
+          Some(span),
+          rhsMult
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = { core = letRes.value, type = matchRes.value.type },
+          state = letRes.state
+        })
+    }
+
+  elaborateLetConstructorCheck: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Bool,
+    Span,
+    SemVal,
+    Bool
+  ) -> ElabResult(CoreTerm)
+  elaborateLetConstructorCheck <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    typeAnn,
+    valSurface,
+    elseOpt,
+    bodySurface,
+    elseHandlerP,
+    span,
+    expectedTy,
+    threadedBodyP
+  ) =>
+    let baseDepth = ctx.depth in
+    let @Ok(rhsRes) = elaborateLetValue(hooks, state, ctx, valSurface, typeAnn)
+      else! @Err(e) => Err(e) in
+    let rhsCore = rhsRes.value.core in
+    let rhsTy = rhsRes.value.type in
+    let annMult = rhsRes.value.multiplicity in
+    let @Ok(stExh) = match (elseOpt) {
+      @Some(_) => Ok(rhsRes.state),
+      @None =>
+        let @Ok(exh) = patternExhaustiveP(rhsRes.state, ctx, pat, rhsTy)
+          else! @Err(e) => Err(e) in
+        if !exh.value then
+          Err(
+            match (
+              elabFail<Unit>(
+                exh.state,
+                "non-exhaustive-pattern",
+                "refutable pattern binding requires an else branch",
+                Some(span)
+              )
+            ) {
+              @Err(e) => e,
+              @Ok(_) => {
+                phase = PhaseElab,
+                code = "non-exhaustive-pattern",
+                message = "refutable pattern binding requires an else branch",
+                span = Some(span),
+                path = exh.state.diagnosticPath
+              }
+            }
+          )
+        else
+          Ok(exh.state)
+    }
+      else! @Err(e) => Err(e) in
+    let rhsMultRes: {
+      mult: Multiplicity,
+      state: ElabState
+    } = if annMult != Default then
+      { mult = annMult, state = stExh }
+    else
+      coreExpressionKnownMultiplicity(stExh, ctx, rhsCore) in
+    let rhsMult = rhsMultRes.mult in
+    let subjEffMult = if rhsMult == Erased || isSemUniverseCtrl(rhsTy) then
+      Erased
+    else
+      rhsMult in
+    let subjCtx = kernelExtendLocal(
+      ctx,
+      Some(patternSubjectTempName),
+      rhsTy,
+      subjEffMult,
+      Explicit,
+      None,
+      Some(span)
+    ) in
+    let subjCore = Var(0, Some(span)) in
+    let subjVal = makeSemNeutralVar(baseDepth) in
+    match (elseOpt) {
+      @Some(elseSurf) =>
+        if elseHandlerP && isSome(handlerSurfaceBranches(elseSurf)) then
+          let @Ok(brRes) = elaborateLetElseBranchesCore(
+            hooks,
+            rhsMultRes.state,
+            subjCtx,
+            pat,
+            bodySurface,
+            elseSurf,
+            subjCore,
+            rhsTy,
+            expectedTy,
+            span,
+            threadedBodyP
+          )
+            else! @Err(e) => Err(e) in
+          makePatternSubjectLet(
+            brRes.state,
+            rhsCore,
+            rhsTy,
+            brRes.value.core,
+            baseDepth,
+            Some(span),
+            rhsMult
+          )
+        else
+          let @Ok(fbRes) = if elseHandlerP then
+            let @Ok(h) = elaborateElseHandlerCore(
+              hooks,
+              rhsMultRes.state,
+              subjCtx,
+              pat,
+              elseSurf,
+              subjCore,
+              rhsTy,
+              subjVal,
+              Some(expectedTy),
+              Some(span)
+            )
+              else! @Err(e) => Err(e) in
+            Ok({ value = Some(h.value.core), state = h.state })
+          else
+            let @Ok(ec) = hooks.elaborateCheck(
+              rhsMultRes.state,
+              ctx,
+              elseSurf,
+              expectedTy
+            )
+              else! @Err(e) => Err(e) in
+            Ok({ value = Some(ec.value), state = ec.state })
+            else! @Err(e) => Err(e) in
+          let failDepth = if elseHandlerP then subjCtx.depth else baseDepth in
+          let @Ok(resTermRb) = readbackValue(
+            fbRes.state.evalCtx,
+            expectedTy,
+            baseDepth
+          )
+            else! @Err(e) => Err(e) in
+          let item: MatchItem = {
+            pattern = pat,
+            core = subjCore,
+            type = rhsTy,
+            value = subjVal,
+            multiplicity = rhsMult
+          } in
+          let @Ok(matchRes) = compilePatternItems(
+            stateWithEvalCtx(fbRes.state, resTermRb.ctx),
+            subjCtx,
+            [item],
+            [],
+            fbRes.value,
+            Some(expectedTy),
+            failDepth,
+            Some(expectedTy),
+            Some(resTermRb.value),
+            (stLeaf, leafCtx, bindings, _, refResTyOpt) =>
+              let bodyTy = match (refResTyOpt) {
+                @Some(t) => t,
+                @None => expectedTy
+              } in
+              let ext = extendMatchContext(stLeaf, leafCtx, bindings) in
+              let @Ok(
+                rawBody
+              ) = if threadedBodyP then
+                elaborateThreadedBodyCheck(
+                  hooks,
+                  ext.state,
+                  ext.ctx,
+                  bodySurface,
+                  bodyTy
+                )
+              else
+                hooks.elaborateCheck(ext.state, ext.ctx, bodySurface, bodyTy)
+                else! @Err(e) => Err(e) in
+              let @Ok(wrapped) = wrapMatchBindings(
+                rawBody.state,
+                rawBody.value,
+                bindings,
+                leafCtx.depth
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = { core = wrapped.value, type = bodyTy },
+                state = wrapped.state
+              })
+          )
+            else! @Err(e) => Err(e) in
+          makePatternSubjectLet(
+            matchRes.state,
+            rhsCore,
+            rhsTy,
+            matchRes.value.core,
+            baseDepth,
+            Some(span),
+            rhsMult
+          ),
+      @None =>
+        let @Ok(resTermRb) = readbackValue(
+          rhsMultRes.state.evalCtx,
+          expectedTy,
+          baseDepth
+        )
+          else! @Err(e) => Err(e) in
+        let item: MatchItem = {
+          pattern = pat,
+          core = subjCore,
+          type = rhsTy,
+          value = subjVal,
+          multiplicity = rhsMult
+        } in
+        let @Ok(matchRes) = compilePatternItems(
+          stateWithEvalCtx(rhsMultRes.state, resTermRb.ctx),
+          subjCtx,
+          [item],
+          [],
+          None,
+          None,
+          baseDepth,
+          Some(expectedTy),
+          Some(resTermRb.value),
+          (stLeaf, leafCtx, bindings, _, refResTyOpt) =>
+            let bodyTy = match (refResTyOpt) {
+              @Some(t) => t,
+              @None => expectedTy
+            } in
+            let ext = extendMatchContext(stLeaf, leafCtx, bindings) in
+            let @Ok(rawBody) = if threadedBodyP then
+              elaborateThreadedBodyCheck(
+                hooks,
+                ext.state,
+                ext.ctx,
+                bodySurface,
+                bodyTy
+              )
+            else
+              hooks.elaborateCheck(ext.state, ext.ctx, bodySurface, bodyTy)
+              else! @Err(e) => Err(e) in
+            let @Ok(wrapped) = wrapMatchBindings(
+              rawBody.state,
+              rawBody.value,
+              bindings,
+              leafCtx.depth
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = { core = wrapped.value, type = bodyTy },
+              state = wrapped.state
+            })
+        )
+          else! @Err(e) => Err(e) in
+        makePatternSubjectLet(
+          matchRes.state,
+          rhsCore,
+          rhsTy,
+          matchRes.value.core,
+          baseDepth,
+          Some(span),
+          rhsMult
+        )
+    }
+
+  elaborateLetNode: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Bool,
+    Bool,
+    Span,
+    Maybe(SemVal),
+    Bool
+  ) -> ElabResult(InferOut)
+  elaborateLetNode <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    typeAnn,
+    valSurface,
+    elseOpt,
+    bodySurface,
+    threadedP,
+    elseHandlerP,
+    span,
+    expectedTyOpt,
+    threadedBodyP
+  ) =>
+    if threadedP then
+      elabFail<InferOut>(
+        state,
+        "threaded-let-outside-do",
+        "let! is only allowed directly inside a do block",
+        Some(span)
+      )
+    else if patternContainsRefutableP(pat) then
+      match (expectedTyOpt) {
+        @Some(expTy) =>
+          let @Ok(r) = elaborateLetConstructorCheck(
+            hooks,
+            state,
+            ctx,
+            pat,
+            typeAnn,
+            valSurface,
+            elseOpt,
+            bodySurface,
+            elseHandlerP,
+            span,
+            expTy,
+            threadedBodyP
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = { core = r.value, type = expTy }, state = r.state }),
+        @None =>
+          elaborateLetConstructorInfer(
+            hooks,
+            state,
+            ctx,
+            pat,
+            typeAnn,
+            valSurface,
+            elseOpt,
+            bodySurface,
+            elseHandlerP,
+            span,
+            threadedBodyP
+          )
+      }
+    else
+      let savedEv = state.verificationEvidence in
+      let baseDepth = ctx.depth in
+      let @Ok(valRes) = elaborateLetValue(
+        hooks,
+        state,
+        ctx,
+        valSurface,
+        typeAnn
+      )
+        else! @Err(e) => Err(e) in
+      let coreVal = valRes.value.core in
+      let valTy = valRes.value.type in
+      let annMult = valRes.value.multiplicity in
+      let rhsMultRes: {
+        mult: Multiplicity,
+        state: ElabState
+      } = if annMult != Default then
+        { mult = annMult, state = valRes.state }
+      else
+        coreExpressionKnownMultiplicity(valRes.state, ctx, coreVal) in
+      let rhsMult = rhsMultRes.mult in
+      let @Ok(planRes) = elaboratePatternPlan(
+        rhsMultRes.state,
+        ctx,
+        pat,
+        valTy,
+        rhsMult
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(exhRes) = checkPatternExhaustiveness(
+        planRes.state,
+        planRes.value,
+        elseOpt,
+        Some(span)
+      )
+        else! @Err(e) => Err(e) in
+      let subjDefRes: {
+        def: Maybe(SemVal),
+        state: ElabState
+      } = match (elseOpt) {
+        @None =>
+          let ev = safeEvaluateCore(exhRes.state, coreVal, ctx) in
+          { def = Some(ev.value), state = ev.state },
+        @Some(_) => { def = None, state = exhRes.state }
+      } in
+      let extRes = extendContextWithSubjectAndPattern(
+        subjDefRes.state,
+        ctx,
+        valTy,
+        planRes.value,
+        Some(span),
+        subjDefRes.def,
+        rhsMult
+      ) in
+      let @Ok(bodyRes) = match (expectedTyOpt) {
+        @Some(expTy) =>
+          let @Ok(bc) = if threadedBodyP then
+            elaborateThreadedBodyCheck(
+              hooks,
+              extRes.state,
+              extRes.ctx,
+              bodySurface,
+              expTy
+            )
+          else
+            hooks.elaborateCheck(extRes.state, extRes.ctx, bodySurface, expTy)
+            else! @Err(e) => Err(e) in
+          Ok({ value = bc.value, state = bc.state }),
+        @None =>
+          let @Ok(bi) = if threadedBodyP then
+            elaborateThreadedBodyInfer(
+              hooks,
+              extRes.state,
+              extRes.ctx,
+              bodySurface
+            )
+          else
+            hooks.elaborateInfer(extRes.state, extRes.ctx, bodySurface)
+            else! @Err(e) => Err(e) in
+          Ok({ value = bi.value.core, state = bi.state })
+      }
+        else! @Err(e) => Err(e) in
+      let @Ok(wrappedRes) = wrapLetPatternBindings(
+        bodyRes.state,
+        bodyRes.value,
+        planRes.value,
+        baseDepth
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(fullRes) = makePatternSubjectLet(
+        wrappedRes.state,
+        coreVal,
+        valTy,
+        wrappedRes.value,
+        baseDepth,
+        Some(span),
+        rhsMult
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(resTyRes) = match (expectedTyOpt) {
+        @Some(expTy) => Ok({ value = expTy, state = fullRes.state }),
+        @None =>
+          let @Ok(inf) = inferCore(fullRes.state.evalCtx, ctx, fullRes.value)
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = inf.value,
+            state = stateWithEvalCtx(fullRes.state, inf.ctx)
+          })
+      }
+        else! @Err(e) => Err(e) in
+      let @Ok(stAfterElse) = match (elseOpt) {
+        @None => Ok(resTyRes.state),
+        @Some(elseSurf) =>
+          if elseHandlerP then
+            let evVal = safeEvaluateCore(resTyRes.state, coreVal, ctx) in
+            let @Ok(h) = elaborateElseHandlerCore(
+              hooks,
+              evVal.state,
+              ctx,
+              pat,
+              elseSurf,
+              coreVal,
+              valTy,
+              evVal.value,
+              Some(resTyRes.value),
+              Some(exprSpan(elseSurf))
+            )
+              else! @Err(e) => Err(e) in
+            Ok(h.state)
+          else
+            match (expectedTyOpt) {
+              @Some(expTy) =>
+                let @Ok(ec) = hooks.elaborateCheck(
+                  resTyRes.state,
+                  ctx,
+                  elseSurf,
+                  expTy
+                )
+                  else! @Err(e) => Err(e) in
+                Ok(ec.state),
+              @None =>
+                let @Ok(ei) = hooks.elaborateInfer(
+                  resTyRes.state,
+                  ctx,
+                  elseSurf
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(comp) = ensureElabTypeCompatible(
+                  ei.state,
+                  resTyRes.value,
+                  ei.value.type,
+                  ctx,
+                  ctx.depth,
+                  Some(exprSpan(elseSurf)),
+                  "branch-type-mismatch"
+                )
+                  else! @Err(e) => Err(e) in
+                Ok(comp.state)
+            }
+      }
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { core = fullRes.value, type = resTyRes.value },
+        state = { ...stAfterElse, verificationEvidence = savedEv }
+      })
+
+  elaborateWhereNode: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    WhereKind,
+    SurfaceExpr,
+    SurfaceExpr,
+    Span,
+    Maybe(SemVal),
+    Bool
+  ) -> ElabResult(InferOut)
+  elaborateWhereNode <- (
+    hooks,
+    state,
+    ctx,
+    kind,
+    target,
+    body,
+    span,
+    expectedTyOpt,
+    threadedBodyP
+  ) =>
+    let savedEv = state.verificationEvidence in
+    match (kind) {
+      @WhereBindings =>
+        let @Ok(entriesRes) = whereBindingEntries(state, target, span)
+          else! @Err(e) => Err(e) in
+        let @Ok(specRes) = elaborateWhereBindingsLoop(
+          hooks,
+          entriesRes.state,
+          ctx,
+          entriesRes.value,
+          []
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(bodyRes) = match (expectedTyOpt) {
+          @Some(expTy) =>
+            let @Ok(bc) = if threadedBodyP then
+              elaborateThreadedBodyCheck(
+                hooks,
+                specRes.state,
+                specRes.value.ctx,
+                body,
+                expTy
+              )
+            else
+              hooks.elaborateCheck(
+                specRes.state,
+                specRes.value.ctx,
+                body,
+                expTy
+              )
+              else! @Err(e) => Err(e) in
+            Ok({ value = bc.value, state = bc.state }),
+          @None =>
+            let @Ok(bi) = if threadedBodyP then
+              elaborateThreadedBodyInfer(
+                hooks,
+                specRes.state,
+                specRes.value.ctx,
+                body
+              )
+            else
+              hooks.elaborateInfer(specRes.state, specRes.value.ctx, body)
+              else! @Err(e) => Err(e) in
+            Ok({ value = bi.value.core, state = bi.state })
+        }
+          else! @Err(e) => Err(e) in
+        let fullCore = wrapRecordValueLets(
+          specRes.value.specs,
+          bodyRes.value
+        ) in
+        let @Ok(resTyRes) = match (expectedTyOpt) {
+          @Some(expTy) => Ok({ value = expTy, state = bodyRes.state }),
+          @None =>
+            let @Ok(inf) = inferCore(bodyRes.state.evalCtx, ctx, fullCore)
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = inf.value,
+              state = stateWithEvalCtx(bodyRes.state, inf.ctx)
+            })
+        }
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = { core = fullCore, type = resTyRes.value },
+          state = { ...resTyRes.state, verificationEvidence = savedEv }
+        }),
+      @WhereOpen =>
+        elaborateLetNode(
+          hooks,
+          state,
+          ctx,
+          POpen(None, span),
+          None,
+          target,
+          None,
+          body,
+          False,
+          False,
+          span,
+          expectedTyOpt,
+          threadedBodyP
+        )
+    }
+
+  elaborateIfInfer: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfaceExpr,
+    SurfaceExpr,
+    SurfaceExpr,
+    Span,
+    Bool
+  ) -> ElabResult(InferOut)
+  elaborateIfInfer <- (
+    hooks,
+    state,
+    ctx,
+    condSurf,
+    thenSurf,
+    elseSurf,
+    span,
+    threadedBodyP
+  ) =>
+    let @Ok(bRes) = elaborateBoolType(state) else! @Err(e) => Err(e) in
+    let @Ok(cRes) = hooks.elaborateCheck(bRes.state, ctx, condSurf, bRes.value)
+      else! @Err(e) => Err(e) in
+    let @Ok(tRes) = if threadedBodyP then
+      elaborateThreadedBodyInfer(hooks, cRes.state, ctx, thenSurf)
+    else
+      hooks.elaborateInfer(cRes.state, ctx, thenSurf)
+      else! @Err(e) => Err(e) in
+    let @Ok(eRes) = if threadedBodyP then
+      elaborateThreadedBodyInfer(hooks, tRes.state, ctx, elseSurf)
+    else
+      hooks.elaborateInfer(tRes.state, ctx, elseSurf)
+      else! @Err(e) => Err(e) in
+    let @Ok(comp) = ensureElabTypeCompatible(
+      eRes.state,
+      tRes.value.type,
+      eRes.value.type,
+      ctx,
+      ctx.depth,
+      Some(span),
+      "branch-type-mismatch"
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(tyRb) = readbackValue(
+      comp.state.evalCtx,
+      tRes.value.type,
+      ctx.depth
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(caseRes) = boolCaseCore(
+      stateWithEvalCtx(comp.state, tyRb.ctx),
+      ctx,
+      cRes.value,
+      tyRb.value,
+      tRes.value.core,
+      eRes.value.core,
+      Some(span)
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = { core = caseRes.value, type = tRes.value.type },
+      state = caseRes.state
+    })
+
+  elaborateIfCheck: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfaceExpr,
+    SurfaceExpr,
+    SurfaceExpr,
+    Span,
+    SemVal,
+    Bool
+  ) -> ElabResult(CoreTerm)
+  elaborateIfCheck <- (
+    hooks,
+    state,
+    ctx,
+    condSurf,
+    thenSurf,
+    elseSurf,
+    span,
+    expectedTy,
+    threadedBodyP
+  ) =>
+    let @Ok(bRes) = elaborateBoolType(state) else! @Err(e) => Err(e) in
+    let @Ok(cRes) = hooks.elaborateCheck(bRes.state, ctx, condSurf, bRes.value)
+      else! @Err(e) => Err(e) in
+    let @Ok(tRes) = if threadedBodyP then
+      elaborateThreadedBodyCheck(hooks, cRes.state, ctx, thenSurf, expectedTy)
+    else
+      hooks.elaborateCheck(cRes.state, ctx, thenSurf, expectedTy)
+      else! @Err(e) => Err(e) in
+    let @Ok(eRes) = if threadedBodyP then
+      elaborateThreadedBodyCheck(hooks, tRes.state, ctx, elseSurf, expectedTy)
+    else
+      hooks.elaborateCheck(tRes.state, ctx, elseSurf, expectedTy)
+      else! @Err(e) => Err(e) in
+    let @Ok(tyRb) = readbackValue(eRes.state.evalCtx, expectedTy, ctx.depth)
+      else! @Err(e) => Err(e) in
+    boolCaseCore(
+      stateWithEvalCtx(eRes.state, tyRb.ctx),
+      ctx,
+      cRes.value,
+      tyRb.value,
+      tRes.value,
+      eRes.value,
+      Some(span)
+    )
+
+  elaborateMatchCheck: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    List(SurfaceExpr),
+    List(SurfaceExpr),
+    Span,
+    SemVal,
+    Bool
+  ) -> ElabResult(CoreTerm)
+  elaborateMatchCheck <- (
+    hooks,
+    state,
+    ctx,
+    scrutinees,
+    branches,
+    span,
+    expectedTy,
+    threadedBodyP
+  ) =>
+    let paramCount = listLenInt<SurfaceExpr>(scrutinees) in
+    let baseDepth = ctx.depth in
+    let @Ok(arOk) = validateMatchBranchAritiesLoop(state, branches, paramCount)
+      else! @Err(e) => Err(e) in
+    let @Ok(scRes) = elaborateMatchScrutineesLoop(
+      hooks,
+      arOk.state,
+      ctx,
+      ctx,
+      scrutinees,
+      0,
+      [],
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let matchCtx = scRes.value.matchCtx in
+    let boundCount = scRes.value.boundCount in
+    let finalDepth = baseDepth + boundCount in
+    let colRes = buildMatchColumnsLoop(
+      scRes.state,
+      matchCtx,
+      baseDepth,
+      boundCount,
+      scRes.value.entries
+    ) in
+    let rows = branchPatternMatrixRows(branches, paramCount) in
+    let subjectTypes = mapList<BranchColumn, SemVal>(
+      colRes.columns,
+      c => c.type
+    ) in
+    let subjectValues = mapList<BranchColumn, SemVal>(
+      colRes.columns,
+      c => c.value
+    ) in
+    let @Ok(stEmptyChecked) = if listLenInt<SurfaceExpr>(branches) == 0 then
+      let @Ok(cov0) = branchPatternsCoveredP(
+        colRes.state,
+        subjectTypes,
+        subjectValues,
+        rows,
+        finalDepth
+      )
+        else! @Err(e) => Err(e) in
+      if !cov0.value then
+        Err(
+          match (
+            elabFail<Unit>(
+              { ...cov0.state, definitionCoverageCompleteP = False },
+              "non-exhaustive-pattern",
+              "pattern match is not exhaustive",
+              Some(span)
+            )
+          ) {
+            @Err(e) => e,
+            @Ok(_) => {
+              phase = PhaseElab,
+              code = "non-exhaustive-pattern",
+              message = "pattern match is not exhaustive",
+              span = Some(span),
+              path = cov0.state.diagnosticPath
+            }
+          }
+        )
+      else
+        Ok(cov0.state)
+    else
+      Ok(colRes.state)
+      else! @Err(e) => Err(e) in
+    let threadedBranches: List(
+      SurfaceExpr
+    ) = if threadedBodyP then branches else [] in
+    let @Ok(treeRes) = compileBranchDecisionTree(
+      stEmptyChecked,
+      matchCtx,
+      colRes.columns,
+      expectedTy,
+      branches,
+      Some(span),
+      (st, lCtx, row, resTy) =>
+        compileBranchLeaf(hooks, threadedBranches, st, lCtx, row, resTy)
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(cov) = branchPatternsCoveredP(
+      treeRes.state,
+      subjectTypes,
+      subjectValues,
+      rows,
+      finalDepth
+    )
+      else! @Err(e) => Err(e) in
+    if !cov.value then
+      elabFail<CoreTerm>(
+        { ...cov.state, definitionCoverageCompleteP = False },
+        "non-exhaustive-pattern",
+        "pattern match is not exhaustive",
+        Some(span)
+      )
+    else
+      wrapMatchLetWrappersLoop(
+        cov.state,
+        treeRes.value,
+        scRes.value.wrappers,
+        baseDepth
+      )
+
+  elaborateMatchInfer: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    List(SurfaceExpr),
+    List(SurfaceExpr),
+    Span,
+    Bool
+  ) -> ElabResult(InferOut)
+  elaborateMatchInfer <- (
+    hooks,
+    state,
+    ctx,
+    scrutinees,
+    branches,
+    span,
+    threadedBodyP
+  ) =>
+    let @Ok(metaRes) = freshElabTypeMeta(
+      state,
+      ctx,
+      Some(span),
+      Some("match-result")
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(coreRes) = elaborateMatchCheck(
+      hooks,
+      metaRes.state,
+      ctx,
+      scrutinees,
+      branches,
+      span,
+      metaRes.value,
+      threadedBodyP
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = { core = coreRes.value, type = metaRes.value },
+      state = coreRes.state
+    })
+
+  elaborateThreadedLetResult: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    Maybe(SurfaceExpr),
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Bool,
+    Span,
+    CoreTerm,
+    SemVal,
+    SemVal,
+    Maybe(SemVal)
+  ) -> ElabResult(InferOut)
+  elaborateThreadedLetResult <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    typeAnn,
+    elseOpt,
+    bodySurface,
+    elseHandlerP,
+    span,
+    rhsCore,
+    rhsTy,
+    recordTy,
+    expectedTyOpt
+  ) =>
+    let baseDepth = ctx.depth in
+    let fields = semRecordFieldsCtrl(recordTy) in
+    if isNone(findKeyByName(fields, "result")) then
+      elabFail<InferOut>(
+        state,
+        "missing-field",
+        "operation result combination has no result field",
+        Some(span)
+      )
+    else
+      let rhsMultRes = coreExpressionKnownMultiplicity(state, ctx, rhsCore) in
+      let rhsMult = rhsMultRes.mult in
+      let tokPat = threadedTokenPattern(
+        recordTy,
+        rhsMultRes.state.threadedTokenScope,
+        span
+      ) in
+      let @Ok(tokPlanRes) = elaboratePatternPlan(
+        rhsMultRes.state,
+        ctx,
+        tokPat,
+        rhsTy,
+        rhsMult
+      )
+        else! @Err(e) => Err(e) in
+      let extRes = extendContextWithSubjectAndPattern(
+        tokPlanRes.state,
+        ctx,
+        rhsTy,
+        tokPlanRes.value,
+        Some(span),
+        None,
+        Default
+      ) in
+      let bodyCtx = extRes.ctx in
+      let @Ok(newToksRes) = threadedUpdateTokensLoop(
+        extRes.state,
+        bodyCtx,
+        fields,
+        extRes.state.threadedTokenScope,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let subjIdx = match (elabCtxLookup(bodyCtx, patternSubjectTempName)) {
+        @Some(f) => f.index,
+        @None => 0
+      } in
+      let subjCore = Var(subjIdx, Some(span)) in
+      let resultProj = Projection(subjCore, "result", Some(span)) in
+      let stRr = resolveReadyConstraints(newToksRes.state) in
+      let @Ok(rawResTy) = inferCore(stRr.evalCtx, bodyCtx, resultProj)
+        else! @Err(e) => Err(e) in
+      let @Ok(annRes) = checkThreadedLetTypeAnnotation(
+        hooks,
+        stateWithEvalCtx(stRr, rawResTy.ctx),
+        ctx,
+        bodyCtx,
+        typeAnn,
+        rawResTy.value,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let resultTy = annRes.value.type in
+      let annMult = annRes.value.multiplicity in
+      let resMultRes: {
+        mult: Multiplicity,
+        state: ElabState
+      } = if annMult != Default then
+        { mult = annMult, state = annRes.state }
+      else
+        coreExpressionKnownMultiplicity(annRes.state, bodyCtx, resultProj) in
+      let resultMult = resMultRes.mult in
+      let effResMult = if resultMult == Erased
+        || isSemUniverseCtrl(resultTy) then
+        Erased
+      else
+        resultMult in
+      let bodyDepth = bodyCtx.depth in
+      let @Ok(resTyRb) = readbackValue(
+        resMultRes.state.evalCtx,
+        resultTy,
+        bodyDepth
+      )
+        else! @Err(e) => Err(e) in
+      let resultBinder = makeBinder(
+        Some(patternSubjectTempName),
+        resTyRb.value,
+        effResMult,
+        Explicit,
+        NoneRole,
+        Some(span)
+      ) in
+      let resultCtx = kernelExtendLocal(
+        bodyCtx,
+        Some(patternSubjectTempName),
+        resultTy,
+        effResMult,
+        Explicit,
+        None,
+        Some(span)
+      ) in
+      let resultVar = Var(0, Some(span)) in
+      let resultNeutral = makeSemNeutralVar(bodyDepth) in
+      let st1 = stateWithEvalCtx(resMultRes.state, resTyRb.ctx) in
+      let @Ok(stExh) = match (elseOpt) {
+        @Some(_) => Ok(st1),
+        @None =>
+          let @Ok(exh) = patternExhaustiveP(st1, resultCtx, pat, resultTy)
+            else! @Err(e) => Err(e) in
+          if !exh.value then
+            Err(
+              match (
+                elabFail<Unit>(
+                  exh.state,
+                  "non-exhaustive-pattern",
+                  "refutable pattern binding requires an else branch",
+                  Some(span)
+                )
+              ) {
+                @Err(e) => e,
+                @Ok(_) => {
+                  phase = PhaseElab,
+                  code = "non-exhaustive-pattern",
+                  message = "refutable pattern binding requires an else branch",
+                  span = Some(span),
+                  path = exh.state.diagnosticPath
+                }
+              }
+            )
+          else
+            Ok(exh.state)
+      }
+        else! @Err(e) => Err(e) in
+      let savedTokens = stExh.threadedTokenScope in
+      let stTok = { ...stExh, threadedTokenScope = newToksRes.value } in
+      let @Ok(effExpRes) = match (expectedTyOpt) {
+        @Some(t) => Ok({ value = Some(t), state = stTok }),
+        @None =>
+          match (elseOpt) {
+            @Some(_) =>
+              if elseHandlerP then
+                let @Ok(m) = freshElabTypeMeta(
+                  stTok,
+                  ctx,
+                  Some(span),
+                  Some("threaded-let-result")
+                )
+                  else! @Err(e) => Err(e) in
+                Ok({ value = Some(m.value), state = m.state })
+              else
+                Ok({ value = None, state = stTok }),
+            @None => Ok({ value = None, state = stTok })
+          }
+      }
+        else! @Err(e) => Err(e) in
+      let @Ok(matchOut) = match (elseOpt) {
+        @Some(elseSurf) =>
+          if elseHandlerP && isSome(handlerSurfaceBranches(elseSurf)) then
+            let expTy = match (effExpRes.value) {
+              @Some(t) => t,
+              @None => resultTy
+            } in
+            elaborateLetElseBranchesCore(
+              hooks,
+              effExpRes.state,
+              resultCtx,
+              pat,
+              bodySurface,
+              elseSurf,
+              resultVar,
+              resultTy,
+              expTy,
+              span,
+              True
+            )
+          else
+            let @Ok(fbRes) = if elseHandlerP then
+              let @Ok(h) = elaborateElseHandlerCore(
+                hooks,
+                effExpRes.state,
+                resultCtx,
+                pat,
+                elseSurf,
+                resultVar,
+                resultTy,
+                resultNeutral,
+                effExpRes.value,
+                Some(span)
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = {
+                  core = Some(h.value.core),
+                  type = Some(h.value.type)
+                },
+                state = h.state
+              })
+            else
+              match (expectedTyOpt) {
+                @Some(expTy) =>
+                  let @Ok(ec) = elaborateThreadedBodyCheck(
+                    hooks,
+                    effExpRes.state,
+                    bodyCtx,
+                    elseSurf,
+                    expTy
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = { core = Some(ec.value), type = Some(expTy) },
+                    state = ec.state
+                  }),
+                @None =>
+                  let @Ok(ei) = elaborateThreadedBodyInfer(
+                    hooks,
+                    effExpRes.state,
+                    bodyCtx,
+                    elseSurf
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = {
+                      core = Some(ei.value.core),
+                      type = Some(ei.value.type)
+                    },
+                    state = ei.state
+                  })
+              }
+              else! @Err(e) => Err(e) in
+            let failDepth = if elseHandlerP then
+              resultCtx.depth
+            else
+              bodyDepth in
+            let @Ok(resTermOptRes) = match (expectedTyOpt) {
+              @Some(expTy) =>
+                let @Ok(rb) = readbackValue(
+                  fbRes.state.evalCtx,
+                  expTy,
+                  resultCtx.depth
+                )
+                  else! @Err(e) => Err(e) in
+                Ok({
+                  value = Some(rb.value),
+                  state = stateWithEvalCtx(fbRes.state, rb.ctx)
+                }),
+              @None => Ok({ value = None, state = fbRes.state })
+            }
+              else! @Err(e) => Err(e) in
+            let item: MatchItem = {
+              pattern = pat,
+              core = resultVar,
+              type = resultTy,
+              value = resultNeutral,
+              multiplicity = resultMult
+            } in
+            let @Ok(mr) = compilePatternItems(
+              resTermOptRes.state,
+              resultCtx,
+              [item],
+              [],
+              fbRes.value.core,
+              fbRes.value.type,
+              failDepth,
+              expectedTyOpt,
+              resTermOptRes.value,
+              (stLeaf, leafCtx, bindings, _, refResTyOpt) =>
+                let ext = extendMatchContext(stLeaf, leafCtx, bindings) in
+                match (expectedTyOpt) {
+                  @Some(expTy) =>
+                    let bTy = match (refResTyOpt) {
+                      @Some(t) => t,
+                      @None => expTy
+                    } in
+                    let @Ok(rb) = elaborateThreadedBodyCheck(
+                      hooks,
+                      ext.state,
+                      ext.ctx,
+                      bodySurface,
+                      bTy
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(wr) = wrapMatchBindings(
+                      rb.state,
+                      rb.value,
+                      bindings,
+                      leafCtx.depth
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({
+                      value = { core = wr.value, type = bTy },
+                      state = wr.state
+                    }),
+                  @None =>
+                    let @Ok(rb) = elaborateThreadedBodyInfer(
+                      hooks,
+                      ext.state,
+                      ext.ctx,
+                      bodySurface
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(wr) = wrapMatchBindings(
+                      rb.state,
+                      rb.value.core,
+                      bindings,
+                      leafCtx.depth
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(bTy) = inferCore(
+                      wr.state.evalCtx,
+                      leafCtx,
+                      wr.value
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({
+                      value = { core = wr.value, type = bTy.value },
+                      state = stateWithEvalCtx(wr.state, bTy.ctx)
+                    })
+                }
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(stC) = match (expectedTyOpt) {
+              @Some(_) => Ok(mr.state),
+              @None =>
+                match (fbRes.value.type) {
+                  @Some(ft) =>
+                    let @Ok(c) = ensureElabTypeCompatible(
+                      mr.state,
+                      mr.value.type,
+                      ft,
+                      ctx,
+                      baseDepth,
+                      Some(span),
+                      "branch-type-mismatch"
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok(c.state),
+                  @None => Ok(mr.state)
+                }
+            }
+              else! @Err(e) => Err(e) in
+            Ok({ value = mr.value, state = stC }),
+        @None =>
+          let @Ok(resTermOptRes) = match (expectedTyOpt) {
+            @Some(expTy) =>
+              let @Ok(rb) = readbackValue(
+                effExpRes.state.evalCtx,
+                expTy,
+                resultCtx.depth
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = Some(rb.value),
+                state = stateWithEvalCtx(effExpRes.state, rb.ctx)
+              }),
+            @None => Ok({ value = None, state = effExpRes.state })
+          }
+            else! @Err(e) => Err(e) in
+          let item: MatchItem = {
+            pattern = pat,
+            core = resultVar,
+            type = resultTy,
+            value = resultNeutral,
+            multiplicity = resultMult
+          } in
+          compilePatternItems(
+            resTermOptRes.state,
+            resultCtx,
+            [item],
+            [],
+            None,
+            None,
+            bodyDepth,
+            expectedTyOpt,
+            resTermOptRes.value,
+            (stLeaf, leafCtx, bindings, _, refResTyOpt) =>
+              let ext = extendMatchContext(stLeaf, leafCtx, bindings) in
+              match (expectedTyOpt) {
+                @Some(expTy) =>
+                  let bTy = match (refResTyOpt) {
+                    @Some(t) => t,
+                    @None => expTy
+                  } in
+                  let @Ok(rb) = elaborateThreadedBodyCheck(
+                    hooks,
+                    ext.state,
+                    ext.ctx,
+                    bodySurface,
+                    bTy
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(wr) = wrapMatchBindings(
+                    rb.state,
+                    rb.value,
+                    bindings,
+                    leafCtx.depth
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = { core = wr.value, type = bTy },
+                    state = wr.state
+                  }),
+                @None =>
+                  let @Ok(rb) = elaborateThreadedBodyInfer(
+                    hooks,
+                    ext.state,
+                    ext.ctx,
+                    bodySurface
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(wr) = wrapMatchBindings(
+                    rb.state,
+                    rb.value.core,
+                    bindings,
+                    leafCtx.depth
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(bTy) = inferCore(wr.state.evalCtx, leafCtx, wr.value)
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = { core = wr.value, type = bTy.value },
+                    state = stateWithEvalCtx(wr.state, bTy.ctx)
+                  })
+              }
+          )
+      }
+        else! @Err(e) => Err(e) in
+      let stRestored = {
+        ...matchOut.state,
+        threadedTokenScope = savedTokens
+      } in
+      let resultLet = Let(
+        resultBinder,
+        resultProj,
+        matchOut.value.core,
+        Some(span)
+      ) in
+      let @Ok(wrappedRes) = wrapLetPatternBindings(
+        stRestored,
+        resultLet,
+        tokPlanRes.value,
+        baseDepth
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(fullRes) = makePatternSubjectLet(
+        wrappedRes.state,
+        rhsCore,
+        rhsTy,
+        wrappedRes.value,
+        baseDepth,
+        Some(span),
+        rhsMult
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { core = fullRes.value, type = matchOut.value.type },
+        state = fullRes.state
+      })
+
+  elaborateThreadedLetRecord: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    SurfaceExpr,
+    Span,
+    CoreTerm,
+    SemVal,
+    SemVal,
+    Maybe(SemVal)
+  ) -> ElabResult(InferOut)
+  elaborateThreadedLetRecord <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    bodySurface,
+    span,
+    rhsCore,
+    rhsTy,
+    recordTy,
+    expectedTyOpt
+  ) =>
+    let baseDepth = ctx.depth in
+    let fields = semRecordFieldsCtrl(recordTy) in
+    let @Ok(synthPatRes) = threadedResultPattern(
+      state,
+      pat,
+      recordTy,
+      state.threadedTokenScope,
+      span
+    )
+      else! @Err(e) => Err(e) in
+    let rhsMultRes = coreExpressionKnownMultiplicity(
+      synthPatRes.state,
+      ctx,
+      rhsCore
+    ) in
+    let rhsMult = rhsMultRes.mult in
+    let @Ok(planRes) = elaboratePatternPlan(
+      rhsMultRes.state,
+      ctx,
+      synthPatRes.value,
+      rhsTy,
+      rhsMult
+    )
+      else! @Err(e) => Err(e) in
+    if planRes.value.refutableP then
+      elabFail<InferOut>(
+        planRes.state,
+        "unsupported-choice-pattern",
+        "refutable patterns are not supported in let! bindings",
+        Some(span)
+      )
+    else
+      let extRes = extendContextWithSubjectAndPattern(
+        planRes.state,
+        ctx,
+        rhsTy,
+        planRes.value,
+        Some(span),
+        None,
+        Default
+      ) in
+      let @Ok(newToksRes) = threadedUpdateTokensLoop(
+        extRes.state,
+        extRes.ctx,
+        fields,
+        extRes.state.threadedTokenScope,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let savedTokens = newToksRes.state.threadedTokenScope in
+      let stTok = {
+        ...newToksRes.state,
+        threadedTokenScope = newToksRes.value
+      } in
+      let @Ok(bodyRes) = match (expectedTyOpt) {
+        @Some(expTy) =>
+          let @Ok(bc) = elaborateThreadedBodyCheck(
+            hooks,
+            stTok,
+            extRes.ctx,
+            bodySurface,
+            expTy
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = bc.value, state = bc.state }),
+        @None =>
+          let @Ok(bi) = elaborateThreadedBodyInfer(
+            hooks,
+            stTok,
+            extRes.ctx,
+            bodySurface
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = bi.value.core, state = bi.state })
+      }
+        else! @Err(e) => Err(e) in
+      let stRestored = { ...bodyRes.state, threadedTokenScope = savedTokens } in
+      let @Ok(wrappedRes) = wrapLetPatternBindings(
+        stRestored,
+        bodyRes.value,
+        planRes.value,
+        baseDepth
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(fullRes) = makePatternSubjectLet(
+        wrappedRes.state,
+        rhsCore,
+        rhsTy,
+        wrappedRes.value,
+        baseDepth,
+        Some(span),
+        rhsMult
+      )
+        else! @Err(e) => Err(e) in
+      match (expectedTyOpt) {
+        @Some(expTy) =>
+          Ok({
+            value = { core = fullRes.value, type = expTy },
+            state = fullRes.state
+          }),
+        @None =>
+          let @Ok(inf) = inferCore(fullRes.state.evalCtx, ctx, fullRes.value)
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = fullRes.value, type = inf.value },
+            state = stateWithEvalCtx(fullRes.state, inf.ctx)
+          })
+      }
+
+  elaborateThreadedLet: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfacePattern,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Maybe(SurfaceExpr),
+    SurfaceExpr,
+    Bool,
+    Span,
+    Maybe(SemVal)
+  ) -> ElabResult(InferOut)
+  elaborateThreadedLet <- (
+    hooks,
+    state,
+    ctx,
+    pat,
+    typeAnn,
+    valSurface,
+    elseOpt,
+    bodySurface,
+    elseHandlerP,
+    span,
+    expectedTyOpt
+  ) =>
+    let @Ok(rhsRes) = hooks.elaborateInfer(state, ctx, valSurface)
+      else! @Err(e) => Err(e) in
+    let norm = threadedNormalizeResultType(rhsRes.state, rhsRes.value.type) in
+    match (norm.val) {
+      @SemRecordType(_, _, _, _, _) =>
+        if isSome(elseOpt) || isSome(typeAnn) || !patternIrrefutableP(pat) then
+          elaborateThreadedLetResult(
+            hooks,
+            norm.state,
+            ctx,
+            pat,
+            typeAnn,
+            elseOpt,
+            bodySurface,
+            elseHandlerP,
+            span,
+            rhsRes.value.core,
+            rhsRes.value.type,
+            norm.val,
+            expectedTyOpt
+          )
+        else
+          elaborateThreadedLetRecord(
+            hooks,
+            norm.state,
+            ctx,
+            pat,
+            bodySurface,
+            span,
+            rhsRes.value.core,
+            rhsRes.value.type,
+            norm.val,
+            expectedTyOpt
+          ),
+      _ =>
+        elabFail<InferOut>(
+          norm.state,
+          "threaded-result-not-record",
+          "operation result in let! must be a combination with active token fields",
+          Some(span)
+        )
+    }
+
+  elaborateThreadedBodyInfer: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+    ElabResult(InferOut)
+  elaborateThreadedBodyInfer <- (hooks, state, ctx, body) =>
+    match (body) {
+      @ELet(pat, ann, valS, elseO, innerBody, threaded, elseH, span) =>
+        if threaded then
+          elaborateThreadedLet(
+            hooks,
+            state,
+            ctx,
+            pat,
+            ann,
+            valS,
+            elseO,
+            innerBody,
+            elseH,
+            span,
+            None
+          )
+        else
+          elaborateLetNode(
+            hooks,
+            state,
+            ctx,
+            pat,
+            ann,
+            valS,
+            elseO,
+            innerBody,
+            False,
+            elseH,
+            span,
+            None,
+            True
+          ),
+      @EIf(c, t, e, span) =>
+        elaborateIfInfer(hooks, state, ctx, c, t, e, span, True),
+      @EMatch(scruts, branches, span) =>
+        elaborateMatchInfer(hooks, state, ctx, scruts, branches, span, True),
+      @EWhere(kind, target, innerBody, span) =>
+        elaborateWhereNode(
+          hooks,
+          state,
+          ctx,
+          kind,
+          target,
+          innerBody,
+          span,
+          None,
+          True
+        ),
+      _ => hooks.elaborateInfer(state, ctx, body)
+    }
+
+  elaborateThreadedBodyCheck: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    SurfaceExpr,
+    SemVal
+  ) -> ElabResult(CoreTerm)
+  elaborateThreadedBodyCheck <- (hooks, state, ctx, body, expectedTy) =>
+    match (body) {
+      @ELet(pat, ann, valS, elseO, innerBody, threaded, elseH, span) =>
+        if threaded then
+          let @Ok(r) = elaborateThreadedLet(
+            hooks,
+            state,
+            ctx,
+            pat,
+            ann,
+            valS,
+            elseO,
+            innerBody,
+            elseH,
+            span,
+            Some(expectedTy)
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = r.value.core, state = r.state })
+        else
+          let @Ok(r) = elaborateLetNode(
+            hooks,
+            state,
+            ctx,
+            pat,
+            ann,
+            valS,
+            elseO,
+            innerBody,
+            False,
+            elseH,
+            span,
+            Some(expectedTy),
+            True
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = r.value.core, state = r.state }),
+      @EIf(c, t, e, span) =>
+        elaborateIfCheck(hooks, state, ctx, c, t, e, span, expectedTy, True),
+      @EMatch(scruts, branches, span) =>
+        elaborateMatchCheck(
+          hooks,
+          state,
+          ctx,
+          scruts,
+          branches,
+          span,
+          expectedTy,
+          True
+        ),
+      @EWhere(kind, target, innerBody, span) =>
+        let @Ok(r) = elaborateWhereNode(
+          hooks,
+          state,
+          ctx,
+          kind,
+          target,
+          innerBody,
+          span,
+          Some(expectedTy),
+          True
+        )
+          else! @Err(e) => Err(e) in
+        Ok({ value = r.value.core, state = r.state }),
+      _ => hooks.elaborateCheck(state, ctx, body, expectedTy)
+    }
+
+  elaborateBranchListCheck: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    List(SurfaceExpr),
+    Maybe(Span),
+    SemVal
+  ) -> ElabResult(InferOut)
+  elaborateBranchListCheck <- (hooks, state, ctx, branches, span, expectedTy) =>
+    if piGroupImplicitP(expectedTy) then
+      match (branches) {
+        @[] =>
+          elabFail<InferOut>(
+            state,
+            "unsupported-pattern",
+            "branch list must contain at least one branch",
+            span
+          ),
+        @[firstBranch, ..._] =>
+          let firstImpl: List(PatParam) = match (firstBranch) {
+            @ELam(ips, _, _, _, _, _, _) => ips,
+            _ => []
+          } in
+          match (
+            allBranchesSameImplicitCount(
+              branches,
+              listLenInt<PatParam>(firstImpl)
+            )
+          ) {
+            @Some(bad) =>
+              elabFail<InferOut>(
+                state,
+                "binder-mismatch",
+                "all branches must bind the same implicit parameters",
+                Some(exprSpan(bad))
+              ),
+            @None =>
+              let @Ok(bRes) = bindExpectedImplicitBinders(
+                hooks,
+                state,
+                ctx,
+                expectedTy,
+                firstImpl,
+                Some(exprSpan(firstBranch))
+              )
+                else! @Err(e) => Err(e) in
+              let cleanBranches = mapList<SurfaceExpr, SurfaceExpr>(
+                branches,
+                stripBranchImplicitParameters
+              ) in
+              let @Ok(inRes) = elaborateBranchListCheck(
+                hooks,
+                bRes.state,
+                bRes.value.context,
+                cleanBranches,
+                span,
+                bRes.value.resultType
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = {
+                  core = LamGroup(bRes.value.binders, inRes.value.core, span),
+                  type = expectedTy
+                },
+                state = inRes.state
+              })
+          }
+      }
+    else
+      match (expectedTy) {
+        @SemPiGroup(_, _, _, _, _) =>
+          if listLenInt<SurfaceExpr>(branches) == 0 then
+            elabFail<InferOut>(
+              state,
+              "unsupported-pattern",
+              "branch list must contain at least one branch",
+              span
+            )
+          else
+            let expBinders = semPiBindersOf(expectedTy) in
+            let paramCount = listLenInt<Binder>(expBinders) in
+            let @Ok(arOk) = validateBranchAritiesLoop(
+              state,
+              branches,
+              paramCount
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(pRes) = buildBranchParamBindersLoop(
+              arOk.state,
+              ctx,
+              expectedTy,
+              expBinders,
+              0,
+              [],
+              [],
+              []
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(resTyRes) = instantiatePiResult(
+              pRes.state.evalCtx,
+              expectedTy,
+              pRes.value.priors
+            )
+              else! @Err(e) => Err(e) in
+            let paramCols = buildBranchParamColumnsLoop(
+              pRes.value.domains,
+              pRes.value.priors,
+              expBinders,
+              paramCount,
+              0,
+              span
+            ) in
+            let covMatrix = branchPatternMatrixRows(branches, paramCount) in
+            let savedMult = pRes.state.expectedMultiplicity in
+            let stMult = {
+              ...stateWithEvalCtx(pRes.state, resTyRes.ctx),
+              expectedMultiplicity = semPiResultMultOf(expectedTy)
+            } in
+            let @Ok(bodyRes) = compileBranchDecisionTree(
+              stMult,
+              pRes.value.ctx,
+              paramCols,
+              resTyRes.value,
+              branches,
+              span,
+              (st, lCtx, row, resTy) =>
+                compileBranchLeaf(hooks, [], st, lCtx, row, resTy)
+            )
+              else! @Err(e) => Err(e) in
+            let stAfter = {
+              ...bodyRes.state,
+              expectedMultiplicity = savedMult
+            } in
+            let @Ok(cov) = branchPatternsCoveredP(
+              stAfter,
+              pRes.value.domains,
+              pRes.value.priors,
+              covMatrix,
+              pRes.value.ctx.depth
+            )
+              else! @Err(e) => Err(e) in
+            if !cov.value then
+              elabFail<InferOut>(
+                { ...cov.state, definitionCoverageCompleteP = False },
+                "non-exhaustive-pattern",
+                "pattern match is not exhaustive",
+                span
+              )
+            else
+              Ok({
+                value = {
+                  core = LamGroup(pRes.value.binders, bodyRes.value, span),
+                  type = expectedTy
+                },
+                state = cov.state
+              }),
+        _ =>
+          elabFail<InferOut>(
+            state,
+            "type-mismatch",
+            "branch lambda requires a PiGroup expected type",
+            span
+          )
+      }
+
+  elaborateBranchListInfer: (
+    ElabHooks,
+    ElabState,
+    ElabCtx,
+    List(SurfaceExpr),
+    Maybe(Span)
+  ) -> ElabResult(InferOut)
+  elaborateBranchListInfer <- (hooks, state, ctx, branches, span) =>
+    let anyImpl = foldl<SurfaceExpr, Bool>(
+      branches,
+      False,
+      (acc, b) =>
+        acc
+          || match (b) {
+            @ELam(ips, ics, _, _, _, _, _) =>
+              listLenInt<PatParam>(ips) > 0 || listLenInt<SurfaceExpr>(ics) > 0,
+            _ => False
+          }
+    ) in
+    if anyImpl then
+      match (branches) {
+        @[] =>
+          elabFail<InferOut>(
+            state,
+            "unsupported-pattern",
+            "branch list must contain at least one branch",
+            span
+          ),
+        @[firstBranch, ..._] =>
+          let implParams: List(PatParam) = match (firstBranch) {
+            @ELam(ips, _, _, _, _, _, _) => ips,
+            _ => []
+          } in
+          let implConstraints: List(SurfaceExpr) = match (firstBranch) {
+            @ELam(_, ics, _, _, _, _, _) => ics,
+            _ => []
+          } in
+          match (
+            allBranchesSameImplicitCount(
+              branches,
+              listLenInt<PatParam>(implParams)
+            )
+          ) {
+            @Some(bad) =>
+              elabFail<InferOut>(
+                state,
+                "binder-mismatch",
+                "all branches must bind the same implicit parameters",
+                Some(exprSpan(bad))
+              ),
+            @None =>
+              let @Ok(impRes) = elaborateSurfaceImplicitBinders(
+                hooks,
+                state,
+                ctx,
+                implParams,
+                implConstraints
+              )
+                else! @Err(e) => Err(e) in
+              let cleanBranches = mapList<SurfaceExpr, SurfaceExpr>(
+                branches,
+                stripBranchImplicitParameters
+              ) in
+              let @Ok(inRes) = elaborateBranchListInfer(
+                hooks,
+                impRes.state,
+                impRes.value.context,
+                cleanBranches,
+                span
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(inTyRb) = readbackValue(
+                inRes.state.evalCtx,
+                inRes.value.type,
+                impRes.value.context.depth
+              )
+                else! @Err(e) => Err(e) in
+              let piTerm = PiGroup(
+                impRes.value.binders,
+                inTyRb.value,
+                False,
+                Default,
+                Default,
+                span
+              ) in
+              let @Ok(piSem) = evalCore(
+                inTyRb.ctx,
+                piTerm,
+                kernelEnvForDepth(ctx.depth)
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = {
+                  core = LamGroup(impRes.value.binders, inRes.value.core, span),
+                  type = piSem.value
+                },
+                state = stateWithEvalCtx(inRes.state, piSem.ctx)
+              })
+          }
+      }
+    else
+      match (branches) {
+        @[] =>
+          elabFail<InferOut>(
+            state,
+            "unsupported-pattern",
+            "branch list must contain at least one branch",
+            span
+          ),
+        @[firstBranch, ..._] =>
+          match (firstBranch) {
+            @ELam(_, _, params, resAnnOpt, _, _, fSpan) =>
+              match (resAnnOpt) {
+                @None =>
+                  elabFail<InferOut>(
+                    state,
+                    "cannot-infer-lambda",
+                    "branch match without expected type requires a result annotation",
+                    Some(fSpan)
+                  ),
+                @Some(resAnn) =>
+                  let @Ok(pRes) = elaborateBranchListInferParamsLoop(
+                    hooks,
+                    state,
+                    ctx,
+                    params,
+                    [],
+                    []
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(rAnn) = elaborateSurfaceTypeAnnotation(
+                    hooks,
+                    pRes.state,
+                    pRes.value.ctx,
+                    resAnn
+                  )
+                    else! @Err(e) => Err(e) in
+                  let piTerm = PiGroup(
+                    pRes.value.binders,
+                    annotationMultiplicityCore(
+                      rAnn.value.core,
+                      rAnn.value.multiplicity
+                    ),
+                    False,
+                    rAnn.value.multiplicity,
+                    Default,
+                    span
+                  ) in
+                  let @Ok(piSem) = evalCore(
+                    rAnn.state.evalCtx,
+                    piTerm,
+                    kernelEnvForDepth(ctx.depth)
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(chk) = elaborateBranchListCheck(
+                    hooks,
+                    stateWithEvalCtx(rAnn.state, piSem.ctx),
+                    ctx,
+                    branches,
+                    span,
+                    piSem.value
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = { core = chk.value.core, type = piSem.value },
+                    state = chk.state
+                  })
+              },
+            _ =>
+              elabFail<InferOut>(
+                state,
+                "cannot-infer-lambda",
+                "branch match without expected type requires a result annotation",
+                span
+              )
+          }
+      }
+}
+
+elaborateDoInfer: (ElabHooks, ElabState, ElabCtx, List(DoToken), SurfaceExpr) ->
+  ElabResult(InferOut)
+elaborateDoInfer = (hooks, state, ctx, tokens, body) =>
+  let @Ok(tRes) = threadedDoTokenEntriesLoop(state, ctx, tokens, [], [])
+    else! @Err(e) => Err(e) in
+  let saved = tRes.state.threadedTokenScope in
+  let @Ok(bRes) = elaborateThreadedBodyInfer(
+    hooks,
+    { ...tRes.state, threadedTokenScope = tRes.value },
+    ctx,
+    body
+  )
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = bRes.value,
+    state = { ...bRes.state, threadedTokenScope = saved }
+  })
+
+elaborateDoCheck: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(DoToken),
+  SurfaceExpr,
+  SemVal
+) -> ElabResult(CoreTerm)
+elaborateDoCheck = (hooks, state, ctx, tokens, body, expectedTy) =>
+  let @Ok(tRes) = threadedDoTokenEntriesLoop(state, ctx, tokens, [], [])
+    else! @Err(e) => Err(e) in
+  let saved = tRes.state.threadedTokenScope in
+  let @Ok(bRes) = elaborateThreadedBodyCheck(
+    hooks,
+    { ...tRes.state, threadedTokenScope = tRes.value },
+    ctx,
+    body,
+    expectedTy
+  )
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = bRes.value,
+    state = { ...bRes.state, threadedTokenScope = saved }
+  })
+
+sectionSyntheticLambda: (SurfaceExpr, Span) -> SurfaceExpr
+sectionSyntheticLambda = (body, span) =>
+  ELam(
+    [],
+    [],
+    [{ pattern = PVar("_", span), annotation = None, span = span }],
+    None,
+    body,
+    False,
+    span
+  )
+
+elaborateHoleInfer: (ElabState, ElabCtx, Maybe(String), Span) ->
+  ElabResult(InferOut)
+elaborateHoleInfer = (state, ctx, nameOpt, span) =>
+  let @Ok(tyMeta) = freshElabTypeMeta(state, ctx, Some(span), Some("hole-type"))
+    else! @Err(e) => Err(e) in
+  let @Ok(fm) = freshMeta(
+    tyMeta.state,
+    tyMeta.value,
+    ctx,
+    Some(span),
+    Some("typed-hole")
+  )
+    else! @Err(e) => Err(e) in
+  let hole: ElabHole = {
+    metaId = fm.id,
+    expectedType = None,
+    requiredMultiplicity = Default,
+    context = ctx,
+    span = Some(span),
+    name = nameOpt
+  } in
+  Ok({
+    value = { core = fm.core, type = tyMeta.value },
+    state = addElabHole(fm.state, hole)
+  })
+
+elaborateHoleCheck: (ElabState, ElabCtx, Maybe(String), Span, SemVal) ->
+  ElabResult(CoreTerm)
+elaborateHoleCheck = (state, ctx, nameOpt, span, expectedTy) =>
+  let @Ok(fm) = freshMeta(
+    state,
+    expectedTy,
+    ctx,
+    Some(span),
+    Some("typed-hole")
+  )
+    else! @Err(e) => Err(e) in
+  let reqRes = mcRequiredResultMultiplicity(
+    fm.state.evalCtx,
+    Some(expectedTy)
+  ) in
+  let reqMult = mcCombine(fm.state.expectedMultiplicity, reqRes.mult) in
+  let hole: ElabHole = {
+    metaId = fm.id,
+    expectedType = Some(expectedTy),
+    requiredMultiplicity = reqMult,
+    context = ctx,
+    span = Some(span),
+    name = nameOpt
+  } in
+  Ok({
+    value = fm.core,
+    state = addElabHole(stateWithEvalCtx(fm.state, reqRes.ctx), hole)
+  })
+
+surfaceTypeFormingDefinitionP: SurfaceExpr -> Bool
+surfaceTypeFormingDefinitionP <-
+  @EChoice(_, _) => True
+  <| @ECombinationType(_, _) => True
+  <| @ENewtype(_, _) => True
+  <| @ELam(_, _, _, _, body, _, _) => surfaceTypeFormingDefinitionP(body)
+  <| _ => False
+
+surfaceParameterlessTypeFormingP: SurfaceExpr -> Bool
+surfaceParameterlessTypeFormingP =
+  @EChoice(_, _) => True
+  <| @ECombinationType(_, _) => True
+  <| @ENewtype(_, _) => True
+  <| _ => False
+
+elaborateMutualTypeSignature: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+  ElabResult(CoreTerm)
+elaborateMutualTypeSignature = (hooks, state, ctx, surface) =>
+  if surfaceParameterlessTypeFormingP(surface) then
+    let sp = Some(exprSpan(surface)) in
+    Ok({ value = Universe(Global("std:Z", sp), sp), state = state })
+  else
+    elaborateRecursiveChoiceSignature(hooks, state, ctx, surface)
+
+TarjanState = {
+  indexMap: M.Map(String, Int),
+  lowlinkMap: M.Map(String, Int),
+  onStack: M.Map(String, Bool),
+  recursive: M.Map(String, Bool),
+  stack: List(String),
+  nextIndex: Int
+}
+
+minInt: (Int, Int) -> Int
+minInt = (a, b) => if a < b then a else b
+
+popSccUntil: (String, List(String), M.Map(String, Bool), List(String)) -> {
+  scc: List(String),
+  stack: List(String),
+  onStack: M.Map(String, Bool)
+}
+popSccUntil <- (v, stack, onStack, acc) =>
+  match (stack) {
+    @[] => { scc = acc, stack = [], onStack = onStack },
+    @[w, ...rest] =>
+      let nextOn = M.delete<String, Bool>(onStack, w) in
+      let nextAcc = [w, ...acc] in
+      if w == v then
+        { scc = nextAcc, stack = rest, onStack = nextOn }
+      else
+        popSccUntil(v, rest, nextOn, nextAcc)
+  }
+
+mutual {
+  tarjanVisitNeighbors: (
+    String,
+    List(String),
+    String -> List(String),
+    TarjanState
+  ) -> TarjanState
+  tarjanVisitNeighbors <- (v, neighbors, edgesFn, st) =>
+    match (neighbors) {
+      @[] => st,
+      @[w, ...rest] =>
+        let st1 = match (M.lookup<String, Int>(st.indexMap, w)) {
+          @None =>
+            let stW = tarjanStrongConnect(w, edgesFn, st) in
+            let lv = match (M.lookup<String, Int>(stW.lowlinkMap, v)) {
+              @Some(x) => x,
+              @None => 0
+            } in
+            let lw = match (M.lookup<String, Int>(stW.lowlinkMap, w)) {
+              @Some(x) => x,
+              @None => 0
+            } in
+            {
+              ...stW,
+              lowlinkMap = M.insert<String, Int>(
+                stW.lowlinkMap,
+                v,
+                minInt(lv, lw)
+              )
+            },
+          @Some(idxW) =>
+            if M.member<String, Bool>(st.onStack, w) then
+              let lv = match (M.lookup<String, Int>(st.lowlinkMap, v)) {
+                @Some(x) => x,
+                @None => 0
+              } in
+              {
+                ...st,
+                lowlinkMap = M.insert<String, Int>(
+                  st.lowlinkMap,
+                  v,
+                  minInt(lv, idxW)
+                )
+              }
+            else
+              st
+        } in
+        tarjanVisitNeighbors(v, rest, edgesFn, st1)
+    }
+
+  tarjanStrongConnect: (String, String -> List(String), TarjanState) ->
+    TarjanState
+  tarjanStrongConnect <- (v, edgesFn, st0) =>
+    let idx = st0.nextIndex in
+    let st1: TarjanState = {
+      ...st0,
+      indexMap = M.insert<String, Int>(st0.indexMap, v, idx),
+      lowlinkMap = M.insert<String, Int>(st0.lowlinkMap, v, idx),
+      onStack = M.insert<String, Bool>(st0.onStack, v, True),
+      stack = [v, ...st0.stack],
+      nextIndex = idx + 1
+    } in
+    let neighbors = edgesFn(v) in
+    let st2 = tarjanVisitNeighbors(v, neighbors, edgesFn, st1) in
+    let lv = match (M.lookup<String, Int>(st2.lowlinkMap, v)) {
+      @Some(x) => x,
+      @None => -1
+    } in
+    if lv == idx then
+      let popped = popSccUntil(v, st2.stack, st2.onStack, []) in
+      let nextRec = if listLenInt<String>(popped.scc) > 1 then
+        foldl<String, M.Map(String, Bool)>(
+          popped.scc,
+          st2.recursive,
+          (m, k) => M.insert<String, Bool>(m, k, True)
+        )
+      else if strMember(v, neighbors) then
+        M.insert<String, Bool>(st2.recursive, v, True)
+      else
+        st2.recursive in
+      {
+        ...st2,
+        stack = popped.stack,
+        onStack = popped.onStack,
+        recursive = nextRec
+      }
+    else
+      st2
+}
+
+mutualRecursiveNodeKeys: (List(String), String -> List(String)) ->
+  M.Map(String, Bool)
+mutualRecursiveNodeKeys = (keys, edgesFn) =>
+  let init: TarjanState = {
+    indexMap = M.empty<String, Int>(),
+    lowlinkMap = M.empty<String, Int>(),
+    onStack = M.empty<String, Bool>(),
+    recursive = M.empty<String, Bool>(),
+    stack = [],
+    nextIndex = 0
+  } in
+  let final = foldl<String, TarjanState>(
+    keys,
+    init,
+    (st, k) =>
+      if M.member<String, Int>(st.indexMap, k) then
+        st
+      else
+        tarjanStrongConnect(k, edgesFn, st)
+  ) in
+  final.recursive
+
+coreTermReferencesFreeVarP: (CoreTerm, Int, Int) -> Bool
+coreTermReferencesFreeVarP = (term, target, startDepth) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    startDepth,
+    False,
+    (acc, node, d) =>
+      if acc then
+        True
+      else
+        match (node) {
+          @Var(idx, _) => idx == target + d,
+          _ => False
+        }
+  )
+
+MutualLocalBinding = {
+  name: String,
+  annotation: Maybe(SurfaceExpr),
+  value: SurfaceExpr,
+  recursive: Bool,
+  span: Span
+}
+
+collectLocalMutualItemsLoop: (
+  ElabState,
+  List(SurfaceItem),
+  M.Map(String, SurfaceExpr),
+  List(String),
+  List(MutualLocalBinding),
+  List(String)
+) -> ElabResult({
+    sigs: M.Map(String, SurfaceExpr),
+    sigNames: List(String),
+    bindings: List(MutualLocalBinding),
+    bindingNames: List(String)
+  })
+collectLocalMutualItemsLoop <- (
+  state,
+  items,
+  sigs,
+  sigNames,
+  revBindings,
+  bindingNames
+) =>
+  match (items) {
+    @[] =>
+      Ok({
+        value = {
+          sigs = sigs,
+          sigNames = sigNames,
+          bindings = reverse<MutualLocalBinding>(revBindings),
+          bindingNames = bindingNames
+        },
+        state = state
+      }),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemSignature(name, ann, span) =>
+          if strMember(name, sigNames) then
+            elabFail<
+              {
+                sigs: M.Map(String, SurfaceExpr),
+                sigNames: List(String),
+                bindings: List(MutualLocalBinding),
+                bindingNames: List(String)
+              }
+            >(
+              state,
+              "duplicate-definition",
+              "duplicate mutual signature " + name,
+              Some(span)
+            )
+          else
+            collectLocalMutualItemsLoop(
+              state,
+              rest,
+              M.insert<String, SurfaceExpr>(sigs, name, ann),
+              [name, ...sigNames],
+              revBindings,
+              bindingNames
+            ),
+        @ItemBinding(name, ann, val, recP, span) =>
+          if strMember(name, bindingNames) then
+            elabFail<
+              {
+                sigs: M.Map(String, SurfaceExpr),
+                sigNames: List(String),
+                bindings: List(MutualLocalBinding),
+                bindingNames: List(String)
+              }
+            >(
+              state,
+              "duplicate-definition",
+              "duplicate mutual definition " + name,
+              Some(span)
+            )
+          else
+            collectLocalMutualItemsLoop(
+              state,
+              rest,
+              sigs,
+              sigNames,
+              [
+                {
+                  name = name,
+                  annotation = ann,
+                  value = val,
+                  recursive = recP,
+                  span = span
+                },
+                ...revBindings
+              ],
+              [name, ...bindingNames]
+            ),
+        @ItemInstance(_, _, _, _, span) =>
+          elabFail<
+            {
+              sigs: M.Map(String, SurfaceExpr),
+              sigNames: List(String),
+              bindings: List(MutualLocalBinding),
+              bindingNames: List(String)
+            }
+          >(
+            state,
+            "unsupported-syntax",
+            "impl declarations are only allowed in top-level mutual blocks",
+            Some(span)
+          ),
+        _ =>
+          elabFail<
+            {
+              sigs: M.Map(String, SurfaceExpr),
+              sigNames: List(String),
+              bindings: List(MutualLocalBinding),
+              bindingNames: List(String)
+            }
+          >(
+            state,
+            "unsupported-syntax",
+            "mutual block only allows signatures and definitions",
+            Some(itemSpan(item))
+          )
+      }
+  }
+
+checkMissingMutualDefsLoop: (ElabState, List(String), List(String), Span) ->
+  ElabResult(Unit)
+checkMissingMutualDefsLoop <- (state, sigNames, bindingNames, span) =>
+  match (sigNames) {
+    @[] => Ok({ value = {}, state = state }),
+    @[name, ...rest] =>
+      if !strMember(name, bindingNames) then
+        elabFail<Unit>(
+          state,
+          "missing-definition",
+          "signature " + name + " has no mutual definition",
+          Some(span)
+        )
+      else
+        checkMissingMutualDefsLoop(state, rest, bindingNames, span)
+  }
+
+LocalMutualEntry = {
+  name: String,
+  typeCore: CoreTerm,
+  typeSem: SemVal,
+  binding: MutualLocalBinding
+}
+
+elaborateLocalMutualSigsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  M.Map(String, SurfaceExpr),
+  List(MutualLocalBinding)
+) -> ElabResult(List(LocalMutualEntry))
+elaborateLocalMutualSigsLoop <- (hooks, state, ctx, sigs, bindings) =>
+  match (bindings) {
+    @[] => Ok({ value = [], state = state }),
+    @[b, ...rest] =>
+      let annRes: ElabResult(
+        Maybe(SurfaceExpr)
+      ) = match (M.lookup<String, SurfaceExpr>(sigs, b.name)) {
+        @Some(sigAnn) =>
+          if isSome(b.annotation) then
+            elabFail<Maybe(SurfaceExpr)>(
+              state,
+              "duplicate-definition",
+              "mutual member " + b.name + " already has a signature",
+              Some(b.span)
+            )
+          else
+            Ok({ value = Some(sigAnn), state = state }),
+        @None => Ok({ value = b.annotation, state = state })
+      } in
+      let @Ok(aOpt) = annRes else! @Err(e) => Err(e) in
+      let @Ok(tyRes) = match (aOpt.value) {
+        @Some(ann) =>
+          let @Ok(t) = elaborateSurfaceType(hooks, aOpt.state, ctx, ann)
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = t.value.core, sem = t.value.semantic },
+            state = t.state
+          }),
+        @None =>
+          if surfaceTypeFormingDefinitionP(b.value) then
+            let @Ok(sigCore) = elaborateMutualTypeSignature(
+              hooks,
+              aOpt.state,
+              ctx,
+              b.value
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(sigSem) = evalCore(
+              sigCore.state.evalCtx,
+              sigCore.value,
+              kernelEnvForDepth(ctx.depth)
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = { core = sigCore.value, sem = sigSem.value },
+              state = stateWithEvalCtx(sigCore.state, sigSem.ctx)
+            })
+          else
+            elabFail<{ core: CoreTerm, sem: SemVal }>(
+              aOpt.state,
+              "missing-annotation",
+              "mutual member " + b.name + " requires a type signature",
+              Some(b.span)
+            )
+      }
+        else! @Err(e) => Err(e) in
+      let entry: LocalMutualEntry = {
+        name = b.name,
+        typeCore = tyRes.value.core,
+        typeSem = tyRes.value.sem,
+        binding = b
+      } in
+      let @Ok(tail) = elaborateLocalMutualSigsLoop(
+        hooks,
+        tyRes.state,
+        ctx,
+        sigs,
+        rest
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = [entry, ...tail.value], state = tail.state })
+  }
+
+extendLocalMutualCtxLoop: (ElabState, ElabCtx, List(LocalMutualEntry)) -> {
+  ctx: ElabCtx,
+  state: ElabState
+}
+extendLocalMutualCtxLoop <- (state, cur, entries) =>
+  match (entries) {
+    @[] => { ctx = cur, state = state },
+    @[e, ...rest] =>
+      let er = kernelErasedType(state.evalCtx, e.typeSem) in
+      let mult = if er.erased then Erased else Default in
+      let next = kernelExtendLocal(
+        cur,
+        Some(e.name),
+        e.typeSem,
+        mult,
+        Explicit,
+        None,
+        Some(e.binding.span)
+      ) in
+      extendLocalMutualCtxLoop(stateWithEvalCtx(state, er.ctx), next, rest)
+  }
+
+elaborateLocalMutualBodiesLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(LocalMutualEntry)
+) -> ElabResult(List(RecEntry))
+elaborateLocalMutualBodiesLoop <- (hooks, state, groupCtx, entries) =>
+  match (entries) {
+    @[] => Ok({ value = [], state = state }),
+    @[e, ...rest] =>
+      let @Ok(bRes) = hooks.elaborateCheck(
+        state,
+        groupCtx,
+        e.binding.value,
+        e.typeSem
+      )
+        else! @Err(e) => Err(e) in
+      let recEntry: RecEntry = {
+        name = e.name,
+        type = e.typeCore,
+        body = bRes.value,
+        span = Some(e.binding.span)
+      } in
+      let @Ok(tail) = elaborateLocalMutualBodiesLoop(
+        hooks,
+        bRes.state,
+        groupCtx,
+        rest
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = [recEntry, ...tail.value], state = tail.state })
+  }
+
+checkLocalMutualRecursionMarkersLoop: (
+  ElabState,
+  List(LocalMutualEntry),
+  M.Map(String, Bool)
+) -> ElabResult(Unit)
+checkLocalMutualRecursionMarkersLoop <- (state, entries, recMap) =>
+  match (entries) {
+    @[] => Ok({ value = {}, state = state }),
+    @[e, ...rest] =>
+      if M.member<String, Bool>(recMap, e.name) && !e.binding.recursive then
+        elabFail<Unit>(
+          state,
+          "invalid-recursion",
+          "recursive definition " + e.name + " in mutual block must use '<-'",
+          Some(e.binding.span)
+        )
+      else
+        checkLocalMutualRecursionMarkersLoop(state, rest, recMap)
+  }
+
+elaborateMutualInfer: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceItem),
+  Span
+) -> ElabResult(InferOut)
+elaborateMutualInfer = (hooks, state, ctx, items, span) =>
+  let @Ok(coll) = collectLocalMutualItemsLoop(
+    state,
+    items,
+    M.empty<String, SurfaceExpr>(),
+    [],
+    [],
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(chkMiss) = checkMissingMutualDefsLoop(
+    coll.state,
+    coll.value.sigNames,
+    coll.value.bindingNames,
+    span
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(entriesRes) = elaborateLocalMutualSigsLoop(
+    hooks,
+    chkMiss.state,
+    ctx,
+    coll.value.sigs,
+    coll.value.bindings
+  )
+    else! @Err(e) => Err(e) in
+  let extRes = extendLocalMutualCtxLoop(
+    entriesRes.state,
+    ctx,
+    entriesRes.value
+  ) in
+  let @Ok(coreEntriesRes) = elaborateLocalMutualBodiesLoop(
+    hooks,
+    extRes.state,
+    extRes.ctx,
+    entriesRes.value
+  )
+    else! @Err(e) => Err(e) in
+  let coreEntries = coreEntriesRes.value in
+  let n = listLenInt<RecEntry>(coreEntries) in
+  let indexed = foldl<
+    LocalMutualEntry,
+    { idx: Int, valueItems: List({ name: String, idx: Int, body: CoreTerm }) }
+  >(
+    entriesRes.value,
+    { idx = 0, valueItems = [] },
+    (acc, e) =>
+      let nextV = if coreTypeLevelResultP(e.typeCore) then
+        acc.valueItems
+      else
+        let body = match (listGetInt<RecEntry>(coreEntries, acc.idx)) {
+          @Some(re) => re.body,
+          @None => Var(0, None)
+        } in
+        [{ name = e.name, idx = acc.idx, body = body }, ...acc.valueItems] in
+      { idx = acc.idx + 1, valueItems = nextV }
+  ) in
+  let valKeys = mapList<{ name: String, idx: Int, body: CoreTerm }, String>(
+    indexed.valueItems,
+    v => v.name
+  ) in
+  let bodyByName = foldl<
+    { name: String, idx: Int, body: CoreTerm },
+    M.Map(String, CoreTerm)
+  >(
+    indexed.valueItems,
+    M.empty<String, CoreTerm>(),
+    (m, v) => M.insert<String, CoreTerm>(m, v.name, v.body)
+  ) in
+  let recKeys = mutualRecursiveNodeKeys(
+    valKeys,
+    uname =>
+      match (M.lookup<String, CoreTerm>(bodyByName, uname)) {
+        @None => [],
+        @Some(body) =>
+          mapList<{ name: String, idx: Int, body: CoreTerm }, String>(
+            filter<{ name: String, idx: Int, body: CoreTerm }>(
+              indexed.valueItems,
+              v => coreTermReferencesFreeVarP(body, n - 1 - v.idx, 0)
+            ),
+            v => v.name
+          )
+      }
+  ) in
+  let @Ok(markOk) = checkLocalMutualRecursionMarkersLoop(
+    coreEntriesRes.state,
+    entriesRes.value,
+    recKeys
+  )
+    else! @Err(e) => Err(e) in
+  let groupCore = RecGroup(coreEntries, Some(span)) in
+  let @Ok(groupTy) = inferCore(markOk.state.evalCtx, ctx, groupCore)
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = { core = groupCore, type = groupTy.value },
+    state = stateWithEvalCtx(markOk.state, groupTy.ctx)
+  })
+
+export {
+  LetWrapSpec,
+  BindImplicitOut,
+  wrapRecordValueLets,
+  coreExpressionKnownMultiplicity,
+  freshElabTypeMeta,
+  elaborateCheckImplicit,
+  boolCaseCore,
+  bindExpectedImplicitBinders,
+  elaborateBranchMatchCheck,
+  elaborateBranchListCheck,
+  elaborateBranchListInfer,
+  elaborateIfInfer,
+  elaborateIfCheck,
+  elaborateMatchInfer,
+  elaborateMatchCheck,
+  elaborateLetNode,
+  elaborateWhereNode,
+  elaborateDoInfer,
+  elaborateDoCheck,
+  sectionSyntheticLambda,
+  elaborateHoleInfer,
+  elaborateHoleCheck,
+  surfaceTypeFormingDefinitionP,
+  surfaceParameterlessTypeFormingP,
+  elaborateMutualTypeSignature,
+  mutualRecursiveNodeKeys,
+  coreTermReferencesFreeVarP,
+  elaborateMutualInfer
+}

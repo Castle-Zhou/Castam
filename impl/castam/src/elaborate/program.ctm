@@ -1,0 +1,2979 @@
+M = import("std:map")
+Strings = import("std:string")
+@{ Span, Diagnostic } = import("frontend/span")
+@{
+  SurfacePattern,
+  Param,
+  PatParam,
+  CtorDecl,
+  ProofClause,
+  SurfaceItem,
+  SurfaceExpr,
+  SurfaceProgram,
+  itemSpan,
+  exprSpan
+} = import("frontend/ast")
+@{ parseProgram } = import("frontend/parser")
+@{
+  Multiplicity,
+  CoreDefKind,
+  RuntimeRepr,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  lookupCoreDef,
+  registerCoreDef
+} = import("core/ast")
+import impl "core/ast"
+@{
+  OraclePurity,
+  OracleSpec,
+  builtinOperatorNameAlist,
+  lookupBuiltinOracleSpec,
+  standardCoreEnv
+} = import("core/builtins")
+import impl "core/builtins"
+@{ SemVal, EvalCtx, evalCtxWithGlobals } = import("core/value")
+@{ evalCore, readbackValue, coreTypeLevelResultP } = import("core/nbe")
+@{ emptyKernelContext } = import("core/context")
+@{ coreTermContainsGlobal, coreDefTypeLevel } = import("core/positivity")
+@{ checkCoreMutualDefinitions, checkCoreProgram } = import("core/program")
+@{
+  ConstructorSourceKind,
+  UniqueConstructorEntry,
+  LexicalConstructorEntry,
+  InterfaceInfo,
+  InstanceInfo,
+  EnsuresContract,
+  ElabHole,
+  ModuleInterface,
+  ElabState,
+  ElabResult,
+  ElabHooks,
+  elabErr,
+  elabFail,
+  makeElabState,
+  stateWithEvalCtx,
+  stateWithGlobals,
+  stateRegisterName,
+  lookupSurfaceGlobal,
+  registerUniqueConstructor,
+  registerDefinitionLexicalConstructors,
+  resolveModuleSpecId,
+  surfaceKeywordNameP,
+  strMember
+} = import("elaborate/state")
+@{ zonkCoreDef } = import("elaborate/meta")
+@{
+  solvePendingConstraints,
+  reportElabHoles,
+  finalizeCoreDefinition
+} = import("elaborate/solver")
+@{
+  InstanceHeader,
+  surfaceReferencedVariableNames,
+  modulePackageName,
+  elaborateInterfaceDefinition,
+  elaborateInstanceBindingHeader,
+  elaborateInstanceBindingBody,
+  finalizeInstanceInfoForEnv,
+  elaborateToplevelInstanceBinding,
+  modulePrefixP,
+  mergeModuleInterfaceIntoState,
+  collectExportedInstances,
+  moduleInterfaceInterfacesFor,
+  moduleInterfaceUniqueConstructorsFor,
+  moduleInterfaceLexicalConstructorsFor
+} = import("elaborate/interface")
+@{
+  annotationMultiplicityCore,
+  elaborateSurfaceTypeAnnotation,
+  surfaceNewtypeChoiceExpressionP,
+  surfaceChoiceTypeExpressionP,
+  surfaceNominalExpressionP,
+  coreChoiceTypeExpressionP,
+  setCoreChoiceExpressionNominalId,
+  elaborateRecursiveChoiceSignature
+} = import("elaborate/types")
+@{
+  surfaceTypeFormingDefinitionP,
+  surfaceParameterlessTypeFormingP,
+  elaborateMutualTypeSignature,
+  mutualRecursiveNodeKeys
+} = import("elaborate/control")
+@{
+  makeFullElabHooks,
+  elaborateInfer,
+  elaborateCheck
+} = import("elaborate/expr")
+@{
+  finalizeDefinitionTotality,
+  finalizeMutualDefinitionsTotality
+} = import("elaborate/totality")
+@{
+  PendingSigEntry,
+  ToplevelItemFn,
+  lookupPendingSig,
+  removePendingSig,
+  coreSignatureEndsInUniverseP,
+  terminationProofPairP,
+  elaborateToplevelPatternBinding,
+  elaborateToplevelWfTerminationPair,
+  elaborateToplevelProofBlock
+} = import("elaborate/proof")
+
+PrimitiveSnapshot = {
+  source: String,
+  state: ElabState,
+  definitions: List(CoreDef),
+  moduleInterface: ModuleInterface
+}
+
+PreludeSnapshot = {
+  source: String,
+  state: ElabState,
+  definitions: List(CoreDef),
+  primitiveInterface: ModuleInterface
+}
+
+ElaborateProgramOut = {
+  state: ElabState,
+  definitions: List(CoreDef),
+  moduleInterface: ModuleInterface
+}
+
+ToplevelOut = { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+
+zeroSpan: Span = { startLine = 0, startColumn = 0, endLine = 0, endColumn = 0 }
+
+makeProgramCoreDef: (
+  String,
+  CoreDefKind,
+  CoreTerm,
+  Maybe(CoreTerm),
+  Bool,
+  Bool,
+  Bool,
+  Multiplicity,
+  Bool,
+  Maybe(String),
+  Maybe(Span)
+) -> CoreDef
+makeProgramCoreDef = (
+  id,
+  kind,
+  sig,
+  body,
+  totalP,
+  pureP,
+  covCompleteP,
+  valMult,
+  unrestrictedP,
+  mutualGid,
+  span
+) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = body,
+  totalP = totalP,
+  pureP = pureP,
+  coverageCompleteP = covCompleteP,
+  valueMultiplicity = valMult,
+  unrestrictedP = unrestrictedP,
+  runtimeRepresentation = ReprNone,
+  mutualGroupId = mutualGid,
+  span = span
+}
+
+isSurfaceLamOrBranches: SurfaceExpr -> Bool
+isSurfaceLamOrBranches =
+  @ELam(_, _, _, _, _, _, _) => True
+  <| @EBranches(_, _, _) => True
+  <| _ => False
+
+isSurfaceInterfaceExpr: SurfaceExpr -> Bool
+isSurfaceInterfaceExpr = @EInterface(_, _, _, _) => True <| _ => False
+
+surfaceChoiceNewtypeConstructors: SurfaceExpr -> List(CtorDecl)
+surfaceChoiceNewtypeConstructors <- expr =>
+  match (expr) {
+    @EChoice(ctors, _) => filter<CtorDecl>(ctors, c => c.unique),
+    @ENewtype(inner, _) => surfaceChoiceNewtypeConstructors(inner),
+    @ELam(_, _, _, _, body, _, _) => surfaceChoiceNewtypeConstructors(body),
+    _ => []
+  }
+
+addExplicitSigId: (ElabState, String, Bool) -> ElabState
+addExplicitSigId = (state, id, hasSig) =>
+  if hasSig then
+    {
+      ...state,
+      explicitSignatureIds = M.insert<String, Bool>(
+        state.explicitSignatureIds,
+        id,
+        True
+      )
+    }
+  else
+    state
+
+registerCoreDefIntoState: (ElabState, GlobalEnv, CoreDef) ->
+  Result(ElabState, Diagnostic)
+registerCoreDefIntoState = (state, baseEnv, def) =>
+  let @Ok(nextEnv) = registerCoreDef(baseEnv, def) else! @Err(e) => Err(e) in
+  Ok(stateWithGlobals(state, nextEnv))
+
+registerCoreDefsList: (GlobalEnv, List(CoreDef)) ->
+  Result(GlobalEnv, Diagnostic)
+registerCoreDefsList <- (env, defs) =>
+  match (defs) {
+    @[] => Ok(env),
+    @[d, ...rest] =>
+      let @Ok(nextEnv) = registerCoreDef(env, d) else! @Err(e) => Err(e) in
+      registerCoreDefsList(nextEnv, rest)
+  }
+
+registerPriorDefsLoop: (GlobalEnv, List(CoreDef)) ->
+  Result(GlobalEnv, Diagnostic)
+registerPriorDefsLoop <- (env, defs) =>
+  match (defs) {
+    @[] => Ok(env),
+    @[d, ...rest] =>
+      if isSome(lookupCoreDef(env, d.id)) then
+        registerPriorDefsLoop(env, rest)
+      else
+        let @Ok(nextEnv) = registerCoreDef(env, d) else! @Err(e) => Err(e) in
+        registerPriorDefsLoop(nextEnv, rest)
+  }
+
+makeMutualErr: (ElabState, String, String, Maybe(Span)) -> Diagnostic
+makeMutualErr = (state, code, msg, span) =>
+  elabErr(code, msg, span, state.diagnosticPath)
+
+elaborateOracleWithSig: (
+  ElabState,
+  String,
+  String,
+  CoreTerm,
+  Multiplicity,
+  Span,
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateOracleWithSig = (
+  state,
+  modName,
+  name,
+  adjusted,
+  mult,
+  span,
+  pending
+) =>
+  let effectful = M.member<String, Bool>(
+    state.moduleEffectfulOracleNames,
+    name
+  ) in
+  let unrestricted = M.member<String, Bool>(
+    state.moduleUnrestrictedOracleNames,
+    name
+  ) in
+  let opaqueP = coreSignatureEndsInUniverseP(adjusted) in
+  let id = modName + ":" + name in
+  let specOpt = lookupBuiltinOracleSpec(id) in
+  let totalP: Bool = match (specOpt) {
+    @Some(spec) => spec.totalP,
+    @None => !effectful && (opaqueP || state.moduleTotalOracleFunctionsP)
+  } in
+  let pureP: Bool = match (specOpt) {
+    @Some(spec) => spec.purity == OraclePure,
+    @None => !effectful
+  } in
+  let unresP: Bool = match (specOpt) {
+    @Some(spec) => spec.unrestrictedP,
+    @None => unrestricted
+  } in
+  let def = makeProgramCoreDef(
+    id,
+    DefOracle,
+    adjusted,
+    None,
+    totalP,
+    pureP,
+    True,
+    mult,
+    unresP,
+    None,
+    Some(span)
+  ) in
+  let @Ok(fin) = finalizeCoreDefinition(state, def) else! @Err(e) => Err(e) in
+  let checked = fin.value in
+  let @Ok(st1) = registerCoreDefIntoState(
+    fin.state,
+    fin.state.evalCtx.globals,
+    checked
+  )
+    else! @Err(e) => Err(e) in
+  let st2 = {
+    ...stateRegisterName(st1, name, id),
+    definitions = [checked, ...st1.definitions]
+  } in
+  Ok({ value = { pending = pending, def = Some(checked) }, state = st2 })
+
+elaborateOracleDecl: (
+  ElabHooks,
+  ElabState,
+  String,
+  String,
+  Maybe(SurfaceExpr),
+  Span,
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateOracleDecl = (hooks, state, modName, name, annOpt, span, pending) =>
+  if !state.allowOracles then
+    elabFail<ToplevelOut>(
+      state,
+      "invalid-declaration",
+      "oracle declarations are only allowed in std:primitive",
+      Some(span)
+    )
+  else if surfaceKeywordNameP(name)
+    || isSome(lookupSurfaceGlobal(state, name)) then
+    elabFail<ToplevelOut>(
+      state,
+      "duplicate-definition",
+      "oracle declaration " + name + " conflicts with an existing name",
+      Some(span)
+    )
+  else
+    let pendingOpt = lookupPendingSig(pending, name) in
+    match (pendingOpt) {
+      @Some(pEntry) =>
+        match (annOpt) {
+          @Some(_) =>
+            elabFail<ToplevelOut>(
+              state,
+              "duplicate-definition",
+              "oracle " + name + " already has a signature",
+              Some(span)
+            ),
+          @None =>
+            elaborateOracleWithSig(
+              state,
+              modName,
+              name,
+              pEntry.signature,
+              pEntry.multiplicity,
+              span,
+              removePendingSig(pending, name)
+            )
+        },
+      @None =>
+        match (annOpt) {
+          @None =>
+            elabFail<ToplevelOut>(
+              state,
+              "missing-signature",
+              "oracle declaration " + name + " requires a type signature",
+              Some(span)
+            ),
+          @Some(ann) =>
+            let @Ok(annRes) = elaborateSurfaceTypeAnnotation(
+              hooks,
+              state,
+              emptyKernelContext(),
+              ann
+            )
+              else! @Err(e) => Err(e) in
+            let adjusted = annotationMultiplicityCore(
+              annRes.value.core,
+              annRes.value.multiplicity
+            ) in
+            elaborateOracleWithSig(
+              annRes.state,
+              modName,
+              name,
+              adjusted,
+              annRes.value.multiplicity,
+              span,
+              pending
+            )
+        }
+    }
+
+MutualDesc = {
+  name: String,
+  id: String,
+  binding: SurfaceItem,
+  value: SurfaceExpr,
+  recursiveP: Bool,
+  annotation: Maybe(SurfaceExpr),
+  hasSignature: Bool,
+  choiceDefP: Bool,
+  nominalP: Bool,
+  typeFormingP: Bool,
+  kind: CoreDefKind,
+  signatureCore: Maybe(CoreTerm),
+  signatureMult: Multiplicity,
+  declaredType: Maybe(SemVal),
+  definition: Maybe(CoreDef),
+  registeredP: Bool
+}
+
+MutualInstItem = {
+  head: SurfaceExpr,
+  implParams: List(PatParam),
+  implConstraints: List(SurfaceExpr),
+  body: SurfaceExpr,
+  span: Span
+}
+
+MutualCollectAcc = {
+  sigMap: M.Map(String, { ann: SurfaceExpr, span: Span }),
+  sigNames: List(String),
+  bindings: List(SurfaceItem),
+  bindingNames: List(String),
+  instances: List(MutualInstItem)
+}
+
+collectMutualItemsLoop: (
+  ElabState,
+  List(SurfaceItem),
+  List(PendingSigEntry),
+  MutualCollectAcc
+) -> Result(MutualCollectAcc, Diagnostic)
+collectMutualItemsLoop <- (state, items, pending, acc) =>
+  match (items) {
+    @[] =>
+      Ok({
+        sigMap = acc.sigMap,
+        sigNames = reverse<String>(acc.sigNames),
+        bindings = reverse<SurfaceItem>(acc.bindings),
+        bindingNames = reverse<String>(acc.bindingNames),
+        instances = reverse<MutualInstItem>(acc.instances)
+      }),
+    @[member, ...rest] =>
+      match (member) {
+        @ItemSignature(name, ann, sp) =>
+          if surfaceKeywordNameP(name)
+            || isSome(lookupSurfaceGlobal(state, name))
+            || isSome(lookupPendingSig(pending, name))
+            || strMember(name, acc.sigNames) then
+            Err(
+              makeMutualErr(
+                state,
+                "duplicate-definition",
+                "duplicate or reserved mutual signature " + name,
+                Some(sp)
+              )
+            )
+          else
+            collectMutualItemsLoop(
+              state,
+              rest,
+              pending,
+              {
+                ...acc,
+                sigMap = M.insert<String, { ann: SurfaceExpr, span: Span }>(
+                  acc.sigMap,
+                  name,
+                  { ann = ann, span = sp }
+                ),
+                sigNames = [name, ...acc.sigNames]
+              }
+            ),
+        @ItemBinding(name, _, val, _, sp) =>
+          if isSurfaceInterfaceExpr(val) then
+            Err(
+              makeMutualErr(
+                state,
+                "unsupported-syntax",
+                "interface definitions are not allowed inside mutual blocks",
+                Some(sp)
+              )
+            )
+          else if surfaceKeywordNameP(name)
+            || isSome(lookupSurfaceGlobal(state, name))
+            || isSome(lookupPendingSig(pending, name))
+            || strMember(name, acc.bindingNames) then
+            Err(
+              makeMutualErr(
+                state,
+                "duplicate-definition",
+                "duplicate or reserved mutual definition " + name,
+                Some(sp)
+              )
+            )
+          else
+            collectMutualItemsLoop(
+              state,
+              rest,
+              pending,
+              {
+                ...acc,
+                bindings = [member, ...acc.bindings],
+                bindingNames = [name, ...acc.bindingNames]
+              }
+            ),
+        @ItemInstance(head, ips, ics, body, sp) =>
+          let instItem: MutualInstItem = {
+            head = head,
+            implParams = ips,
+            implConstraints = ics,
+            body = body,
+            span = sp
+          } in
+          collectMutualItemsLoop(
+            state,
+            rest,
+            pending,
+            { ...acc, instances = [instItem, ...acc.instances] }
+          ),
+        _ =>
+          Err(
+            makeMutualErr(
+              state,
+              "unsupported-syntax",
+              "top-level mutual block only allows signatures, definitions, and impl declarations",
+              Some(itemSpan(member))
+            )
+          )
+      }
+  }
+
+validateMutualSigBindingsLoop: (
+  ElabState,
+  List(String),
+  List(String),
+  M.Map(String, { ann: SurfaceExpr, span: Span })
+) -> Result(Unit, Diagnostic)
+validateMutualSigBindingsLoop <- (state, sigNames, bindingNames, sigMap) =>
+  match (sigNames) {
+    @[] => Ok({}),
+    @[name, ...rest] =>
+      if strMember(name, bindingNames) then
+        validateMutualSigBindingsLoop(state, rest, bindingNames, sigMap)
+      else
+        let sp: Maybe(Span) = match (
+          M.lookup<String, { ann: SurfaceExpr, span: Span }>(sigMap, name)
+        ) {
+          @Some(e) => Some(e.span),
+          @None => None
+        } in
+        Err(
+          makeMutualErr(
+            state,
+            "missing-definition",
+            "signature " + name + " has no mutual definition",
+            sp
+          )
+        )
+  }
+
+buildMutualDescriptorsLoop: (
+  ElabState,
+  String,
+  List(SurfaceItem),
+  M.Map(String, { ann: SurfaceExpr, span: Span })
+) -> Result(List(MutualDesc), Diagnostic)
+buildMutualDescriptorsLoop <- (state, modName, bindings, sigMap) =>
+  match (bindings) {
+    @[] => Ok([]),
+    @[binding, ...rest] =>
+      match (binding) {
+        @ItemBinding(name, inlineAnn, val, recP, sp) =>
+          let sigOpt = M.lookup<String, { ann: SurfaceExpr, span: Span }>(
+            sigMap,
+            name
+          ) in
+          let @Ok(annOpt) = match (sigOpt) {
+            @Some(se) =>
+              match (inlineAnn) {
+                @Some(_) =>
+                  Err(
+                    makeMutualErr(
+                      state,
+                      "duplicate-definition",
+                      "mutual member " + name + " already has a signature",
+                      Some(sp)
+                    )
+                  ),
+                @None => Ok(Some(se.ann))
+              },
+            @None => Ok(inlineAnn)
+          }
+            else! @Err(e) => Err(e) in
+          let choiceDefP = surfaceChoiceTypeExpressionP(val) in
+          let nominalP = surfaceNominalExpressionP(val) in
+          let typeFormingP = surfaceTypeFormingDefinitionP(val) in
+          let kind: CoreDefKind = if recP && choiceDefP then
+            if surfaceNewtypeChoiceExpressionP(val) then
+              DefNominal
+            else
+              DefInductive
+          else if nominalP then
+            DefNominal
+          else if typeFormingP then
+            DefAlias
+          else if recP then
+            DefRecursiveFunction
+          else if isSurfaceLamOrBranches(val) then
+            DefFunction
+          else
+            DefAlias in
+          let desc: MutualDesc = {
+            name = name,
+            id = modName + ":" + name,
+            binding = binding,
+            value = val,
+            recursiveP = recP,
+            annotation = annOpt,
+            hasSignature = isSome(annOpt),
+            choiceDefP = choiceDefP,
+            nominalP = nominalP,
+            typeFormingP = typeFormingP,
+            kind = kind,
+            signatureCore = None,
+            signatureMult = Default,
+            declaredType = None,
+            definition = None,
+            registeredP = False
+          } in
+          let @Ok(tail) = buildMutualDescriptorsLoop(
+            state,
+            modName,
+            rest,
+            sigMap
+          )
+            else! @Err(e) => Err(e) in
+          Ok([desc, ...tail]),
+        _ => buildMutualDescriptorsLoop(state, modName, rest, sigMap)
+      }
+  }
+
+MutualWorkState = {
+  state: ElabState,
+  descs: List(MutualDesc),
+  envEntries: M.Map(String, CoreDef),
+  oldEnv: GlobalEnv,
+  names: M.Map(String, String)
+}
+
+rebuildMutualEnv: (GlobalEnv, M.Map(String, CoreDef)) -> GlobalEnv
+rebuildMutualEnv = (oldEnv, entries) =>
+  foldl<Pair(String, CoreDef), GlobalEnv>(
+    M.toList<String, CoreDef>(entries),
+    oldEnv,
+    (env, p) => M.insert<String, CoreDef>(env, p.first, p.second)
+  )
+
+syncMutualWorkState: MutualWorkState -> MutualWorkState
+syncMutualWorkState = ws =>
+  let nextEnv = rebuildMutualEnv(ws.oldEnv, ws.envEntries) in
+  let st1 = stateWithGlobals(ws.state, nextEnv) in
+  { ...ws, state = { ...st1, names = ws.names } }
+
+setMutualEnvEntry: (MutualWorkState, CoreDef) -> MutualWorkState
+setMutualEnvEntry = (ws, def) =>
+  syncMutualWorkState({
+    ...ws,
+    envEntries = M.insert<String, CoreDef>(ws.envEntries, def.id, def)
+  })
+
+updateDescByName: (List(MutualDesc), String, MutualDesc) -> List(MutualDesc)
+updateDescByName <- (descs, name, updated) =>
+  match (descs) {
+    @[] => [],
+    @[d, ...rest] =>
+      if d.name == name then
+        [updated, ...rest]
+      else
+        [d, ...updateDescByName(rest, name, updated)]
+  }
+
+registerMutualPlaceholder: (
+  MutualWorkState,
+  MutualDesc,
+  CoreTerm,
+  Multiplicity,
+  Maybe(SemVal)
+) -> MutualWorkState
+registerMutualPlaceholder = (ws, desc, sigCore, mult, declaredTyOpt) =>
+  let updated: MutualDesc = {
+    ...desc,
+    signatureCore = Some(sigCore),
+    signatureMult = mult,
+    declaredType = declaredTyOpt,
+    registeredP = True
+  } in
+  let nextNames = if M.member<String, String>(ws.names, desc.name) then
+    ws.names
+  else
+    M.insert<String, String>(ws.names, desc.name, desc.id) in
+  let ph = makeProgramCoreDef(
+    desc.id,
+    desc.kind,
+    sigCore,
+    None,
+    coreTypeLevelResultP(sigCore),
+    True,
+    True,
+    Default,
+    False,
+    None,
+    Some(itemSpan(desc.binding))
+  ) in
+  let ws1: MutualWorkState = {
+    ...ws,
+    descs = updateDescByName(ws.descs, desc.name, updated),
+    names = nextNames
+  } in
+  setMutualEnvEntry(ws1, ph)
+
+unregisteredDescNames: List(MutualDesc) -> List(String)
+unregisteredDescNames = descs =>
+  mapList<MutualDesc, String>(
+    filter<MutualDesc>(descs, d => !d.registeredP),
+    d => d.name
+  )
+
+anyList: <A: Type>(List(A), A -> Bool) -> Bool
+anyList <- <A: Type>(xs, pred) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if pred(x) then True else anyList<A>(rest, pred)
+  }
+
+mentionsUnregisteredP: (List(MutualDesc), SurfaceExpr, Maybe(String)) -> Bool
+mentionsUnregisteredP = (descs, surf, selfOpt) =>
+  let unreg = unregisteredDescNames(descs) in
+  let refs = surfaceReferencedVariableNames(surf) in
+  anyList<String>(
+    refs,
+    r =>
+      let isSelf = match (selfOpt) {
+        @Some(sn) => r == sn,
+        @None => False
+      } in
+      isSelf || strMember(r, unreg)
+  )
+
+addUniqueStrs: (List(String), List(String)) -> {
+  names: List(String),
+  changed: Bool
+}
+addUniqueStrs <- (acc, items) =>
+  match (items) {
+    @[] => { names = acc, changed = False },
+    @[x, ...rest] =>
+      let sub = addUniqueStrs(acc, rest) in
+      if strMember(x, sub.names) then
+        sub
+      else
+        { names = [x, ...sub.names], changed = True }
+  }
+
+computeTypeReferencedClosure: (List(MutualDesc), List(String)) -> List(String)
+computeTypeReferencedClosure <- (descs, names) =>
+  let step = foldl<MutualDesc, { names: List(String), changed: Bool }>(
+    descs,
+    { names = names, changed = False },
+    (acc, d) =>
+      if isNone(d.annotation)
+        && !d.typeFormingP
+        && strMember(d.name, acc.names) then
+        let added = addUniqueStrs(
+          acc.names,
+          surfaceReferencedVariableNames(d.value)
+        ) in
+        { names = added.names, changed = acc.changed || added.changed }
+      else
+        acc
+  ) in
+  if step.changed then
+    computeTypeReferencedClosure(descs, step.names)
+  else
+    step.names
+
+computeTypeReferencedNames: (List(MutualDesc), List(MutualInstItem)) ->
+  List(String)
+computeTypeReferencedNames = (descs, instances) =>
+  let fromDescs = foldl<MutualDesc, List(String)>(
+    descs,
+    [],
+    (acc, d) =>
+      let acc1 = if d.typeFormingP then
+        addUniqueStrs(acc, surfaceReferencedVariableNames(d.value)).names
+      else
+        acc in
+      match (d.annotation) {
+        @Some(ann) =>
+          addUniqueStrs(acc1, surfaceReferencedVariableNames(ann)).names,
+        @None => acc1
+      }
+  ) in
+  let fromInsts = foldl<MutualInstItem, List(String)>(
+    instances,
+    fromDescs,
+    (acc, inst) =>
+      addUniqueStrs(acc, surfaceReferencedVariableNames(inst.head)).names
+  ) in
+  computeTypeReferencedClosure(descs, fromInsts)
+
+mutualPhase1aLoop: (MutualWorkState, List(MutualDesc)) -> MutualWorkState
+mutualPhase1aLoop <- (ws, descs) =>
+  match (descs) {
+    @[] => ws,
+    @[d, ...rest] =>
+      let ws1 = if !d.hasSignature
+        && surfaceParameterlessTypeFormingP(d.value) then
+        let sp = Some(itemSpan(d.binding)) in
+        let sigCore = Universe(Global("std:Z", sp), sp) in
+        registerMutualPlaceholder(ws, d, sigCore, Default, None)
+      else
+        ws in
+      mutualPhase1aLoop(ws1, rest)
+  }
+
+mutualPhase1bcPassLoop: (
+  ElabHooks,
+  MutualWorkState,
+  List(MutualDesc),
+  List(String),
+  Bool
+) -> Result({ ws: MutualWorkState, progress: Bool }, Diagnostic)
+mutualPhase1bcPassLoop <- (hooks, ws, descs, typeRefNames, progress) =>
+  match (descs) {
+    @[] => Ok({ ws = ws, progress = progress }),
+    @[d, ...rest] =>
+      if d.registeredP then
+        mutualPhase1bcPassLoop(hooks, ws, rest, typeRefNames, progress)
+      else
+        match (d.annotation) {
+          @Some(ann) =>
+            if mentionsUnregisteredP(ws.descs, ann, None) then
+              mutualPhase1bcPassLoop(hooks, ws, rest, typeRefNames, progress)
+            else
+              let savedCurDef = ws.state.currentDefinitionId in
+              let stIn = { ...ws.state, currentDefinitionId = Some(d.id) } in
+              let @Ok(annRes) = elaborateSurfaceTypeAnnotation(
+                hooks,
+                stIn,
+                emptyKernelContext(),
+                ann
+              )
+                else! @Err(e) => Err(e) in
+              let stOut = {
+                ...annRes.state,
+                currentDefinitionId = savedCurDef
+              } in
+              let mult = annRes.value.multiplicity in
+              let adjusted = annotationMultiplicityCore(
+                annRes.value.core,
+                mult
+              ) in
+              let @Ok(semRes) = if mult == Default then
+                Ok({ value = annRes.value.semantic, ctx = stOut.evalCtx })
+              else
+                evalCore(stOut.evalCtx, adjusted, [])
+                else! @Err(e) => Err(e) in
+              let ws1 = registerMutualPlaceholder(
+                { ...ws, state = stateWithEvalCtx(stOut, semRes.ctx) },
+                d,
+                adjusted,
+                mult,
+                Some(semRes.value)
+              ) in
+              mutualPhase1bcPassLoop(hooks, ws1, rest, typeRefNames, True),
+          @None =>
+            if d.typeFormingP then
+              if mentionsUnregisteredP(ws.descs, d.value, Some(d.name)) then
+                mutualPhase1bcPassLoop(hooks, ws, rest, typeRefNames, progress)
+              else
+                let @Ok(sigRes) = elaborateMutualTypeSignature(
+                  hooks,
+                  ws.state,
+                  emptyKernelContext(),
+                  d.value
+                )
+                  else! @Err(e) => Err(e) in
+                let ws1 = registerMutualPlaceholder(
+                  { ...ws, state = sigRes.state },
+                  d,
+                  sigRes.value,
+                  Default,
+                  None
+                ) in
+                mutualPhase1bcPassLoop(hooks, ws1, rest, typeRefNames, True)
+            else if strMember(d.name, typeRefNames) then
+              if mentionsUnregisteredP(ws.descs, d.value, Some(d.name)) then
+                mutualPhase1bcPassLoop(hooks, ws, rest, typeRefNames, progress)
+              else
+                let savedCurDef = ws.state.currentDefinitionId in
+                let savedCov = ws.state.definitionCoverageCompleteP in
+                let stIn = {
+                  ...ws.state,
+                  currentDefinitionId = Some(d.id),
+                  definitionCoverageCompleteP = True
+                } in
+                let @Ok(inf) = elaborateInfer(
+                  stIn,
+                  emptyKernelContext(),
+                  d.value
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(sigRb) = readbackValue(
+                  inf.state.evalCtx,
+                  inf.value.type,
+                  0
+                )
+                  else! @Err(e) => Err(e) in
+                let stOut = {
+                  ...stateWithEvalCtx(inf.state, sigRb.ctx),
+                  currentDefinitionId = savedCurDef,
+                  definitionCoverageCompleteP = savedCov
+                } in
+                let def = makeProgramCoreDef(
+                  d.id,
+                  d.kind,
+                  sigRb.value,
+                  Some(inf.value.core),
+                  True,
+                  True,
+                  inf.state.definitionCoverageCompleteP,
+                  Default,
+                  False,
+                  None,
+                  Some(itemSpan(d.binding))
+                ) in
+                let updated: MutualDesc = {
+                  ...d,
+                  signatureCore = Some(sigRb.value),
+                  declaredType = Some(inf.value.type),
+                  definition = Some(def),
+                  registeredP = True
+                } in
+                let ws1 = setMutualEnvEntry(
+                  {
+                    ...ws,
+                    state = stOut,
+                    descs = updateDescByName(ws.descs, d.name, updated),
+                    names = M.insert<String, String>(ws.names, d.name, d.id)
+                  },
+                  def
+                ) in
+                mutualPhase1bcPassLoop(hooks, ws1, rest, typeRefNames, True)
+            else
+              mutualPhase1bcPassLoop(hooks, ws, rest, typeRefNames, progress)
+        }
+  }
+
+mutualPhase1bcFixpoint: (ElabHooks, MutualWorkState, List(String)) ->
+  Result(MutualWorkState, Diagnostic)
+mutualPhase1bcFixpoint <- (hooks, ws, typeRefNames) =>
+  let @Ok(step) = mutualPhase1bcPassLoop(
+    hooks,
+    ws,
+    ws.descs,
+    typeRefNames,
+    False
+  )
+    else! @Err(e) => Err(e) in
+  if step.progress then
+    mutualPhase1bcFixpoint(hooks, step.ws, typeRefNames)
+  else
+    Ok(step.ws)
+
+mutualPhase1bcFallbackLoop: (
+  ElabHooks,
+  MutualWorkState,
+  List(MutualDesc),
+  List(String)
+) -> Result(MutualWorkState, Diagnostic)
+mutualPhase1bcFallbackLoop <- (hooks, ws, descs, typeRefNames) =>
+  match (descs) {
+    @[] => Ok(ws),
+    @[d, ...rest] =>
+      if d.registeredP then
+        mutualPhase1bcFallbackLoop(hooks, ws, rest, typeRefNames)
+      else
+        match (d.annotation) {
+          @Some(ann) =>
+            let savedCurDef = ws.state.currentDefinitionId in
+            let stIn = { ...ws.state, currentDefinitionId = Some(d.id) } in
+            let @Ok(annRes) = elaborateSurfaceTypeAnnotation(
+              hooks,
+              stIn,
+              emptyKernelContext(),
+              ann
+            )
+              else! @Err(e) => Err(e) in
+            let stOut = {
+              ...annRes.state,
+              currentDefinitionId = savedCurDef
+            } in
+            let mult = annRes.value.multiplicity in
+            let adjusted = annotationMultiplicityCore(
+              annRes.value.core,
+              mult
+            ) in
+            let @Ok(semRes) = if mult == Default then
+              Ok({ value = annRes.value.semantic, ctx = stOut.evalCtx })
+            else
+              evalCore(stOut.evalCtx, adjusted, [])
+              else! @Err(e) => Err(e) in
+            let ws1 = registerMutualPlaceholder(
+              { ...ws, state = stateWithEvalCtx(stOut, semRes.ctx) },
+              d,
+              adjusted,
+              mult,
+              Some(semRes.value)
+            ) in
+            mutualPhase1bcFallbackLoop(hooks, ws1, rest, typeRefNames),
+          @None =>
+            if d.typeFormingP then
+              let @Ok(sigRes) = elaborateMutualTypeSignature(
+                hooks,
+                ws.state,
+                emptyKernelContext(),
+                d.value
+              )
+                else! @Err(e) => Err(e) in
+              let ws1 = registerMutualPlaceholder(
+                { ...ws, state = sigRes.state },
+                d,
+                sigRes.value,
+                Default,
+                None
+              ) in
+              mutualPhase1bcFallbackLoop(hooks, ws1, rest, typeRefNames)
+            else if strMember(d.name, typeRefNames) then
+              Err(
+                makeMutualErr(
+                  ws.state,
+                  "missing-annotation",
+                  "mutual member " + d.name + " requires a type signature",
+                  Some(itemSpan(d.binding))
+                )
+              )
+            else
+              mutualPhase1bcFallbackLoop(hooks, ws, rest, typeRefNames)
+        }
+  }
+
+foldUniqueCtorsLoop: (ElabState, String, List(CtorDecl)) ->
+  Result(ElabState, Diagnostic)
+foldUniqueCtorsLoop <- (state, ownerId, ctors) =>
+  match (ctors) {
+    @[] => Ok(state),
+    @[c, ...rest] =>
+      let @Ok(r) = registerUniqueConstructor(
+        state,
+        c.name,
+        ownerId,
+        ownerId + ":ctor:" + c.name,
+        Some(c.span)
+      )
+        else! @Err(e) => Err(e) in
+      foldUniqueCtorsLoop(r.state, ownerId, rest)
+  }
+
+mutualPhase1dUniqueCtorsLoop: (ElabState, List(MutualDesc)) ->
+  Result(ElabState, Diagnostic)
+mutualPhase1dUniqueCtorsLoop <- (state, descs) =>
+  match (descs) {
+    @[] => Ok(state),
+    @[d, ...rest] =>
+      let @Ok(st1) = if d.choiceDefP then
+        foldUniqueCtorsLoop(
+          state,
+          d.id,
+          surfaceChoiceNewtypeConstructors(d.value)
+        )
+      else
+        Ok(state)
+        else! @Err(e) => Err(e) in
+      mutualPhase1dUniqueCtorsLoop(st1, rest)
+  }
+
+mutualPhase2aLoop: (ElabHooks, MutualWorkState, List(MutualDesc)) ->
+  Result(MutualWorkState, Diagnostic)
+mutualPhase2aLoop <- (hooks, ws, descs) =>
+  match (descs) {
+    @[] => Ok(ws),
+    @[d, ...rest] =>
+      let isTypeLvl = match (d.signatureCore) {
+        @Some(sc) => coreTypeLevelResultP(sc),
+        @None => False
+      } in
+      if !d.registeredP || isSome(d.definition) || !isTypeLvl then
+        mutualPhase2aLoop(hooks, ws, rest)
+      else
+        let sigCore0 = match (d.signatureCore) {
+          @Some(sc) => sc,
+          @None => Universe(Global("std:Z", None), None)
+        } in
+        let isNomKind = d.kind == DefInductive || d.kind == DefNominal in
+        let nominalChoiceP = isNomKind && d.choiceDefP in
+        let savedCurDef = ws.state.currentDefinitionId in
+        let savedNomId = ws.state.currentChoiceNominalId in
+        let savedCov = ws.state.definitionCoverageCompleteP in
+        let stIn = {
+          ...ws.state,
+          currentDefinitionId = Some(d.id),
+          currentChoiceNominalId = if isNomKind then Some(d.id) else None,
+          definitionCoverageCompleteP = True
+        } in
+        let @Ok(elRes) = if d.hasSignature then
+          let @Ok(semRes) = match (d.declaredType) {
+            @Some(dt) => Ok({ value = dt, ctx = stIn.evalCtx }),
+            @None => evalCore(stIn.evalCtx, sigCore0, [])
+          }
+            else! @Err(e) => Err(e) in
+          let @Ok(chk) = elaborateCheck(
+            stateWithEvalCtx(stIn, semRes.ctx),
+            emptyKernelContext(),
+            d.value,
+            semRes.value
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ body = chk.value, sig = sigCore0, state = chk.state })
+        else
+          let @Ok(inf) = elaborateInfer(stIn, emptyKernelContext(), d.value)
+            else! @Err(e) => Err(e) in
+          let @Ok(sigRb) = readbackValue(inf.state.evalCtx, inf.value.type, 0)
+            else! @Err(e) => Err(e) in
+          Ok({
+            body = inf.value.core,
+            sig = sigRb.value,
+            state = stateWithEvalCtx(inf.state, sigRb.ctx)
+          })
+          else! @Err(e) => Err(e) in
+        let stOut = {
+          ...elRes.state,
+          currentDefinitionId = savedCurDef,
+          currentChoiceNominalId = savedNomId,
+          definitionCoverageCompleteP = savedCov
+        } in
+        if d.kind == DefInductive && !coreChoiceTypeExpressionP(elRes.body) then
+          Err(
+            makeMutualErr(
+              stOut,
+              "invalid-choice-definition",
+              "recursive choice definition must produce a choice",
+              Some(itemSpan(d.binding))
+            )
+          )
+        else
+          let bodyFinal = if nominalChoiceP
+            && coreChoiceTypeExpressionP(elRes.body) then
+            setCoreChoiceExpressionNominalId(elRes.body, d.id)
+          else
+            elRes.body in
+          let def = makeProgramCoreDef(
+            d.id,
+            d.kind,
+            elRes.sig,
+            Some(bodyFinal),
+            True,
+            True,
+            True,
+            d.signatureMult,
+            False,
+            None,
+            Some(itemSpan(d.binding))
+          ) in
+          let updated: MutualDesc = {
+            ...d,
+            signatureCore = Some(elRes.sig),
+            definition = Some(def)
+          } in
+          let ws1 = setMutualEnvEntry(
+            {
+              ...ws,
+              state = stOut,
+              descs = updateDescByName(ws.descs, d.name, updated)
+            },
+            def
+          ) in
+          let stLex = registerDefinitionLexicalConstructors(
+            ws1.state,
+            def,
+            CtorSourceLocal
+          ) in
+          mutualPhase2aLoop(hooks, { ...ws1, state = stLex }, rest)
+  }
+
+mutualPhase1eInstancesLoop: (
+  ElabHooks,
+  MutualWorkState,
+  List(MutualInstItem),
+  List(InstanceHeader)
+) -> Result({ ws: MutualWorkState, headers: List(InstanceHeader) }, Diagnostic)
+mutualPhase1eInstancesLoop <- (hooks, ws, instances, revHeaders) =>
+  match (instances) {
+    @[] => Ok({ ws = ws, headers = reverse<InstanceHeader>(revHeaders) }),
+    @[inst, ...rest] =>
+      let @Ok(hRes) = elaborateInstanceBindingHeader(
+        hooks,
+        ws.state,
+        inst.head,
+        inst.implParams,
+        inst.implConstraints,
+        inst.body,
+        Some(inst.span)
+      )
+        else! @Err(e) => Err(e) in
+      let hdr = hRes.value in
+      let ph = makeProgramCoreDef(
+        hdr.id,
+        hdr.kind,
+        hdr.signatureCore,
+        None,
+        False,
+        True,
+        True,
+        Default,
+        False,
+        None,
+        hdr.span
+      ) in
+      let st1 = {
+        ...hRes.state,
+        instances = appendList<InstanceInfo>(
+          hRes.state.instances,
+          [hdr.instanceInfo]
+        )
+      } in
+      let ws1 = setMutualEnvEntry({ ...ws, state = st1 }, ph) in
+      mutualPhase1eInstancesLoop(hooks, ws1, rest, [hdr, ...revHeaders])
+  }
+
+mutualPhase2bUnannotPassLoop: (MutualWorkState, List(MutualDesc), Bool) ->
+  Result({ ws: MutualWorkState, progress: Bool }, Diagnostic)
+mutualPhase2bUnannotPassLoop <- (ws, descs, progress) =>
+  match (descs) {
+    @[] => Ok({ ws = ws, progress = progress }),
+    @[d, ...rest] =>
+      if d.registeredP then
+        mutualPhase2bUnannotPassLoop(ws, rest, progress)
+      else if mentionsUnregisteredP(ws.descs, d.value, Some(d.name)) then
+        mutualPhase2bUnannotPassLoop(ws, rest, progress)
+      else
+        let savedCurDef = ws.state.currentDefinitionId in
+        let savedCov = ws.state.definitionCoverageCompleteP in
+        let stIn = {
+          ...ws.state,
+          currentDefinitionId = Some(d.id),
+          definitionCoverageCompleteP = True
+        } in
+        let @Ok(inf) = elaborateInfer(stIn, emptyKernelContext(), d.value)
+          else! @Err(e) => Err(e) in
+        let @Ok(sigRb) = readbackValue(inf.state.evalCtx, inf.value.type, 0)
+          else! @Err(e) => Err(e) in
+        let stOut = {
+          ...stateWithEvalCtx(inf.state, sigRb.ctx),
+          currentDefinitionId = savedCurDef,
+          definitionCoverageCompleteP = savedCov
+        } in
+        let def = makeProgramCoreDef(
+          d.id,
+          d.kind,
+          sigRb.value,
+          Some(inf.value.core),
+          True,
+          True,
+          inf.state.definitionCoverageCompleteP,
+          Default,
+          False,
+          None,
+          Some(itemSpan(d.binding))
+        ) in
+        let updated: MutualDesc = {
+          ...d,
+          signatureCore = Some(sigRb.value),
+          declaredType = Some(inf.value.type),
+          definition = Some(def),
+          registeredP = True
+        } in
+        let ws1 = setMutualEnvEntry(
+          {
+            ...ws,
+            state = stOut,
+            descs = updateDescByName(ws.descs, d.name, updated),
+            names = M.insert<String, String>(ws.names, d.name, d.id)
+          },
+          def
+        ) in
+        mutualPhase2bUnannotPassLoop(ws1, rest, True)
+  }
+
+checkAllDescsRegisteredLoop: (MutualWorkState, List(MutualDesc)) ->
+  Result(MutualWorkState, Diagnostic)
+checkAllDescsRegisteredLoop <- (ws, descs) =>
+  match (descs) {
+    @[] => Ok(ws),
+    @[d, ...rest] =>
+      if !d.registeredP then
+        Err(
+          makeMutualErr(
+            ws.state,
+            "missing-annotation",
+            "mutual member " + d.name + " requires a type signature",
+            Some(itemSpan(d.binding))
+          )
+        )
+      else
+        checkAllDescsRegisteredLoop(ws, rest)
+  }
+
+mutualPhase2bUnannotFixpoint: MutualWorkState ->
+  Result(MutualWorkState, Diagnostic)
+mutualPhase2bUnannotFixpoint <- ws =>
+  let @Ok(step) = mutualPhase2bUnannotPassLoop(ws, ws.descs, False)
+    else! @Err(e) => Err(e) in
+  if step.progress then
+    mutualPhase2bUnannotFixpoint(step.ws)
+  else
+    checkAllDescsRegisteredLoop(step.ws, step.ws.descs)
+
+mutualPhase2bValuesLoop: (MutualWorkState, List(MutualDesc)) ->
+  Result(MutualWorkState, Diagnostic)
+mutualPhase2bValuesLoop <- (ws, descs) =>
+  match (descs) {
+    @[] => Ok(ws),
+    @[d, ...rest] =>
+      if isSome(d.definition) then
+        mutualPhase2bValuesLoop(ws, rest)
+      else
+        let sigCore = match (d.signatureCore) {
+          @Some(sc) => sc,
+          @None => Universe(Global("std:Z", None), None)
+        } in
+        let savedCurDef = ws.state.currentDefinitionId in
+        let savedCov = ws.state.definitionCoverageCompleteP in
+        let savedExpMult = ws.state.expectedMultiplicity in
+        let @Ok(semRes) = evalCore(ws.state.evalCtx, sigCore, [])
+          else! @Err(e) => Err(e) in
+        let stIn = {
+          ...stateWithEvalCtx(ws.state, semRes.ctx),
+          currentDefinitionId = Some(d.id),
+          definitionCoverageCompleteP = True,
+          expectedMultiplicity = d.signatureMult
+        } in
+        let @Ok(chk) = elaborateCheck(
+          stIn,
+          emptyKernelContext(),
+          d.value,
+          semRes.value
+        )
+          else! @Err(e) => Err(e) in
+        let stOut = {
+          ...chk.state,
+          currentDefinitionId = savedCurDef,
+          definitionCoverageCompleteP = savedCov,
+          expectedMultiplicity = savedExpMult
+        } in
+        let def = makeProgramCoreDef(
+          d.id,
+          d.kind,
+          sigCore,
+          Some(chk.value),
+          d.kind != DefRecursiveFunction,
+          True,
+          chk.state.definitionCoverageCompleteP,
+          d.signatureMult,
+          False,
+          None,
+          Some(itemSpan(d.binding))
+        ) in
+        let updated: MutualDesc = { ...d, definition = Some(def) } in
+        let ws1 = setMutualEnvEntry(
+          {
+            ...ws,
+            state = stOut,
+            descs = updateDescByName(ws.descs, d.name, updated)
+          },
+          def
+        ) in
+        mutualPhase2bValuesLoop(ws1, rest)
+  }
+
+mutualPhase2cImplsLoop: (
+  ElabHooks,
+  MutualWorkState,
+  List(InstanceHeader),
+  List(CoreDef)
+) -> Result({ ws: MutualWorkState, implDefs: List(CoreDef) }, Diagnostic)
+mutualPhase2cImplsLoop <- (hooks, ws, headers, revDefs) =>
+  match (headers) {
+    @[] => Ok({ ws = ws, implDefs = reverse<CoreDef>(revDefs) }),
+    @[hdr, ...rest] =>
+      let savedCurDef = ws.state.currentDefinitionId in
+      let savedCov = ws.state.definitionCoverageCompleteP in
+      let stIn = {
+        ...ws.state,
+        currentDefinitionId = Some(hdr.id),
+        definitionCoverageCompleteP = True
+      } in
+      let @Ok(bRes) = elaborateInstanceBindingBody(hooks, stIn, hdr)
+        else! @Err(e) => Err(e) in
+      let stOut = {
+        ...bRes.state,
+        currentDefinitionId = savedCurDef,
+        definitionCoverageCompleteP = savedCov
+      } in
+      let ws1 = setMutualEnvEntry({ ...ws, state = stOut }, bRes.value) in
+      mutualPhase2cImplsLoop(hooks, ws1, rest, [bRes.value, ...revDefs])
+  }
+
+zonkDefsListLoop: (ElabState, List(CoreDef)) ->
+  Result(List(CoreDef), Diagnostic)
+zonkDefsListLoop <- (state, defs) =>
+  match (defs) {
+    @[] => Ok([]),
+    @[d, ...rest] =>
+      let @Ok(zd) = zonkCoreDef(state, d) else! @Err(e) => Err(e) in
+      let @Ok(tail) = zonkDefsListLoop(state, rest) else! @Err(e) => Err(e) in
+      Ok([zd, ...tail])
+  }
+
+checkMutualRecMarkersLoop: (ElabState, List(MutualDesc), M.Map(String, Bool)) ->
+  Result(Unit, Diagnostic)
+checkMutualRecMarkersLoop <- (state, descs, recMap) =>
+  match (descs) {
+    @[] => Ok({}),
+    @[d, ...rest] =>
+      if M.member<String, Bool>(recMap, d.id) && !d.recursiveP then
+        Err(
+          makeMutualErr(
+            state,
+            "invalid-recursion",
+            "recursive definition " + d.name + " in mutual block must use '<-'",
+            Some(itemSpan(d.binding))
+          )
+        )
+      else
+        checkMutualRecMarkersLoop(state, rest, recMap)
+  }
+
+refreshMutualInstancesLoop: (
+  ElabState,
+  List(InstanceHeader),
+  GlobalEnv,
+  List(InstanceInfo)
+) -> ElabResult(List(InstanceInfo))
+refreshMutualInstancesLoop <- (state, headers, finalEnv, revAcc) =>
+  match (headers) {
+    @[] => Ok({ value = reverse<InstanceInfo>(revAcc), state = state }),
+    @[hdr, ...rest] =>
+      let @Ok(r) = finalizeInstanceInfoForEnv(state, hdr, finalEnv)
+        else! @Err(e) => Err(e) in
+      refreshMutualInstancesLoop(r.state, rest, finalEnv, [r.value, ...revAcc])
+  }
+
+collectDescDefs: List(MutualDesc) -> List(CoreDef)
+collectDescDefs <- descs =>
+  match (descs) {
+    @[] => [],
+    @[d, ...rest] =>
+      match (d.definition) {
+        @Some(def) => [def, ...collectDescDefs(rest)],
+        @None => collectDescDefs(rest)
+      }
+  }
+
+elaborateToplevelMutual: (
+  ElabHooks,
+  ElabState,
+  List(SurfaceItem),
+  Span,
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateToplevelMutual = (hooks, state, items, _, pending) =>
+  let oldEnv = state.evalCtx.globals in
+  let oldNames = state.names in
+  let modName = state.moduleName in
+  let initAcc: MutualCollectAcc = {
+    sigMap = M.empty<String, { ann: SurfaceExpr, span: Span }>(),
+    sigNames = [],
+    bindings = [],
+    bindingNames = [],
+    instances = []
+  } in
+  let @Ok(col) = collectMutualItemsLoop(state, items, pending, initAcc)
+    else! @Err(e) => Err(e) in
+  if listLenInt<SurfaceItem>(col.bindings) == 0
+    && listLenInt<MutualInstItem>(col.instances) == 0
+    && listLenInt<String>(col.sigNames) == 0 then
+    Ok({ value = { pending = pending, def = None }, state = state })
+  else
+    let @Ok(_) = validateMutualSigBindingsLoop(
+      state,
+      col.sigNames,
+      col.bindingNames,
+      col.sigMap
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(descs0) = buildMutualDescriptorsLoop(
+      state,
+      modName,
+      col.bindings,
+      col.sigMap
+    )
+      else! @Err(e) => Err(e) in
+    let ws0: MutualWorkState = {
+      state = state,
+      descs = descs0,
+      envEntries = M.empty<String, CoreDef>(),
+      oldEnv = oldEnv,
+      names = oldNames
+    } in
+    let ws1a = mutualPhase1aLoop(ws0, ws0.descs) in
+    let typeRefNames = computeTypeReferencedNames(ws1a.descs, col.instances) in
+    let @Ok(ws1bc) = mutualPhase1bcFixpoint(hooks, ws1a, typeRefNames)
+      else! @Err(e) => Err(e) in
+    let @Ok(ws1fb) = mutualPhase1bcFallbackLoop(
+      hooks,
+      ws1bc,
+      ws1bc.descs,
+      typeRefNames
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(st1d) = mutualPhase1dUniqueCtorsLoop(ws1fb.state, ws1fb.descs)
+      else! @Err(e) => Err(e) in
+    let @Ok(ws2a) = mutualPhase2aLoop(
+      hooks,
+      { ...ws1fb, state = st1d },
+      ws1fb.descs
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(p1e) = mutualPhase1eInstancesLoop(hooks, ws2a, col.instances, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(ws2bu) = mutualPhase2bUnannotFixpoint(p1e.ws)
+      else! @Err(e) => Err(e) in
+    let @Ok(ws2b) = mutualPhase2bValuesLoop(ws2bu, ws2bu.descs)
+      else! @Err(e) => Err(e) in
+    let @Ok(p2c) = mutualPhase2cImplsLoop(hooks, ws2b, p1e.headers, [])
+      else! @Err(e) => Err(e) in
+    let solvedRes: ElabResult(Unit) = match (
+      solvePendingConstraints(p2c.ws.state)
+    ) {
+      @Ok(r) => Ok(r),
+      @Err(e) =>
+        if listLenInt<ElabHole>(p2c.ws.state.holes) > 0
+          && (e.code == "unsolved-metavariable"
+            || e.code == "ambiguous-instance"
+            || e.code == "unresolved-constraint") then
+          let @Ok(_) = reportElabHoles(p2c.ws.state)
+            else! @Err(he) => Err(he) in
+          Err(e)
+        else
+          Err(e)
+    } in
+    let @Ok(solved) = solvedRes else! @Err(e) => Err(e) in
+    let stSolved = solved.state in
+    let @Ok(_) = reportElabHoles(stSolved) else! @Err(e) => Err(e) in
+    let rawDefs = appendList<CoreDef>(
+      collectDescDefs(p2c.ws.descs),
+      p2c.implDefs
+    ) in
+    let @Ok(zonked0) = zonkDefsListLoop(stSolved, rawDefs)
+      else! @Err(e) => Err(e) in
+    let valDefs = filter<CoreDef>(zonked0, d => !coreDefTypeLevel(d)) in
+    let valIds = mapList<CoreDef, String>(valDefs, d => d.id) in
+    let valMap = foldl<CoreDef, M.Map(String, CoreDef)>(
+      valDefs,
+      M.empty<String, CoreDef>(),
+      (m, d) => M.insert<String, CoreDef>(m, d.id, d)
+    ) in
+    let recIds = mutualRecursiveNodeKeys(
+      valIds,
+      uid =>
+        match (M.lookup<String, CoreDef>(valMap, uid)) {
+          @None => [],
+          @Some(def) =>
+            match (def.body) {
+              @None => [],
+              @Some(body) =>
+                filter<String>(valIds, vid => coreTermContainsGlobal(body, vid))
+            }
+        }
+    ) in
+    let @Ok(_) = checkMutualRecMarkersLoop(stSolved, p2c.ws.descs, recIds)
+      else! @Err(e) => Err(e) in
+    let nextChoiceCnt = if listLenInt<CoreDef>(zonked0) > 1 then
+      stSolved.choiceCounter + 1
+    else
+      stSolved.choiceCounter in
+    let gidOpt: Maybe(String) = if listLenInt<CoreDef>(zonked0) > 1 then
+      Some(modName + ":$mutual" + show(nextChoiceCnt))
+    else
+      None in
+    let zonked = mapList<CoreDef, CoreDef>(
+      zonked0,
+      d => { ...d, mutualGroupId = gidOpt }
+    ) in
+    let stGid = { ...stSolved, choiceCounter = nextChoiceCnt } in
+    let @Ok(chkOut) = checkCoreMutualDefinitions(
+      evalCtxWithGlobals(stGid.evalCtx, oldEnv),
+      zonked
+    )
+      else! @Err(e) => Err(e) in
+    let stChk = stateWithEvalCtx(stGid, chkOut.ctx) in
+    let @Ok(totOut) = finalizeMutualDefinitionsTotality(
+      stChk,
+      chkOut.value,
+      oldEnv
+    )
+      else! @Err(e) => Err(e) in
+    let checkedDefs = totOut.value in
+    let @Ok(finalEnv) = registerCoreDefsList(oldEnv, checkedDefs)
+      else! @Err(e) => Err(e) in
+    let stReg0 = stateWithGlobals(totOut.state, finalEnv) in
+    let stReg1 = {
+      ...stReg0,
+      names = p2c.ws.names,
+      definitions = appendList<CoreDef>(
+        reverse<CoreDef>(checkedDefs),
+        stReg0.definitions
+      )
+    } in
+    let stReg2 = foldl<MutualDesc, ElabState>(
+      p2c.ws.descs,
+      stReg1,
+      (st, d) => addExplicitSigId(st, d.id, d.hasSignature)
+    ) in
+    let @Ok(stFinal) = if listLenInt<InstanceHeader>(p1e.headers) == 0 then
+      Ok(stReg2)
+    else
+      let headerIds = mapList<InstanceHeader, String>(p1e.headers, h => h.id) in
+      let preserved = filter<InstanceInfo>(
+        stReg2.instances,
+        info => !strMember(info.id, headerIds)
+      ) in
+      let @Ok(refRes) = refreshMutualInstancesLoop(
+        stReg2,
+        p1e.headers,
+        finalEnv,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        ...refRes.state,
+        instances = appendList<InstanceInfo>(preserved, refRes.value)
+      })
+      else! @Err(e) => Err(e) in
+    let firstDef: Maybe(CoreDef) = match (checkedDefs) {
+      @[d, ..._] => Some(d),
+      @[] => None
+    } in
+    Ok({ value = { pending = pending, def = firstDef }, state = stFinal })
+
+elaborateRecursiveChoiceBinding: (
+  ElabHooks,
+  ElabState,
+  String,
+  String,
+  SurfaceExpr,
+  Span,
+  Bool,
+  Maybe(CoreTerm),
+  Multiplicity,
+  Maybe(SemVal),
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateRecursiveChoiceBinding = (
+  hooks,
+  state,
+  name,
+  id,
+  value,
+  span,
+  hasSig,
+  sigCoreOpt,
+  sigMult,
+  declaredTyOpt,
+  pending
+) =>
+  let kind: CoreDefKind = if surfaceNewtypeChoiceExpressionP(value) then
+    DefNominal
+  else
+    DefInductive in
+  let @Ok(phSigRes) = match (sigCoreOpt) {
+    @Some(sc) => Ok({ value = sc, state = state }),
+    @None =>
+      elaborateRecursiveChoiceSignature(
+        hooks,
+        state,
+        emptyKernelContext(),
+        value
+      )
+  }
+    else! @Err(e) => Err(e) in
+  let phSig = phSigRes.value in
+  let st0 = phSigRes.state in
+  let oldEnv = st0.evalCtx.globals in
+  let oldNames = st0.names in
+  let ph = makeProgramCoreDef(
+    id,
+    kind,
+    phSig,
+    None,
+    False,
+    True,
+    True,
+    Default,
+    False,
+    None,
+    Some(span)
+  ) in
+  let @Ok(phEnv) = registerCoreDef(oldEnv, ph) else! @Err(e) => Err(e) in
+  let savedCur = st0.currentDefinitionId in
+  let savedNom = st0.currentChoiceNominalId in
+  let stPh = {
+    ...stateWithGlobals(st0, phEnv),
+    names = M.insert<String, String>(oldNames, name, id),
+    currentDefinitionId = Some(id),
+    currentChoiceNominalId = Some(id)
+  } in
+  let @Ok(elRes) = if hasSig then
+    let @Ok(semRes) = match (declaredTyOpt) {
+      @Some(dt) => Ok({ value = dt, ctx = stPh.evalCtx }),
+      @None => evalCore(stPh.evalCtx, phSig, [])
+    }
+      else! @Err(e) => Err(e) in
+    let @Ok(chk) = elaborateCheck(
+      stateWithEvalCtx(stPh, semRes.ctx),
+      emptyKernelContext(),
+      value,
+      semRes.value
+    )
+      else! @Err(e) => Err(e) in
+    Ok({ body = chk.value, sig = phSig, state = chk.state })
+  else
+    let @Ok(inf) = elaborateInfer(stPh, emptyKernelContext(), value)
+      else! @Err(e) => Err(e) in
+    let @Ok(phEv) = evalCore(inf.state.evalCtx, phSig, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(sigRb) = readbackValue(phEv.ctx, phEv.value, 0)
+      else! @Err(e) => Err(e) in
+    Ok({
+      body = inf.value.core,
+      sig = sigRb.value,
+      state = stateWithEvalCtx(inf.state, sigRb.ctx)
+    })
+    else! @Err(e) => Err(e) in
+  let stRestored = {
+    ...stateWithGlobals(elRes.state, oldEnv),
+    names = oldNames,
+    currentDefinitionId = savedCur,
+    currentChoiceNominalId = savedNom
+  } in
+  if !coreChoiceTypeExpressionP(elRes.body) then
+    elabFail<ToplevelOut>(
+      stRestored,
+      "invalid-choice-definition",
+      "recursive choice definition must produce a choice",
+      Some(span)
+    )
+  else
+    let bodyNom = setCoreChoiceExpressionNominalId(elRes.body, id) in
+    let def = makeProgramCoreDef(
+      id,
+      kind,
+      elRes.sig,
+      Some(bodyNom),
+      True,
+      True,
+      True,
+      sigMult,
+      False,
+      None,
+      Some(span)
+    ) in
+    let @Ok(fin) = finalizeCoreDefinition(stRestored, def)
+      else! @Err(e) => Err(e) in
+    let checked = fin.value in
+    let @Ok(nextEnv) = registerCoreDef(oldEnv, checked)
+      else! @Err(e) => Err(e) in
+    let stReg0 = {
+      ...stateWithGlobals(fin.state, nextEnv),
+      names = M.insert<String, String>(oldNames, name, id),
+      definitions = [checked, ...fin.state.definitions]
+    } in
+    let stReg1 = registerDefinitionLexicalConstructors(
+      stReg0,
+      checked,
+      CtorSourceLocal
+    ) in
+    let stFinal = addExplicitSigId(stReg1, id, hasSig) in
+    Ok({ value = { pending = pending, def = Some(checked) }, state = stFinal })
+
+elaborateRecursiveFnBinding: (
+  ElabState,
+  String,
+  String,
+  SurfaceExpr,
+  Span,
+  Bool,
+  Maybe(CoreTerm),
+  Multiplicity,
+  Maybe(SemVal),
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateRecursiveFnBinding = (
+  state,
+  name,
+  id,
+  value,
+  span,
+  hasSig,
+  sigCoreOpt,
+  sigMult,
+  declaredTyOpt,
+  pending
+) =>
+  match (sigCoreOpt) {
+    @None =>
+      elabFail<ToplevelOut>(
+        state,
+        "missing-annotation",
+        "recursive definition requires a type signature",
+        Some(span)
+      ),
+    @Some(sigCore) =>
+      let oldEnv = state.evalCtx.globals in
+      let oldNames = state.names in
+      let @Ok(semRes) = match (declaredTyOpt) {
+        @Some(dt) => Ok({ value = dt, ctx = state.evalCtx }),
+        @None => evalCore(state.evalCtx, sigCore, [])
+      }
+        else! @Err(e) => Err(e) in
+      let ph = makeProgramCoreDef(
+        id,
+        DefRecursiveFunction,
+        sigCore,
+        None,
+        False,
+        True,
+        True,
+        Default,
+        False,
+        None,
+        Some(span)
+      ) in
+      let @Ok(phEnv) = registerCoreDef(oldEnv, ph) else! @Err(e) => Err(e) in
+      let savedCur = state.currentDefinitionId in
+      let savedExpMult = state.expectedMultiplicity in
+      let stPh = {
+        ...stateWithGlobals(stateWithEvalCtx(state, semRes.ctx), phEnv),
+        names = M.insert<String, String>(oldNames, name, id),
+        currentDefinitionId = Some(id),
+        expectedMultiplicity = sigMult
+      } in
+      let @Ok(chk) = elaborateCheck(
+        stPh,
+        emptyKernelContext(),
+        value,
+        semRes.value
+      )
+        else! @Err(e) => Err(e) in
+      let stRestored = {
+        ...stateWithGlobals(chk.state, oldEnv),
+        names = oldNames,
+        currentDefinitionId = savedCur,
+        expectedMultiplicity = savedExpMult
+      } in
+      let def = makeProgramCoreDef(
+        id,
+        DefRecursiveFunction,
+        sigCore,
+        Some(chk.value),
+        False,
+        True,
+        chk.state.definitionCoverageCompleteP,
+        sigMult,
+        False,
+        None,
+        Some(span)
+      ) in
+      let @Ok(fin) = finalizeCoreDefinition(stRestored, def)
+        else! @Err(e) => Err(e) in
+      let @Ok(tot) = finalizeDefinitionTotality(fin.state, fin.value, oldEnv)
+        else! @Err(e) => Err(e) in
+      let checked = tot.value in
+      let @Ok(nextEnv) = registerCoreDef(oldEnv, checked)
+        else! @Err(e) => Err(e) in
+      let stReg = {
+        ...stateWithGlobals(tot.state, nextEnv),
+        names = M.insert<String, String>(oldNames, name, id),
+        definitions = [checked, ...tot.state.definitions]
+      } in
+      let stFinal = addExplicitSigId(stReg, id, hasSig) in
+      Ok({
+        value = { pending = pending, def = Some(checked) },
+        state = stFinal
+      })
+  }
+
+elaborateNonRecursiveBinding: (
+  ElabState,
+  String,
+  String,
+  SurfaceExpr,
+  Span,
+  Bool,
+  Maybe(CoreTerm),
+  Multiplicity,
+  Maybe(SemVal),
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateNonRecursiveBinding = (
+  state,
+  name,
+  id,
+  value,
+  span,
+  hasSig,
+  sigCoreOpt,
+  sigMult,
+  declaredTyOpt,
+  pending
+) =>
+  let savedCur = state.currentDefinitionId in
+  let savedNom = state.currentChoiceNominalId in
+  let savedExpMult = state.expectedMultiplicity in
+  let isNom = surfaceNominalExpressionP(value) in
+  let stIn = {
+    ...state,
+    currentDefinitionId = Some(id),
+    currentChoiceNominalId = if isNom then Some(id) else None,
+    expectedMultiplicity = sigMult
+  } in
+  let globalEnv = stIn.evalCtx.globals in
+  let @Ok(elRes) = if hasSig then
+    let sigCore0 = match (sigCoreOpt) {
+      @Some(sc) => sc,
+      @None => Universe(Global("std:Z", None), None)
+    } in
+    let @Ok(semRes) = match (declaredTyOpt) {
+      @Some(dt) => Ok({ value = dt, ctx = stIn.evalCtx }),
+      @None => evalCore(stIn.evalCtx, sigCore0, [])
+    }
+      else! @Err(e) => Err(e) in
+    let @Ok(chk) = elaborateCheck(
+      stateWithEvalCtx(stIn, semRes.ctx),
+      emptyKernelContext(),
+      value,
+      semRes.value
+    )
+      else! @Err(e) => Err(e) in
+    Ok({ body = chk.value, sig = sigCore0, state = chk.state })
+  else
+    let @Ok(inf) = elaborateInfer(stIn, emptyKernelContext(), value)
+      else! @Err(e) => Err(e) in
+    let @Ok(sigRb) = readbackValue(inf.state.evalCtx, inf.value.type, 0)
+      else! @Err(e) => Err(e) in
+    Ok({
+      body = inf.value.core,
+      sig = sigRb.value,
+      state = stateWithEvalCtx(inf.state, sigRb.ctx)
+    })
+    else! @Err(e) => Err(e) in
+  let stOut = {
+    ...elRes.state,
+    currentDefinitionId = savedCur,
+    currentChoiceNominalId = savedNom,
+    expectedMultiplicity = savedExpMult
+  } in
+  let kind: CoreDefKind = if isNom then
+    DefNominal
+  else if isSurfaceLamOrBranches(value) then
+    DefFunction
+  else
+    DefAlias in
+  let def = makeProgramCoreDef(
+    id,
+    kind,
+    elRes.sig,
+    Some(elRes.body),
+    True,
+    True,
+    elRes.state.definitionCoverageCompleteP,
+    sigMult,
+    False,
+    None,
+    Some(span)
+  ) in
+  let @Ok(fin) = finalizeCoreDefinition(stOut, def) else! @Err(e) => Err(e) in
+  let @Ok(tot) = finalizeDefinitionTotality(fin.state, fin.value, globalEnv)
+    else! @Err(e) => Err(e) in
+  let checked = tot.value in
+  let @Ok(nextEnv) = registerCoreDef(globalEnv, checked)
+    else! @Err(e) => Err(e) in
+  let stReg0 = {
+    ...stateWithGlobals(tot.state, nextEnv),
+    names = M.insert<String, String>(tot.state.names, name, id),
+    definitions = [checked, ...tot.state.definitions]
+  } in
+  let stReg1 = registerDefinitionLexicalConstructors(
+    stReg0,
+    checked,
+    CtorSourceLocal
+  ) in
+  let stFinal = addExplicitSigId(stReg1, id, hasSig) in
+  Ok({ value = { pending = pending, def = Some(checked) }, state = stFinal })
+
+elaborateBindingCore: (
+  ElabHooks,
+  ElabState,
+  String,
+  Maybe(SurfaceExpr),
+  SurfaceExpr,
+  Bool,
+  Span,
+  List(PendingSigEntry)
+) -> ElabResult(ToplevelOut)
+elaborateBindingCore = (
+  hooks,
+  state,
+  name,
+  annOpt,
+  value,
+  recursiveP,
+  span,
+  pending
+) =>
+  let id = state.moduleName + ":" + name in
+  if surfaceKeywordNameP(name) then
+    elabFail<ToplevelOut>(
+      state,
+      "duplicate-definition",
+      "cannot redefine built-in name " + name,
+      Some(span)
+    )
+  else if isSome(lookupSurfaceGlobal(state, name)) then
+    elabFail<ToplevelOut>(
+      state,
+      "duplicate-definition",
+      "duplicate definition " + name,
+      Some(span)
+    )
+  else
+    match (value) {
+      @EInterface(iParams, iConstraints, iBody, _) =>
+        if isSome(annOpt)
+          || recursiveP
+          || isSome(lookupPendingSig(pending, name)) then
+          elabFail<ToplevelOut>(
+            state,
+            "duplicate-definition",
+            "interface " + name + " cannot have a separate signature",
+            Some(span)
+          )
+        else
+          let @Ok(iRes) = elaborateInterfaceDefinition(
+            hooks,
+            state,
+            name,
+            iParams,
+            iConstraints,
+            iBody,
+            Some(span)
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { pending = pending, def = Some(iRes.value) },
+            state = iRes.state
+          }),
+      _ =>
+        let @Ok(sigInfo) = match (lookupPendingSig(pending, name)) {
+          @Some(pEntry) =>
+            if isSome(annOpt) then
+              elabFail<
+                {
+                  hasSig: Bool,
+                  sigCore: Maybe(CoreTerm),
+                  mult: Multiplicity,
+                  declaredTy: Maybe(SemVal),
+                  pending: List(PendingSigEntry)
+                }
+              >(
+                state,
+                "duplicate-definition",
+                "definition " + name + " already has a signature",
+                Some(span)
+              )
+            else
+              Ok({
+                value = {
+                  hasSig = True,
+                  sigCore = Some(pEntry.signature),
+                  mult = pEntry.multiplicity,
+                  declaredTy = None,
+                  pending = removePendingSig(pending, name)
+                },
+                state = state
+              }),
+          @None =>
+            match (annOpt) {
+              @Some(ann) =>
+                let savedCur = state.currentDefinitionId in
+                let @Ok(annRes) = elaborateSurfaceTypeAnnotation(
+                  hooks,
+                  { ...state, currentDefinitionId = Some(id) },
+                  emptyKernelContext(),
+                  ann
+                )
+                  else! @Err(e) => Err(e) in
+                let stOut = {
+                  ...annRes.state,
+                  currentDefinitionId = savedCur
+                } in
+                let mult = annRes.value.multiplicity in
+                let adjusted = annotationMultiplicityCore(
+                  annRes.value.core,
+                  mult
+                ) in
+                let @Ok(semRes) = if mult == Default then
+                  Ok({ value = annRes.value.semantic, ctx = stOut.evalCtx })
+                else
+                  evalCore(stOut.evalCtx, adjusted, [])
+                  else! @Err(e) => Err(e) in
+                Ok({
+                  value = {
+                    hasSig = True,
+                    sigCore = Some(adjusted),
+                    mult = mult,
+                    declaredTy = Some(semRes.value),
+                    pending = pending
+                  },
+                  state = stateWithEvalCtx(stOut, semRes.ctx)
+                }),
+              @None =>
+                Ok({
+                  value = {
+                    hasSig = False,
+                    sigCore = None,
+                    mult = Default,
+                    declaredTy = None,
+                    pending = pending
+                  },
+                  state = state
+                })
+            }
+        }
+          else! @Err(e) => Err(e) in
+        let st0 = sigInfo.state in
+        let si = sigInfo.value in
+        if recursiveP && surfaceChoiceTypeExpressionP(value) then
+          elaborateRecursiveChoiceBinding(
+            hooks,
+            st0,
+            name,
+            id,
+            value,
+            span,
+            si.hasSig,
+            si.sigCore,
+            si.mult,
+            si.declaredTy,
+            si.pending
+          )
+        else if recursiveP then
+          elaborateRecursiveFnBinding(
+            st0,
+            name,
+            id,
+            value,
+            span,
+            si.hasSig,
+            si.sigCore,
+            si.mult,
+            si.declaredTy,
+            si.pending
+          )
+        else
+          elaborateNonRecursiveBinding(
+            st0,
+            name,
+            id,
+            value,
+            span,
+            si.hasSig,
+            si.sigCore,
+            si.mult,
+            si.declaredTy,
+            si.pending
+          )
+    }
+
+elaborateToplevelItem: (ElabState, SurfaceItem, List(PendingSigEntry)) ->
+  ElabResult(ToplevelOut)
+elaborateToplevelItem <- (state, item, pending) =>
+  let hooks = makeFullElabHooks() in
+  let savedCov = state.definitionCoverageCompleteP in
+  let savedEv = state.verificationEvidence in
+  let st0 = {
+    ...state,
+    definitionCoverageCompleteP = True,
+    verificationEvidence = []
+  } in
+  let @Ok(res) = match (item) {
+    @ItemSignature(name, ann, sp) =>
+      if surfaceKeywordNameP(name)
+        || isSome(lookupSurfaceGlobal(st0, name))
+        || isSome(lookupPendingSig(pending, name)) then
+        elabFail<ToplevelOut>(
+          st0,
+          "duplicate-definition",
+          "duplicate or reserved top-level name " + name,
+          Some(sp)
+        )
+      else
+        let @Ok(annRes) = elaborateSurfaceTypeAnnotation(
+          hooks,
+          st0,
+          emptyKernelContext(),
+          ann
+        )
+          else! @Err(e) => Err(e) in
+        let mult = annRes.value.multiplicity in
+        let adjusted = annotationMultiplicityCore(annRes.value.core, mult) in
+        let entry: PendingSigEntry = {
+          name = name,
+          signature = adjusted,
+          multiplicity = mult,
+          span = sp
+        } in
+        Ok({
+          value = { pending = [entry, ...pending], def = None },
+          state = annRes.state
+        }),
+    @ItemBinding(name, annOpt, val, recP, sp) =>
+      elaborateBindingCore(hooks, st0, name, annOpt, val, recP, sp, pending),
+    @ItemImport(_, _) =>
+      Ok({ value = { pending = pending, def = None }, state = st0 }),
+    @ItemImportImpl(_, _) =>
+      Ok({ value = { pending = pending, def = None }, state = st0 }),
+    @ItemExport(_, _) =>
+      Ok({ value = { pending = pending, def = None }, state = st0 }),
+    @ItemExportImpl(_, sp) =>
+      elabFail<ToplevelOut>(
+        st0,
+        "unsupported-module",
+        "export impl is not supported",
+        Some(sp)
+      ),
+    @ItemOracle(name, annOpt, _, sp) =>
+      elaborateOracleDecl(
+        hooks,
+        st0,
+        st0.moduleName,
+        name,
+        annOpt,
+        sp,
+        pending
+      ),
+    @ItemPatBinding(pat, val, sp) =>
+      elaborateToplevelPatternBinding(hooks, st0, pat, val, sp, pending),
+    @ItemInstance(head, ips, ics, body, sp) =>
+      let @Ok(iRes) = elaborateToplevelInstanceBinding(
+        hooks,
+        st0,
+        head,
+        ips,
+        ics,
+        body,
+        Some(sp)
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { pending = pending, def = Some(iRes.value) },
+        state = iRes.state
+      }),
+    @ItemProofBlock(tName, tSpan, clauses, whereOpt, _) =>
+      elaborateToplevelProofBlock(
+        hooks,
+        elaborateToplevelItem,
+        st0,
+        tName,
+        tSpan,
+        clauses,
+        whereOpt,
+        pending
+      ),
+    @ItemMutual(mItems, sp) =>
+      elaborateToplevelMutual(hooks, st0, mItems, sp, pending)
+  }
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = res.value,
+    state = {
+      ...res.state,
+      definitionCoverageCompleteP = savedCov,
+      verificationEvidence = savedEv
+    }
+  })
+
+surfaceExportNameIdMap: (ElabState, SurfaceExpr) -> M.Map(String, String)
+surfaceExportNameIdMap = (state, surf) =>
+  match (surf) {
+    @ECombination(items, _) =>
+      foldl<SurfaceItem, M.Map(String, String)>(
+        items,
+        M.empty<String, String>(),
+        (acc, it) =>
+          match (it) {
+            @ItemBinding(name, _, @EVar(vName, _), _, _) =>
+              match (lookupSurfaceGlobal(state, vName)) {
+                @Some(id) => M.insert<String, String>(acc, name, id),
+                @None => acc
+              },
+            _ => acc
+          }
+      ),
+    _ => M.empty<String, String>()
+  }
+
+elaborateImportItem: (ElabState, String, Bool, Span) ->
+  Result(ElabState, Diagnostic)
+elaborateImportItem = (state, rawPath, isImpl, span) =>
+  let path = resolveModuleSpecId(state, rawPath) in
+  match (M.lookup<String, ModuleInterface>(state.importedModules, path)) {
+    @None =>
+      Err(
+        makeMutualErr(
+          state,
+          "module-not-found",
+          "module " + rawPath + " has not been loaded",
+          Some(span)
+        )
+      ),
+    @Some(iface) =>
+      if !isImpl && isNone(iface.exportCore) then
+        Err(
+          makeMutualErr(
+            state,
+            "module-no-export",
+            "module " + rawPath + " has no export",
+            Some(span)
+          )
+        )
+      else
+        mergeModuleInterfaceIntoState(state, iface, !isImpl, isImpl, Some(span))
+  }
+
+ExportOut = {
+  exportCore: CoreTerm,
+  exportType: SemVal,
+  exports: M.Map(String, String)
+}
+
+elaborateExportNode: (ElabState, String, SurfaceExpr, Span) ->
+  ElabResult(ExportOut)
+elaborateExportNode = (state, modName, exportVal, span) =>
+  let @Ok(inf) = elaborateInfer(state, emptyKernelContext(), exportVal)
+    else! @Err(e) => Err(e) in
+  let @Ok(sigRb) = readbackValue(inf.state.evalCtx, inf.value.type, 0)
+    else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(inf.state, sigRb.ctx) in
+  let exportId = modName + ":$export" in
+  let def = makeProgramCoreDef(
+    exportId,
+    DefAlias,
+    sigRb.value,
+    Some(inf.value.core),
+    True,
+    True,
+    True,
+    Default,
+    False,
+    None,
+    Some(span)
+  ) in
+  let @Ok(fin) = finalizeCoreDefinition(st1, def) else! @Err(e) => Err(e) in
+  let checked = fin.value in
+  let @Ok(nextEnv) = registerCoreDef(fin.state.evalCtx.globals, checked)
+    else! @Err(e) => Err(e) in
+  let st2 = {
+    ...stateWithGlobals(fin.state, nextEnv),
+    definitions = [checked, ...fin.state.definitions]
+  } in
+  let @Ok(tyEv) = evalCore(st2.evalCtx, checked.signature, [])
+    else! @Err(e) => Err(e) in
+  let expNames = surfaceExportNameIdMap(st2, exportVal) in
+  Ok({
+    value = {
+      exportCore = Global(exportId, None),
+      exportType = tyEv.value,
+      exports = expNames
+    },
+    state = stateWithEvalCtx(st2, tyEv.ctx)
+  })
+
+primitivePreludeTypeNames: List(String) = [
+  "List",
+  "Void",
+  "Maybe",
+  "Result",
+  "Pair",
+  "Dec",
+  "IOError",
+  "ReadLine",
+  "Reader",
+  "Writer",
+  "OpenReaderResult",
+  "OpenWriterResult",
+  "OSState",
+  "OSWorld",
+  "Vect",
+  "Fin",
+  "Array",
+  "Actor",
+  "Join",
+  "Sender",
+  "Receiver",
+  "spawn",
+  "actorSend",
+  "actorStop",
+  "actorJoin",
+  "channel",
+  "channelSend",
+  "channelRecv",
+  "plus",
+  "Less",
+  "Positive",
+  "decPositive",
+  "intMeasure",
+  "intMeasureStep"
+]
+
+PreludeLoopOut = {
+  state: ElabState,
+  pending: List(PendingSigEntry),
+  exportOpt: Maybe({ value: SurfaceExpr, span: Span })
+}
+
+elaboratePreludeItemsLoop: (
+  ElabState,
+  List(SurfaceItem),
+  List(PendingSigEntry),
+  Maybe({ value: SurfaceExpr, span: Span })
+) -> Result(PreludeLoopOut, Diagnostic)
+elaboratePreludeItemsLoop <- (state, items, pending, exportOpt) =>
+  match (items) {
+    @[] => Ok({ state = state, pending = pending, exportOpt = exportOpt }),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemExport(val, sp) =>
+          elaboratePreludeItemsLoop(
+            state,
+            rest,
+            pending,
+            Some({ value = val, span = sp })
+          ),
+        @ItemImport(path, sp) =>
+          let @Ok(st1) = elaborateImportItem(state, path, False, sp)
+            else! @Err(e) => Err(e) in
+          elaboratePreludeItemsLoop(st1, rest, pending, exportOpt),
+        @ItemImportImpl(path, sp) =>
+          let @Ok(st1) = elaborateImportItem(state, path, True, sp)
+            else! @Err(e) => Err(e) in
+          elaboratePreludeItemsLoop(st1, rest, pending, exportOpt),
+        _ =>
+          let handledPair = match (rest) {
+            @[nextItem, ...rest2] =>
+              if terminationProofPairP(item, nextItem) then
+                Some({ proofBlock = nextItem, tail = rest2 })
+              else
+                None,
+            @[] => None
+          } in
+          match (handledPair) {
+            @Some(pr) =>
+              let @Ok(wfRes) = elaborateToplevelWfTerminationPair(
+                makeFullElabHooks(),
+                elaborateToplevelItem,
+                state,
+                item,
+                pr.proofBlock,
+                pending
+              )
+                else! @Err(e) => Err(e) in
+              elaboratePreludeItemsLoop(
+                wfRes.state,
+                pr.tail,
+                wfRes.value.pending,
+                exportOpt
+              ),
+            @None =>
+              let @Ok(itRes) = elaborateToplevelItem(state, item, pending)
+                else! @Err(e) => Err(e) in
+              elaboratePreludeItemsLoop(
+                itRes.state,
+                rest,
+                itRes.value.pending,
+                exportOpt
+              )
+          }
+      }
+  }
+
+elaboratePreludeProgram: (SurfaceProgram, ElabState) ->
+  Result(ElabState, Diagnostic)
+elaboratePreludeProgram = (prog, initialState) =>
+  let @Ok(loopRes) = elaboratePreludeItemsLoop(
+    initialState,
+    prog.items,
+    [],
+    None
+  )
+    else! @Err(e) => Err(e) in
+  if listLenInt<PendingSigEntry>(loopRes.pending) > 0 then
+    Err(
+      makeMutualErr(
+        loopRes.state,
+        "missing-definition",
+        "prelude has an unfinished signature",
+        None
+      )
+    )
+  else
+    let stFinal = match (loopRes.exportOpt) {
+      @None => loopRes.state,
+      @Some(ex) => {
+        ...loopRes.state,
+        names = surfaceExportNameIdMap(loopRes.state, ex.value)
+      }
+    } in
+    Ok(stFinal)
+
+buildPrimitiveModuleInterface: ElabState -> ElabResult(ModuleInterface)
+buildPrimitiveModuleInterface = state =>
+  let namePairs = M.toList<String, String>(state.names) in
+  let keys = mapList<Pair(String, String), SurfaceItem>(
+    namePairs,
+    p => ItemBinding(p.first, None, EVar(p.first, zeroSpan), False, zeroSpan)
+  ) in
+  let exportExpr = ECombination(keys, zeroSpan) in
+  let @Ok(exRes) = elaborateExportNode(
+    state,
+    "std:primitive",
+    exportExpr,
+    zeroSpan
+  )
+    else! @Err(e) => Err(e) in
+  let iface: ModuleInterface = {
+    name = "std:primitive",
+    path = "std:primitive",
+    exportCore = Some(exRes.value.exportCore),
+    exportType = Some(exRes.value.exportType),
+    exports = exRes.value.exports,
+    interfaces = [],
+    instances = [],
+    uniqueConstructors = [],
+    lexicalConstructors = [],
+    ensuresContracts = []
+  } in
+  Ok({ value = iface, state = exRes.state })
+
+initialBuiltinNamesMap: () -> M.Map(String, String)
+initialBuiltinNamesMap = () =>
+  foldl<Pair(String, String), M.Map(String, String)>(
+    builtinOperatorNameAlist(),
+    M.empty<String, String>(),
+    (m, p) => M.insert<String, String>(m, p.first, p.second)
+  )
+
+buildPrimitiveSnapshot: String -> Result(PrimitiveSnapshot, Diagnostic)
+buildPrimitiveSnapshot = source =>
+  let @Ok(prog) = parseProgram(source) else! @Err(e) => Err(e) in
+  let init0 = makeElabState("std", standardCoreEnv(), True) in
+  let init1 = { ...init0, names = initialBuiltinNamesMap() } in
+  let @Ok(st1) = elaboratePreludeProgram(prog, init1) else! @Err(e) => Err(e) in
+  let @Ok(ifaceRes) = buildPrimitiveModuleInterface(st1)
+    else! @Err(e) => Err(e) in
+  let st2 = ifaceRes.state in
+  Ok({
+    source = source,
+    state = st2,
+    definitions = reverse<CoreDef>(st2.definitions),
+    moduleInterface = ifaceRes.value
+  })
+
+filterPrimitiveNamesForPrelude: M.Map(String, String) -> M.Map(String, String)
+filterPrimitiveNamesForPrelude = names =>
+  foldl<String, M.Map(String, String)>(
+    primitivePreludeTypeNames,
+    M.empty<String, String>(),
+    (acc, nm) =>
+      match (M.lookup<String, String>(names, nm)) {
+        @Some(id) => M.insert<String, String>(acc, nm, id),
+        @None => acc
+      }
+  )
+
+buildPreludeSnapshot: (PrimitiveSnapshot, String) ->
+  Result(PreludeSnapshot, Diagnostic)
+buildPreludeSnapshot = (prim, source) =>
+  let @Ok(prog) = parseProgram(source) else! @Err(e) => Err(e) in
+  let initSt: ElabState = {
+    ...prim.state,
+    moduleName = "std",
+    allowOracles = False,
+    definitions = [],
+    importedModules = M.insert<String, ModuleInterface>(
+      M.empty<String, ModuleInterface>(),
+      "std:primitive",
+      prim.moduleInterface
+    ),
+    moduleSpecMap = M.insert<String, String>(
+      M.empty<String, String>(),
+      "std:primitive",
+      "std:primitive"
+    ),
+    names = filterPrimitiveNamesForPrelude(prim.state.names)
+  } in
+  let @Ok(st1) = elaboratePreludeProgram(prog, initSt)
+    else! @Err(e) => Err(e) in
+  let exportedIds = mapList<Pair(String, String), String>(
+    M.toList<String, String>(st1.names),
+    p => p.second
+  ) in
+  let preludeLexCtors = mapList<
+    LexicalConstructorEntry,
+    LexicalConstructorEntry
+  >(
+    filter<LexicalConstructorEntry>(
+      st1.lexicalConstructors,
+      e => strMember(e.choiceId, exportedIds)
+    ),
+    e => { ...e, sourceKind = CtorSourcePrelude }
+  ) in
+  let stFinal: ElabState = {
+    ...st1,
+    lexicalConstructors = preludeLexCtors,
+    importedModules = M.empty<String, ModuleInterface>(),
+    moduleSpecMap = M.empty<String, String>()
+  } in
+  let allDefs = appendList<CoreDef>(
+    prim.definitions,
+    reverse<CoreDef>(st1.definitions)
+  ) in
+  Ok({
+    source = source,
+    state = stFinal,
+    definitions = allDefs,
+    primitiveInterface = prim.moduleInterface
+  })
+
+loadPreludeSnapshot: (String, String) -> Result(PreludeSnapshot, Diagnostic)
+loadPreludeSnapshot = (primSource, preludeSource) =>
+  let @Ok(primSnap) = buildPrimitiveSnapshot(primSource)
+    else! @Err(e) => Err(e) in
+  buildPreludeSnapshot(primSnap, preludeSource)
+
+validateExportPlacementLoop: (ElabState, List(SurfaceItem), Bool) ->
+  Result(Unit, Diagnostic)
+validateExportPlacementLoop <- (state, items, seenExport) =>
+  match (items) {
+    @[] => Ok({}),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemExport(_, _) => validateExportPlacementLoop(state, rest, True),
+        @ItemExportImpl(_, _) => validateExportPlacementLoop(state, rest, True),
+        _ =>
+          if seenExport then
+            Err(
+              makeMutualErr(
+                state,
+                "invalid-export",
+                "export declarations must appear at the end of a module",
+                Some(itemSpan(item))
+              )
+            )
+          else
+            validateExportPlacementLoop(state, rest, False)
+      }
+  }
+
+UserProgramAcc = {
+  state: ElabState,
+  pending: List(PendingSigEntry),
+  exportOpt: Maybe({ value: SurfaceExpr, span: Span }),
+  exportImplPaths: List(String),
+  exportImplSpan: Maybe(Span)
+}
+
+elaborateUserImportsLoop: (ElabState, List(SurfaceItem)) ->
+  Result(ElabState, Diagnostic)
+elaborateUserImportsLoop <- (state, items) =>
+  match (items) {
+    @[] => Ok(state),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemImport(path, sp) =>
+          let @Ok(st1) = elaborateImportItem(state, path, False, sp)
+            else! @Err(e) => Err(e) in
+          elaborateUserImportsLoop(st1, rest),
+        @ItemImportImpl(path, sp) =>
+          let @Ok(st1) = elaborateImportItem(state, path, True, sp)
+            else! @Err(e) => Err(e) in
+          elaborateUserImportsLoop(st1, rest),
+        _ => elaborateUserImportsLoop(state, rest)
+      }
+  }
+
+elaborateUserItemsLoop: (UserProgramAcc, List(SurfaceItem)) ->
+  Result(UserProgramAcc, Diagnostic)
+elaborateUserItemsLoop <- (acc, items) =>
+  match (items) {
+    @[] => Ok(acc),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemImport(_, _) => elaborateUserItemsLoop(acc, rest),
+        @ItemImportImpl(_, _) => elaborateUserItemsLoop(acc, rest),
+        @ItemExport(val, sp) =>
+          match (acc.exportOpt) {
+            @Some(_) =>
+              Err(
+                makeMutualErr(
+                  acc.state,
+                  "duplicate-export",
+                  "module may have at most one export declaration",
+                  Some(sp)
+                )
+              ),
+            @None =>
+              elaborateUserItemsLoop(
+                { ...acc, exportOpt = Some({ value = val, span = sp }) },
+                rest
+              )
+          },
+        @ItemExportImpl(path, sp) =>
+          let firstSp = match (acc.exportImplSpan) {
+            @Some(s) => Some(s),
+            @None => Some(sp)
+          } in
+          elaborateUserItemsLoop(
+            {
+              ...acc,
+              exportImplPaths = appendList<String>(acc.exportImplPaths, [path]),
+              exportImplSpan = firstSp
+            },
+            rest
+          ),
+        _ =>
+          let handledPair = match (rest) {
+            @[nextItem, ...rest2] =>
+              if terminationProofPairP(item, nextItem) then
+                Some({ proofBlock = nextItem, tail = rest2 })
+              else
+                None,
+            @[] => None
+          } in
+          match (handledPair) {
+            @Some(pr) =>
+              let @Ok(wfRes) = elaborateToplevelWfTerminationPair(
+                makeFullElabHooks(),
+                elaborateToplevelItem,
+                acc.state,
+                item,
+                pr.proofBlock,
+                acc.pending
+              )
+                else! @Err(e) => Err(e) in
+              elaborateUserItemsLoop(
+                { ...acc, state = wfRes.state, pending = wfRes.value.pending },
+                pr.tail
+              ),
+            @None =>
+              let @Ok(itRes) = elaborateToplevelItem(
+                acc.state,
+                item,
+                acc.pending
+              )
+                else! @Err(e) => Err(e) in
+              elaborateUserItemsLoop(
+                { ...acc, state = itRes.state, pending = itRes.value.pending },
+                rest
+              )
+          }
+      }
+  }
+
+elaborateProgram: (
+  PreludeSnapshot,
+  SurfaceProgram,
+  String,
+  M.Map(String, ModuleInterface),
+  M.Map(String, String),
+  List(CoreDef)
+) -> Result(ElaborateProgramOut, Diagnostic)
+elaborateProgram = (
+  prelude,
+  surfaceProgram,
+  moduleName,
+  importedModules,
+  moduleSpecMap,
+  priorDefinitions
+) =>
+  let isStdPkg = match (modulePackageName(moduleName)) {
+    @Some(pkg) => pkg == "std",
+    @None => False
+  } in
+  let effectiveImports = if isStdPkg
+    && !M.member<String, ModuleInterface>(importedModules, "std:primitive") then
+    M.insert<String, ModuleInterface>(
+      importedModules,
+      "std:primitive",
+      prelude.primitiveInterface
+    )
+  else
+    importedModules in
+  let @Ok(envWithPrior) = registerPriorDefsLoop(
+    prelude.state.evalCtx.globals,
+    priorDefinitions
+  )
+    else! @Err(e) => Err(e) in
+  let st0: ElabState = {
+    ...stateWithGlobals(prelude.state, envWithPrior),
+    moduleName = moduleName,
+    allowOracles = False,
+    definitions = [],
+    importedModules = effectiveImports,
+    moduleSpecMap = moduleSpecMap
+  } in
+  let @Ok(_) = validateExportPlacementLoop(st0, surfaceProgram.items, False)
+    else! @Err(e) => Err(e) in
+  let @Ok(stImp) = elaborateUserImportsLoop(st0, surfaceProgram.items)
+    else! @Err(e) => Err(e) in
+  let initAcc: UserProgramAcc = {
+    state = stImp,
+    pending = [],
+    exportOpt = None,
+    exportImplPaths = [],
+    exportImplSpan = None
+  } in
+  let @Ok(doneAcc) = elaborateUserItemsLoop(initAcc, surfaceProgram.items)
+    else! @Err(e) => Err(e) in
+  match (doneAcc.pending) {
+    @[p, ..._] =>
+      Err(
+        makeMutualErr(
+          doneAcc.state,
+          "missing-definition",
+          "signature " + p.name + " has no definition",
+          Some(p.span)
+        )
+      ),
+    @[] =>
+      let @Ok(exDone) = match (doneAcc.exportOpt) {
+        @None =>
+          Ok({
+            exportCore = None,
+            exportType = None,
+            exports = M.empty<String, String>(),
+            state = doneAcc.state
+          }),
+        @Some(ex) =>
+          let @Ok(exRes) = elaborateExportNode(
+            doneAcc.state,
+            moduleName,
+            ex.value,
+            ex.span
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            exportCore = Some(exRes.value.exportCore),
+            exportType = Some(exRes.value.exportType),
+            exports = exRes.value.exports,
+            state = exRes.state
+          })
+      }
+        else! @Err(e) => Err(e) in
+      let stEx = exDone.state in
+      let exportedIds = mapList<Pair(String, String), String>(
+        M.toList<String, String>(exDone.exports),
+        p => p.second
+      ) in
+      let @Ok(expInstances) = collectExportedInstances(
+        stEx,
+        moduleName,
+        doneAcc.exportImplPaths,
+        doneAcc.exportImplSpan
+      )
+        else! @Err(e) => Err(e) in
+      let expInterfaces = moduleInterfaceInterfacesFor(
+        stEx,
+        moduleName,
+        exportedIds
+      ) in
+      let expUniqueCtors = moduleInterfaceUniqueConstructorsFor(
+        stEx,
+        moduleName,
+        exportedIds
+      ) in
+      let expLexCtors = moduleInterfaceLexicalConstructorsFor(
+        stEx,
+        exportedIds
+      ) in
+      let expEnsures = filter<EnsuresContract>(
+        stEx.ensuresContracts,
+        c => modulePrefixP(c.targetId, moduleName)
+      ) in
+      let modIface: ModuleInterface = {
+        name = moduleName,
+        path = moduleName,
+        exportCore = exDone.exportCore,
+        exportType = exDone.exportType,
+        exports = exDone.exports,
+        interfaces = expInterfaces,
+        instances = expInstances,
+        uniqueConstructors = expUniqueCtors,
+        lexicalConstructors = expLexCtors,
+        ensuresContracts = expEnsures
+      } in
+      Ok({
+        state = stEx,
+        definitions = reverse<CoreDef>(stEx.definitions),
+        moduleInterface = modIface
+      })
+  }
+
+elaborateSourceProgram: (PreludeSnapshot, String, String) ->
+  Result(ElaborateProgramOut, Diagnostic)
+elaborateSourceProgram = (prelude, source, moduleName) =>
+  let @Ok(prog) = parseProgram(source) else! @Err(e) => Err(e) in
+  elaborateProgram(
+    prelude,
+    prog,
+    moduleName,
+    M.empty<String, ModuleInterface>(),
+    M.empty<String, String>(),
+    []
+  )
+
+verifyProgramWithKernel: (PreludeSnapshot, ElaborateProgramOut) ->
+  Result(CheckedProgram, Diagnostic)
+verifyProgramWithKernel = (prelude, out) =>
+  checkCoreProgram(standardCoreEnv(), out.definitions, prelude.definitions)
+
+export {
+  PrimitiveSnapshot,
+  PreludeSnapshot,
+  ElaborateProgramOut,
+  ToplevelOut,
+  primitivePreludeTypeNames,
+  elaborateToplevelItem,
+  elaborateToplevelMutual,
+  buildPrimitiveSnapshot,
+  buildPreludeSnapshot,
+  loadPreludeSnapshot,
+  elaborateProgram,
+  elaborateSourceProgram,
+  verifyProgramWithKernel
+}

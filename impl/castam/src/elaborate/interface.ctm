@@ -2437,7 +2437,7 @@ dropCharsIntLocal <- (chars, n) =>
 modulePrefixP: (String, String) -> Bool
 modulePrefixP = (id, modName) =>
   let prefix = modName + ":" in
-  if !Strings.startsWith(prefix, id) then
+  if !Strings.startsWith(id, prefix) then
     False
   else
     let restChars = dropCharsIntLocal(
@@ -2451,7 +2451,7 @@ modulePrefixP = (id, modName) =>
       let afterColon = Strings.fromChars(
         dropCharsIntLocal(restChars, nextColon)
       ) in
-      Strings.startsWith(":ctor:", afterColon)
+      Strings.startsWith(afterColon, ":ctor:")
 
 hasEnsuresCompanion: (List(EnsuresContract), String) -> Bool
 hasEnsuresCompanion <- (contracts, compId) =>

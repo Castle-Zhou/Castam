@@ -1,0 +1,3142 @@
+M = import("std:map")
+Strings = import("std:string")
+@{ Span, Diagnostic } = import("frontend/span")
+@{
+  ProofClauseKind,
+  ProofClause,
+  SurfacePattern,
+  Param,
+  PatParam,
+  CtorDecl,
+  SurfaceItem,
+  SurfaceExpr,
+  patSpan,
+  itemSpan,
+  exprSpan
+} = import("frontend/ast")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listLenInt,
+  listGetInt,
+  makeBinder,
+  coreShift,
+  coreSubstMany,
+  lookupCoreDef,
+  registerCoreDef
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemVal,
+  EvalCtx,
+  makeSemNeutralVar,
+  unwrapSemMultiplicity
+} = import("core/value")
+@{
+  forceSem,
+  applySem,
+  evalCore,
+  instantiatePiDomain,
+  instantiatePiResult,
+  readbackValue,
+  convertValue
+} = import("core/nbe")
+@{
+  emptyKernelContext,
+  kernelExtendDict,
+  kernelExtendLocal,
+  kernelEnvForDepth,
+  kernelEnvForContext,
+  kernelEvaluateType
+} = import("core/context")
+@{ inferCore } = import("core/check")
+@{
+  ElabCtx,
+  EnsuresContract,
+  WfSelfRecursionInfo,
+  ConstraintOrigin,
+  Constraint,
+  ElabState,
+  ElabResult,
+  ElabHooks,
+  ConstructorSourceKind,
+  elabFail,
+  stateWithEvalCtx,
+  stateWithGlobals,
+  stateRegisterName,
+  lookupSurfaceGlobal,
+  registerDefinitionLexicalConstructors,
+  addElabConstraint,
+  reservedSurfaceNameP,
+  surfacePatternBoundNames,
+  strMember
+} = import("elaborate/state")
+@{
+  freshMeta,
+  unifyElabTypesCompatible,
+  zonkCoreTerm,
+  piGroupImplicitP
+} = import("elaborate/meta")
+@{
+  resolveCanonicalGlobalId,
+  buildCoreAppSpine,
+  solvePendingConstraints,
+  finalizeCoreDefinition
+} = import("elaborate/solver")
+@{ modulePrefixP } = import("elaborate/interface")
+@{
+  annotationMultiplicityCore,
+  elaborateSurfaceTypeAnnotation,
+  surfaceChoiceTypeExpressionP,
+  snapshotVerificationEvidence
+} = import("elaborate/types")
+@{
+  PatternBinding,
+  MatchItem,
+  elaboratePatternPlan,
+  patternBindingCoreWithSubjectGlobal,
+  patternContainsConstructorP,
+  compilePatternItems,
+  patternExhaustiveP
+} = import("elaborate/pattern")
+@{ elaborateImplicitBinderMeta } = import("elaborate/expr")
+@{ finalizeDefinitionTotality } = import("elaborate/totality")
+
+PendingSigEntry = {
+  name: String,
+  signature: CoreTerm,
+  multiplicity: Multiplicity,
+  span: Span
+}
+
+ToplevelItemFn = (ElabState, SurfaceItem, List(PendingSigEntry)) ->
+  ElabResult({ pending: List(PendingSigEntry), def: Maybe(CoreDef) })
+
+lookupPendingSig: (List(PendingSigEntry), String) -> Maybe(PendingSigEntry)
+lookupPendingSig <- (pending, name) =>
+  match (pending) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.name == name then Some(e) else lookupPendingSig(rest, name)
+  }
+
+removePendingSig: (List(PendingSigEntry), String) -> List(PendingSigEntry)
+removePendingSig = (pending, name) =>
+  filter<PendingSigEntry>(pending, e => e.name != name)
+
+isSemUniversePf: SemVal -> Bool
+isSemUniversePf = @SemUniverse(_, _, _, _) => True <| _ => False
+
+semPiBindersPf: SemVal -> List(Binder)
+semPiBindersPf =
+  @SemPiGroup(@PiGroup(bs, _, _, _, _, _), _, _, _, _) => bs
+  <| _ => []
+
+makeNeutralsPf: (Int, Int) -> List(SemVal)
+makeNeutralsPf <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralsPf(start + 1, count - 1)]
+
+coreSignatureEndsInUniverseP: CoreTerm -> Bool
+coreSignatureEndsInUniverseP <-
+  @Universe(_, _) => True
+  <| @PiGroup(_, res, _, _, _, _) => coreSignatureEndsInUniverseP(res)
+  <| @LamGroup(_, body, _) => coreSignatureEndsInUniverseP(body)
+  <| @MultiplicityType(_, inner, _) => coreSignatureEndsInUniverseP(inner)
+  <| _ => False
+
+validateToplevelPatNamesLoop: (
+  ElabState,
+  List(String),
+  List(String),
+  List(PendingSigEntry),
+  Span
+) -> ElabResult(Unit)
+validateToplevelPatNamesLoop <- (state, names, seen, pending, span) =>
+  match (names) {
+    @[] => Ok({ value = {}, state = state }),
+    @[name, ...rest] =>
+      if strMember(name, seen) then
+        elabFail<Unit>(
+          state,
+          "duplicate-binding",
+          "duplicate pattern binding " + name,
+          Some(span)
+        )
+      else if reservedSurfaceNameP(name)
+        || isSome(lookupSurfaceGlobal(state, name))
+        || isSome(lookupPendingSig(pending, name)) then
+        elabFail<Unit>(
+          state,
+          "duplicate-definition",
+          "duplicate or reserved top-level name " + name,
+          Some(span)
+        )
+      else
+        validateToplevelPatNamesLoop(
+          state,
+          rest,
+          [name, ...seen],
+          pending,
+          span
+        )
+  }
+
+findPatBindingByName: (List(PatternBinding), String) -> Maybe(PatternBinding)
+findPatBindingByName <- (bindings, name) =>
+  match (bindings) {
+    @[] => None,
+    @[b, ...rest] =>
+      if b.name == name then Some(b) else findPatBindingByName(rest, name)
+  }
+
+elaborateCtorPatNamesLoop: (
+  ElabState,
+  SurfacePattern,
+  String,
+  SemVal,
+  List(String),
+  Span
+) -> ElabResult(Unit)
+elaborateCtorPatNamesLoop <- (state, pat, hiddenId, rhsTy, names, span) =>
+  match (names) {
+    @[] => Ok({ value = {}, state = state }),
+    @[name, ...rest] =>
+      let subjectCore = Global(hiddenId, Some(span)) in
+      let item: MatchItem = {
+        pattern = pat,
+        core = subjectCore,
+        type = rhsTy,
+        value = makeSemNeutralVar(0),
+        multiplicity = Default
+      } in
+      let @Ok(mRes) = compilePatternItems(
+        state,
+        emptyKernelContext(),
+        [item],
+        [],
+        None,
+        None,
+        0,
+        None,
+        None,
+        (stLeaf, _, bindings, _, _) =>
+          match (findPatBindingByName(bindings, name)) {
+            @None =>
+              elabFail<{ core: CoreTerm, type: SemVal }>(
+                stLeaf,
+                "internal-error",
+                "pattern binding was not produced",
+                Some(span)
+              ),
+            @Some(b) =>
+              Ok({ value = { core = b.core, type = b.type }, state = stLeaf })
+          }
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(inf) = inferCore(
+        mRes.state.evalCtx,
+        emptyKernelContext(),
+        mRes.value.core
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(sigRb) = readbackValue(inf.ctx, inf.value, 0)
+        else! @Err(e) => Err(e) in
+      let id = mRes.state.moduleName + ":" + name in
+      let def: CoreDef = {
+        id = id,
+        kind = DefAlias,
+        signature = sigRb.value,
+        body = Some(mRes.value.core),
+        totalP = True,
+        pureP = True,
+        coverageCompleteP = True,
+        valueMultiplicity = Default,
+        unrestrictedP = False,
+        runtimeRepresentation = ReprNone,
+        mutualGroupId = None,
+        span = Some(span)
+      } in
+      let @Ok(fin) = finalizeCoreDefinition(
+        stateWithEvalCtx(mRes.state, sigRb.ctx),
+        def
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(nextEnv) = registerCoreDef(fin.state.evalCtx.globals, fin.value)
+        else! @Err(e) => Err(e) in
+      let stNext = stateRegisterName(
+        {
+          ...stateWithGlobals(fin.state, nextEnv),
+          definitions = [fin.value, ...fin.state.definitions]
+        },
+        name,
+        id
+      ) in
+      elaborateCtorPatNamesLoop(stNext, pat, hiddenId, rhsTy, rest, span)
+  }
+
+elaborateIrrefPatBindingsLoop: (
+  ElabState,
+  String,
+  List(PatternBinding),
+  Span
+) -> ElabResult(Unit)
+elaborateIrrefPatBindingsLoop <- (state, hiddenId, bindings, span) =>
+  match (bindings) {
+    @[] => Ok({ value = {}, state = state }),
+    @[b, ...rest] =>
+      let bSpan = match (b.span) {
+        @Some(s) => Some(s),
+        @None => Some(span)
+      } in
+      let bodyCore = patternBindingCoreWithSubjectGlobal(b, hiddenId, bSpan) in
+      let @Ok(inf) = inferCore(state.evalCtx, emptyKernelContext(), bodyCore)
+        else! @Err(e) => Err(e) in
+      let @Ok(sigRb) = readbackValue(inf.ctx, inf.value, 0)
+        else! @Err(e) => Err(e) in
+      let id = state.moduleName + ":" + b.name in
+      let def: CoreDef = {
+        id = id,
+        kind = DefAlias,
+        signature = sigRb.value,
+        body = Some(bodyCore),
+        totalP = True,
+        pureP = True,
+        coverageCompleteP = True,
+        valueMultiplicity = Default,
+        unrestrictedP = False,
+        runtimeRepresentation = ReprNone,
+        mutualGroupId = None,
+        span = bSpan
+      } in
+      let @Ok(fin) = finalizeCoreDefinition(
+        stateWithEvalCtx(state, sigRb.ctx),
+        def
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(nextEnv) = registerCoreDef(fin.state.evalCtx.globals, fin.value)
+        else! @Err(e) => Err(e) in
+      let stNext = stateRegisterName(
+        {
+          ...stateWithGlobals(fin.state, nextEnv),
+          definitions = [fin.value, ...fin.state.definitions]
+        },
+        b.name,
+        id
+      ) in
+      let canonId = resolveCanonicalGlobalId(nextEnv, id) in
+      let stLex = match (lookupCoreDef(nextEnv, canonId)) {
+        @Some(tdef) =>
+          registerDefinitionLexicalConstructors(
+            stNext,
+            tdef,
+            if modulePrefixP(canonId, stNext.moduleName) then
+              CtorSourceLocal
+            else
+              CtorSourceImport
+          ),
+        @None => stNext
+      } in
+      elaborateIrrefPatBindingsLoop(stLex, hiddenId, rest, span)
+  }
+
+isSurfaceLam: SurfaceExpr -> Bool
+isSurfaceLam = @ELam(_, _, _, _, _, _, _) => True <| _ => False
+
+elaborateToplevelPatternBinding: (
+  ElabHooks,
+  ElabState,
+  SurfacePattern,
+  SurfaceExpr,
+  Span,
+  List(PendingSigEntry)
+) -> ElabResult({ pending: List(PendingSigEntry), def: Maybe(CoreDef) })
+elaborateToplevelPatternBinding = (hooks, state, pat, valSurf, span, pending) =>
+  let @Ok(rhsInf) = hooks.elaborateInfer(state, emptyKernelContext(), valSurf)
+    else! @Err(e) => Err(e) in
+  if patternContainsConstructorP(pat) then
+    let @Ok(exh) = patternExhaustiveP(
+      rhsInf.state,
+      emptyKernelContext(),
+      pat,
+      rhsInf.value.type
+    )
+      else! @Err(e) => Err(e) in
+    if !exh.value then
+      elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+        exh.state,
+        "non-exhaustive-pattern",
+        "top-level constructor pattern binding must be exhaustive",
+        Some(span)
+      )
+    else
+      let names = surfacePatternBoundNames(pat) in
+      let @Ok(vOk) = validateToplevelPatNamesLoop(
+        exh.state,
+        names,
+        [],
+        pending,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let nextCounter = vOk.state.patternCounter + 1 in
+      let hiddenId = vOk.state.moduleName + ":$pattern" + show(nextCounter) in
+      let @Ok(sigRb) = readbackValue(vOk.state.evalCtx, rhsInf.value.type, 0)
+        else! @Err(e) => Err(e) in
+      let hiddenDef: CoreDef = {
+        id = hiddenId,
+        kind = if isSurfaceLam(valSurf) then DefFunction else DefAlias,
+        signature = sigRb.value,
+        body = Some(rhsInf.value.core),
+        totalP = True,
+        pureP = True,
+        coverageCompleteP = True,
+        valueMultiplicity = Default,
+        unrestrictedP = False,
+        runtimeRepresentation = ReprNone,
+        mutualGroupId = None,
+        span = Some(span)
+      } in
+      let stC = {
+        ...stateWithEvalCtx(vOk.state, sigRb.ctx),
+        patternCounter = nextCounter
+      } in
+      let @Ok(finHidden) = finalizeCoreDefinition(stC, hiddenDef)
+        else! @Err(e) => Err(e) in
+      let @Ok(env1) = registerCoreDef(
+        finHidden.state.evalCtx.globals,
+        finHidden.value
+      )
+        else! @Err(e) => Err(e) in
+      let stHidden = {
+        ...stateWithGlobals(finHidden.state, env1),
+        definitions = [finHidden.value, ...finHidden.state.definitions]
+      } in
+      let @Ok(done) = elaborateCtorPatNamesLoop(
+        stHidden,
+        pat,
+        hiddenId,
+        rhsInf.value.type,
+        names,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = { pending = pending, def = None }, state = done.state })
+  else
+    let @Ok(planRes) = elaboratePatternPlan(
+      rhsInf.state,
+      emptyKernelContext(),
+      pat,
+      rhsInf.value.type,
+      Default
+    )
+      else! @Err(e) => Err(e) in
+    if planRes.value.refutableP then
+      elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+        planRes.state,
+        "non-exhaustive-pattern",
+        "top-level pattern binding must be irrefutable",
+        Some(span)
+      )
+    else
+      let names = mapList<PatternBinding, String>(
+        planRes.value.bindings,
+        b => b.name
+      ) in
+      let @Ok(vOk) = validateToplevelPatNamesLoop(
+        planRes.state,
+        names,
+        [],
+        pending,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let nextCounter = vOk.state.patternCounter + 1 in
+      let hiddenId = vOk.state.moduleName + ":$pattern" + show(nextCounter) in
+      let @Ok(sigRb) = readbackValue(vOk.state.evalCtx, rhsInf.value.type, 0)
+        else! @Err(e) => Err(e) in
+      let hiddenDef: CoreDef = {
+        id = hiddenId,
+        kind = if isSurfaceLam(valSurf) then DefFunction else DefAlias,
+        signature = sigRb.value,
+        body = Some(rhsInf.value.core),
+        totalP = True,
+        pureP = True,
+        coverageCompleteP = True,
+        valueMultiplicity = Default,
+        unrestrictedP = False,
+        runtimeRepresentation = ReprNone,
+        mutualGroupId = None,
+        span = Some(span)
+      } in
+      let stC = {
+        ...stateWithEvalCtx(vOk.state, sigRb.ctx),
+        patternCounter = nextCounter
+      } in
+      let @Ok(finHidden) = finalizeCoreDefinition(stC, hiddenDef)
+        else! @Err(e) => Err(e) in
+      let @Ok(env1) = registerCoreDef(
+        finHidden.state.evalCtx.globals,
+        finHidden.value
+      )
+        else! @Err(e) => Err(e) in
+      let stHidden = {
+        ...stateWithGlobals(finHidden.state, env1),
+        definitions = [finHidden.value, ...finHidden.state.definitions]
+      } in
+      let @Ok(done) = elaborateIrrefPatBindingsLoop(
+        stHidden,
+        hiddenId,
+        planRes.value.bindings,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = { pending = pending, def = None }, state = done.state })
+
+stripLeadingMults: CoreTerm -> CoreTerm
+stripLeadingMults <-
+  @MultiplicityType(_, inner, _) => stripLeadingMults(inner)
+  <| other => other
+
+allImplicitBindersPf: List(Binder) -> Bool
+allImplicitBindersPf = bs =>
+  listLenInt<Binder>(bs) > 0
+    && foldl<Binder, Bool>(
+      bs,
+      True,
+      (acc, b) => acc && b.visibility == Implicit
+    )
+
+collectLeadingImplicitPisLoop: (CoreTerm, List(CoreTerm)) -> {
+  groups: List(CoreTerm),
+  result: CoreTerm
+}
+collectLeadingImplicitPisLoop <- (cur, revGroups) =>
+  match (cur) {
+    @PiGroup(bs, res, _, _, _, _) =>
+      if allImplicitBindersPf(bs) then
+        collectLeadingImplicitPisLoop(res, [cur, ...revGroups])
+      else
+        { groups = reverse<CoreTerm>([cur, ...revGroups]), result = res },
+    _ => { groups = reverse<CoreTerm>(revGroups), result = cur }
+  }
+
+extractProofTargetSignatureGroups: CoreTerm -> {
+  groups: List(CoreTerm),
+  result: CoreTerm
+}
+extractProofTargetSignatureGroups = sig =>
+  collectLeadingImplicitPisLoop(stripLeadingMults(sig), [])
+
+evalArgCoresPfLoop: (EvalCtx, List(CoreTerm), List(SemVal)) ->
+  Result({ values: List(SemVal), ctx: EvalCtx }, Diagnostic)
+evalArgCoresPfLoop <- (ctx, args, env) =>
+  match (args) {
+    @[] => Ok({ values = [], ctx = ctx }),
+    @[a, ...rest] =>
+      let @Ok(r) = evalCore(ctx, a, env) else! @Err(e) => Err(e) in
+      let @Ok(tail) = evalArgCoresPfLoop(r.ctx, rest, env)
+        else! @Err(e) => Err(e) in
+      Ok({ values = [r.value, ...tail.values], ctx = tail.ctx })
+  }
+
+buildProofGroupBindersLoop: (
+  EvalCtx,
+  ElabCtx,
+  List(Binder),
+  List(Int),
+  List(String),
+  Maybe(Span)
+) -> Result(
+    {
+      ctx: ElabCtx,
+      levels: List(Int),
+      paramNames: List(String),
+      evalCtx: EvalCtx
+    },
+    Diagnostic
+  )
+buildProofGroupBindersLoop <- (
+  evalCtx,
+  kctx,
+  binders,
+  revLevels,
+  revNames,
+  span
+) =>
+  match (binders) {
+    @[] =>
+      Ok({
+        ctx = kctx,
+        levels = reverse<Int>(revLevels),
+        paramNames = revNames,
+        evalCtx = evalCtx
+      }),
+    @[b, ...rest] =>
+      let lvl = kctx.depth in
+      let env = kernelEnvForDepth(lvl) in
+      let @Ok(domEv) = evalCore(evalCtx, b.type, env) else! @Err(e) => Err(e) in
+      let @Ok(domF) = forceSem(domEv.ctx, domEv.value)
+        else! @Err(e) => Err(e) in
+      let nextNames = match (b.name) {
+        @Some(bn) =>
+          if bn != "" && !Strings.startsWith(bn, "$") then
+            [bn, ...revNames]
+          else
+            revNames,
+        @None => revNames
+      } in
+      let bSpan = match (b.span) {
+        @Some(s) => Some(s),
+        @None => span
+      } in
+      let @Ok(extRes) = match (b.role) {
+        @Dictionary(ifaceId, argCores) =>
+          let @Ok(av) = evalArgCoresPfLoop(domF.ctx, argCores, env)
+            else! @Err(e) => Err(e) in
+          Ok({
+            kctx = kernelExtendDict(
+              kctx,
+              b.name,
+              domF.value,
+              b.multiplicity,
+              b.visibility,
+              None,
+              Some(ifaceId),
+              av.values,
+              bSpan
+            ),
+            evalCtx = av.ctx
+          }),
+        _ =>
+          Ok({
+            kctx = kernelExtendLocal(
+              kctx,
+              b.name,
+              domF.value,
+              b.multiplicity,
+              b.visibility,
+              None,
+              bSpan
+            ),
+            evalCtx = domF.ctx
+          })
+      }
+        else! @Err(e) => Err(e) in
+      buildProofGroupBindersLoop(
+        extRes.evalCtx,
+        extRes.kctx,
+        rest,
+        [lvl, ...revLevels],
+        nextNames,
+        span
+      )
+  }
+
+buildProofParamContextLoop: (
+  EvalCtx,
+  ElabCtx,
+  List(CoreTerm),
+  List(List(Int)),
+  List(String),
+  Maybe(Span)
+) -> Result(
+    {
+      ctx: ElabCtx,
+      levelGroups: List(List(Int)),
+      paramNames: List(String),
+      evalCtx: EvalCtx
+    },
+    Diagnostic
+  )
+buildProofParamContextLoop <- (
+  evalCtx,
+  kctx,
+  groups,
+  revLvlGroups,
+  revNames,
+  span
+) =>
+  match (groups) {
+    @[] =>
+      Ok({
+        ctx = kctx,
+        levelGroups = reverse<List(Int)>(revLvlGroups),
+        paramNames = reverse<String>(revNames),
+        evalCtx = evalCtx
+      }),
+    @[grp, ...rest] =>
+      let bs: List(Binder) = match (grp) {
+        @PiGroup(bList, _, _, _, _, _) => bList,
+        _ => []
+      } in
+      let @Ok(r) = buildProofGroupBindersLoop(
+        evalCtx,
+        kctx,
+        bs,
+        [],
+        revNames,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      buildProofParamContextLoop(
+        r.evalCtx,
+        r.ctx,
+        rest,
+        [r.levels, ...revLvlGroups],
+        r.paramNames,
+        span
+      )
+  }
+
+buildCoreVarsForLevelGroups: (List(List(Int)), Int, Maybe(Span)) ->
+  List(List(CoreTerm))
+buildCoreVarsForLevelGroups = (levelGroups, depth, span) =>
+  mapList<List(Int), List(CoreTerm)>(
+    levelGroups,
+    levels => mapList<Int, CoreTerm>(levels, lvl => Var(depth - 1 - lvl, span))
+  )
+
+buildEnsuresPiSigLoop: (
+  List(CoreTerm),
+  Int,
+  Int,
+  CoreTerm,
+  Bool,
+  Multiplicity,
+  Maybe(Span)
+) -> CoreTerm
+buildEnsuresPiSigLoop <- (groups, idx, count, resCore, totalP, resMult, span) =>
+  match (groups) {
+    @[] => resCore,
+    @[grp, ...rest] =>
+      let isLast = idx == count - 1 in
+      let inner = if isLast then
+        resCore
+      else
+        buildEnsuresPiSigLoop(
+          rest,
+          idx + 1,
+          count,
+          resCore,
+          totalP,
+          resMult,
+          span
+        ) in
+      match (grp) {
+        @PiGroup(bs, _, _, _, _, gSp) =>
+          let sp = match (span) {
+            @Some(s) => Some(s),
+            @None => gSp
+          } in
+          PiGroup(
+            bs,
+            inner,
+            totalP && idx == 0,
+            if isLast then resMult else Default,
+            Default,
+            sp
+          ),
+        _ => inner
+      }
+  }
+
+buildEnsuresPiSignature: (
+  List(CoreTerm),
+  CoreTerm,
+  Bool,
+  Multiplicity,
+  Maybe(Span)
+) -> CoreTerm
+buildEnsuresPiSignature = (piGroups, resCore, totalP, resMult, span) =>
+  buildEnsuresPiSigLoop(
+    piGroups,
+    0,
+    listLenInt<CoreTerm>(piGroups),
+    resCore,
+    totalP,
+    resMult,
+    span
+  )
+
+wrapEnsuresLamBody: (List(CoreTerm), CoreTerm, Maybe(Span)) -> CoreTerm
+wrapEnsuresLamBody <- (piGroups, bodyCore, span) =>
+  match (piGroups) {
+    @[] => bodyCore,
+    @[grp, ...rest] =>
+      let bs: List(Binder) = match (grp) {
+        @PiGroup(bList, _, _, _, _, _) => bList,
+        _ => []
+      } in
+      LamGroup(bs, wrapEnsuresLamBody(rest, bodyCore, span), span)
+  }
+
+surfaceProofRefersToFunctionP: (ElabState, SurfaceExpr) -> Bool
+surfaceProofRefersToFunctionP = (state, surface) =>
+  match (surface) {
+    @EVar(name, _) =>
+      match (lookupSurfaceGlobal(state, name)) {
+        @None => False,
+        @Some(id) =>
+          match (lookupCoreDef(state.evalCtx.globals, id)) {
+            @None => False,
+            @Some(def) =>
+              match (stripLeadingMults(def.signature)) {
+                @PiGroup(_, _, _, _, _, _) => True,
+                _ => False
+              }
+          }
+      },
+    _ => False
+  }
+
+tryWholeLemmaEnsures: (
+  ElabHooks,
+  ElabState,
+  List(CoreTerm),
+  CoreTerm,
+  List(List(Int)),
+  Int,
+  SurfaceExpr,
+  Multiplicity,
+  Span
+) -> ElabResult(CoreTerm)
+tryWholeLemmaEnsures = (
+  hooks,
+  state,
+  piGroups,
+  qSubstCore,
+  levelGroups,
+  depth,
+  proofSurf,
+  resMult,
+  clauseSpan
+) =>
+  let expCore = buildEnsuresPiSignature(
+    piGroups,
+    qSubstCore,
+    False,
+    resMult,
+    Some(clauseSpan)
+  ) in
+  let @Ok(expSem) = evalCore(state.evalCtx, expCore, [])
+    else! @Err(e) => Err(e) in
+  let @Ok(lemCore) = hooks.elaborateCheck(
+    stateWithEvalCtx(state, expSem.ctx),
+    emptyKernelContext(),
+    proofSurf,
+    expSem.value
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(stSolved) = solvePendingConstraints(lemCore.state)
+    else! @Err(e) => Err(e) in
+  let @Ok(zonked) = zonkCoreTerm(lemCore.value, stSolved.state, 0)
+    else! @Err(e) => Err(e) in
+  let shifted = if depth > 0 then coreShift(zonked, depth, 0) else zonked in
+  let varGroups = buildCoreVarsForLevelGroups(
+    levelGroups,
+    depth,
+    Some(clauseSpan)
+  ) in
+  Ok({
+    value = buildCoreAppSpine(shifted, varGroups, Some(clauseSpan)),
+    state = stSolved.state
+  })
+
+elaborateEnsuresClause: (
+  ElabHooks,
+  ElabState,
+  String,
+  String,
+  String,
+  List(CoreTerm),
+  ElabCtx,
+  List(List(Int)),
+  List(String),
+  CoreTerm,
+  SemVal,
+  SemVal,
+  ProofClause
+) -> ElabResult(CoreDef)
+elaborateEnsuresClause = (
+  hooks,
+  state,
+  moduleName,
+  targetName,
+  targetId,
+  piGroups,
+  paramCtx,
+  levelGroups,
+  paramNames,
+  fnCallCore,
+  fnCallSem,
+  resultTySem,
+  clause
+) =>
+  let clauseSpan = clause.span in
+  let resName = match (clause.resultName) {
+    @Some(n) => n,
+    @None => "result"
+  } in
+  let resSpan = match (clause.resultNameSpan) {
+    @Some(s) => s,
+    @None => clauseSpan
+  } in
+  let depth = paramCtx.depth in
+  if strMember(resName, paramNames) then
+    let msg = match (clause.resultName) {
+      @Some(_) =>
+        "ensures result name "
+          + resName
+          + " conflicts with parameter name "
+          + resName,
+      @None =>
+        "parameter "
+          + resName
+          + " shadows implicit 'result' in ensures clause; rename it with 'ensures (r): ...'"
+    } in
+    elabFail<CoreDef>(state, "duplicate-binding", msg, Some(resSpan))
+  else
+    let propCtx = kernelExtendLocal(
+      paramCtx,
+      Some(resName),
+      resultTySem,
+      Default,
+      Explicit,
+      Some(fnCallSem),
+      Some(resSpan)
+    ) in
+    match (clause.proposition) {
+      @None =>
+        elabFail<CoreDef>(
+          state,
+          "invalid-proof-clause",
+          "ensures clause requires a proposition",
+          Some(clauseSpan)
+        ),
+      @Some(propSurf) =>
+        let @Ok(qAnn) = elaborateSurfaceTypeAnnotation(
+          hooks,
+          state,
+          propCtx,
+          propSurf
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(stSolved1) = solvePendingConstraints(qAnn.state)
+          else! @Err(e) => Err(e) in
+        let qAdj = annotationMultiplicityCore(
+          qAnn.value.core,
+          qAnn.value.multiplicity
+        ) in
+        let @Ok(qAtN1) = zonkCoreTerm(qAdj, stSolved1.state, depth + 1)
+          else! @Err(e) => Err(e) in
+        let qSubstCore = coreSubstMany(qAtN1, [fnCallCore]) in
+        let @Ok(qSubstEv) = evalCore(
+          stSolved1.state.evalCtx,
+          qSubstCore,
+          kernelEnvForDepth(depth)
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(qSubstSem) = forceSem(qSubstEv.ctx, qSubstEv.value)
+          else! @Err(e) => Err(e) in
+        let @Ok(qAtN1Ev) = evalCore(
+          qSubstSem.ctx,
+          qAtN1,
+          kernelEnvForContext(propCtx)
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(qSemAtN1) = forceSem(qAtN1Ev.ctx, qAtN1Ev.value)
+          else! @Err(e) => Err(e) in
+        let stBase = stateWithEvalCtx(stSolved1.state, qSemAtN1.ctx) in
+        let @Ok(bodyAtNRes) = match (clause.value) {
+          @None =>
+            let @Ok(pfMeta) = freshMeta(
+              stBase,
+              qSubstSem.value,
+              paramCtx,
+              Some(clauseSpan),
+              Some("proof-goal")
+            )
+              else! @Err(e) => Err(e) in
+            let stCon = addElabConstraint(
+              pfMeta.state,
+              ProofConstraint(
+                qSubstSem.value,
+                paramCtx,
+                depth,
+                pfMeta.id,
+                snapshotVerificationEvidence(pfMeta.state, depth),
+                None,
+                Some(targetName),
+                None,
+                Some(clauseSpan),
+                OriginProofGoal
+              )
+            ) in
+            let @Ok(stSol) = solvePendingConstraints(stCon)
+              else! @Err(e) => Err(e) in
+            let @Ok(zk) = zonkCoreTerm(pfMeta.core, stSol.state, depth)
+              else! @Err(e) => Err(e) in
+            Ok({ value = zk, state = stSol.state }),
+          @Some(proofSurf) =>
+            let inlineAttempt: ElabResult(
+              CoreTerm
+            ) = let @Ok(ic) = hooks.elaborateCheck(
+              stBase,
+              propCtx,
+              proofSurf,
+              qSemAtN1.value
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(stSol) = solvePendingConstraints(ic.state)
+              else! @Err(e) => Err(e) in
+            let @Ok(zk) = zonkCoreTerm(ic.value, stSol.state, depth + 1)
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = coreSubstMany(zk, [fnCallCore]),
+              state = stSol.state
+            }) in
+            match (inlineAttempt) {
+              @Ok(ok) => Ok(ok),
+              @Err(inlineErr) =>
+                if listLenInt<CoreTerm>(piGroups) == 0 then
+                  Err(inlineErr)
+                else
+                  match (
+                    tryWholeLemmaEnsures(
+                      hooks,
+                      stBase,
+                      piGroups,
+                      qSubstCore,
+                      levelGroups,
+                      depth,
+                      proofSurf,
+                      Default,
+                      clauseSpan
+                    )
+                  ) {
+                    @Ok(ok) => Ok(ok),
+                    @Err(lemmaErr) =>
+                      match (
+                        tryWholeLemmaEnsures(
+                          hooks,
+                          stBase,
+                          piGroups,
+                          qSubstCore,
+                          levelGroups,
+                          depth,
+                          proofSurf,
+                          Erased,
+                          clauseSpan
+                        )
+                      ) {
+                        @Ok(ok2) => Ok(ok2),
+                        @Err(_) =>
+                          if surfaceProofRefersToFunctionP(
+                            stBase,
+                            proofSurf
+                          ) then
+                            Err(lemmaErr)
+                          else
+                            Err(inlineErr)
+                      }
+                  }
+            }
+        }
+          else! @Err(e) => Err(e) in
+        let nextProofCnt = bodyAtNRes.state.proofCounter + 1 in
+        let compId = moduleName
+          + ":$"
+          + targetName
+          + "$ensures"
+          + show(nextProofCnt) in
+        let compSig = buildEnsuresPiSignature(
+          piGroups,
+          qSubstCore,
+          True,
+          Erased,
+          Some(clauseSpan)
+        ) in
+        let compBody = wrapEnsuresLamBody(
+          piGroups,
+          bodyAtNRes.value,
+          Some(clauseSpan)
+        ) in
+        let hasGroups = listLenInt<CoreTerm>(piGroups) > 0 in
+        let def: CoreDef = {
+          id = compId,
+          kind = if hasGroups then DefFunction else DefAlias,
+          signature = compSig,
+          body = Some(compBody),
+          totalP = True,
+          pureP = True,
+          coverageCompleteP = True,
+          valueMultiplicity = if hasGroups then Default else Erased,
+          unrestrictedP = False,
+          runtimeRepresentation = ReprNone,
+          mutualGroupId = None,
+          span = Some(clauseSpan)
+        } in
+        let stCnt = { ...bodyAtNRes.state, proofCounter = nextProofCnt } in
+        let @Ok(chk) = finalizeCoreDefinition(stCnt, def)
+          else! @Err(e) => Err(e) in
+        let @Ok(fin) = finalizeDefinitionTotality(
+          chk.state,
+          chk.value,
+          chk.state.evalCtx.globals
+        )
+          else! @Err(e) => Err(e) in
+        if !fin.value.pureP || !fin.value.totalP then
+          elabFail<CoreDef>(
+            fin.state,
+            "non-total-proof-term",
+            "ensures proof for " + targetName + " must be pure and total",
+            Some(clauseSpan)
+          )
+        else
+          let @Ok(nextEnv) = registerCoreDef(
+            fin.state.evalCtx.globals,
+            fin.value
+          )
+            else! @Err(e) => Err(e) in
+          let arities = mapList<CoreTerm, Int>(
+            piGroups,
+            g =>
+              match (g) {
+                @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
+                _ => 0
+              }
+          ) in
+          let contract: EnsuresContract = {
+            targetId = targetId,
+            companionId = compId,
+            groupArities = arities,
+            span = Some(clauseSpan)
+          } in
+          let stFinal = {
+            ...stateWithGlobals(fin.state, nextEnv),
+            definitions = [fin.value, ...fin.state.definitions],
+            ensuresContracts = appendList<EnsuresContract>(
+              fin.state.ensuresContracts,
+              [contract]
+            )
+          } in
+          Ok({ value = fin.value, state = stFinal })
+    }
+
+mutual {
+  surfaceListMentionsNameP: (List(SurfaceExpr), String) -> Bool
+  surfaceListMentionsNameP <- (xs, name) =>
+    match (xs) {
+      @[] => False,
+      @[x, ...rest] =>
+        surfaceExprMentionsNameP(x, name)
+          || surfaceListMentionsNameP(rest, name)
+    }
+
+  surfaceItemListMentionsNameP: (List(SurfaceItem), String) -> Bool
+  surfaceItemListMentionsNameP <- (xs, name) =>
+    match (xs) {
+      @[] => False,
+      @[x, ...rest] =>
+        surfaceItemMentionsNameP(x, name)
+          || surfaceItemListMentionsNameP(rest, name)
+    }
+
+  surfaceOptMentionsNameP: (Maybe(SurfaceExpr), String) -> Bool
+  surfaceOptMentionsNameP <- (opt, name) =>
+    match (opt) {
+      @Some(e) => surfaceExprMentionsNameP(e, name),
+      @None => False
+    }
+
+  patParamsMentionsNameP: (List(PatParam), String) -> Bool
+  patParamsMentionsNameP <- (ps, name) =>
+    match (ps) {
+      @[] => False,
+      @[p, ...rest] =>
+        surfaceOptMentionsNameP(p.annotation, name)
+          || patParamsMentionsNameP(rest, name)
+    }
+
+  paramsMentionsNameP: (List(Param), String) -> Bool
+  paramsMentionsNameP <- (ps, name) =>
+    match (ps) {
+      @[] => False,
+      @[p, ...rest] =>
+        surfaceExprMentionsNameP(p.annotation, name)
+          || paramsMentionsNameP(rest, name)
+    }
+
+  ctorDeclsMentionsNameP: (List(CtorDecl), String) -> Bool
+  ctorDeclsMentionsNameP <- (cs, name) =>
+    match (cs) {
+      @[] => False,
+      @[c, ...rest] =>
+        surfaceListMentionsNameP(c.payloadTypes, name)
+          || surfaceListMentionsNameP(c.proofTypes, name)
+          || ctorDeclsMentionsNameP(rest, name)
+    }
+
+  surfaceItemMentionsNameP: (SurfaceItem, String) -> Bool
+  surfaceItemMentionsNameP <- (item, name) =>
+    match (item) {
+      @ItemBinding(_, annOpt, val, _, _) =>
+        surfaceOptMentionsNameP(annOpt, name)
+          || surfaceExprMentionsNameP(val, name),
+      @ItemSignature(_, ann, _) => surfaceExprMentionsNameP(ann, name),
+      @ItemPatBinding(_, val, _) => surfaceExprMentionsNameP(val, name),
+      @ItemInstance(hd, ips, ics, body, _) =>
+        surfaceExprMentionsNameP(hd, name)
+          || patParamsMentionsNameP(ips, name)
+          || surfaceListMentionsNameP(ics, name)
+          || surfaceExprMentionsNameP(body, name),
+      @ItemMutual(items, _) => surfaceItemListMentionsNameP(items, name),
+      @ItemOracle(_, annOpt, _, _) => surfaceOptMentionsNameP(annOpt, name),
+      @ItemExport(val, _) => surfaceExprMentionsNameP(val, name),
+      _ => False
+    }
+
+  surfaceExprMentionsNameP: (SurfaceExpr, String) -> Bool
+  surfaceExprMentionsNameP <- (expr, name) =>
+    match (expr) {
+      @EVar(n, _) => n == name,
+      @EApp(fn, args, _) =>
+        surfaceExprMentionsNameP(fn, name)
+          || surfaceListMentionsNameP(args, name),
+      @EImplicitApp(fn, args, _) =>
+        surfaceExprMentionsNameP(fn, name)
+          || surfaceListMentionsNameP(args, name),
+      @ELam(ips, ics, ps, ra, body, _, _) =>
+        patParamsMentionsNameP(ips, name)
+          || surfaceListMentionsNameP(ics, name)
+          || patParamsMentionsNameP(ps, name)
+          || surfaceOptMentionsNameP(ra, name)
+          || surfaceExprMentionsNameP(body, name),
+      @EBranches(bs, _, _) => surfaceListMentionsNameP(bs, name),
+      @EMatch(sc, bs, _) =>
+        surfaceListMentionsNameP(sc, name)
+          || surfaceListMentionsNameP(bs, name),
+      @EFnType(ips, ics, ps, res, _) =>
+        patParamsMentionsNameP(ips, name)
+          || surfaceListMentionsNameP(ics, name)
+          || paramsMentionsNameP(ps, name)
+          || surfaceExprMentionsNameP(res, name),
+      @ELet(_, ann, val, elseO, body, _, _, _) =>
+        surfaceOptMentionsNameP(ann, name)
+          || surfaceExprMentionsNameP(val, name)
+          || surfaceOptMentionsNameP(elseO, name)
+          || surfaceExprMentionsNameP(body, name),
+      @EDo(_, body, _) => surfaceExprMentionsNameP(body, name),
+      @EWhere(_, tgt, body, _) =>
+        surfaceExprMentionsNameP(tgt, name)
+          || surfaceExprMentionsNameP(body, name),
+      @EIf(c, t, e, _) =>
+        surfaceExprMentionsNameP(c, name)
+          || surfaceExprMentionsNameP(t, name)
+          || surfaceExprMentionsNameP(e, name),
+      @EInfix(_, _, l, r, _) =>
+        surfaceExprMentionsNameP(l, name) || surfaceExprMentionsNameP(r, name),
+      @EPrefix(_, _, x, _) => surfaceExprMentionsNameP(x, name),
+      @EAs(e, t, _) =>
+        surfaceExprMentionsNameP(e, name) || surfaceExprMentionsNameP(t, name),
+      @EProjection(obj, _, _, _) => surfaceExprMentionsNameP(obj, name),
+      @ECombination(items, _) => surfaceItemListMentionsNameP(items, name),
+      @ERecordUpdate(base, upds, _) =>
+        surfaceExprMentionsNameP(base, name)
+          || surfaceItemListMentionsNameP(upds, name),
+      @ECombinationType(keys, _) => surfaceItemListMentionsNameP(keys, name),
+      @ESequence(els, tailOpt, _) =>
+        surfaceListMentionsNameP(els, name)
+          || surfaceOptMentionsNameP(tailOpt, name),
+      @ERewriteBlock(steps, fin, _) =>
+        surfaceListMentionsNameP(steps, name)
+          || surfaceExprMentionsNameP(fin, name),
+      @EMultiplicity(_, inner, _) => surfaceExprMentionsNameP(inner, name),
+      @ETotal(inner, _) => surfaceExprMentionsNameP(inner, name),
+      @ENewtype(inner, _) => surfaceExprMentionsNameP(inner, name),
+      @ESection(body, _) => surfaceExprMentionsNameP(body, name),
+      @EChoice(cs, _) => ctorDeclsMentionsNameP(cs, name),
+      @EInterface(ps, cs, body, _) =>
+        paramsMentionsNameP(ps, name)
+          || surfaceListMentionsNameP(cs, name)
+          || surfaceExprMentionsNameP(body, name),
+      @EMutual(items, _) => surfaceItemListMentionsNameP(items, name),
+      _ => False
+    }
+}
+
+whereItemNameOpt: SurfaceItem -> Maybe(String)
+whereItemNameOpt =
+  @ItemSignature(n, _, _) => Some(n)
+  <| @ItemBinding(n, _, _, _, _) => Some(n)
+  <| _ => None
+
+itemMentionsAnyName: (SurfaceItem, String, List(String)) -> Bool
+itemMentionsAnyName = (item, targetName, postNames) =>
+  surfaceItemMentionsNameP(item, targetName)
+    || foldl<String, Bool>(
+      postNames,
+      False,
+      (acc, pn) => acc || surfaceItemMentionsNameP(item, pn)
+    )
+
+partitionClosureLoop: (List(SurfaceItem), String, List(String)) -> List(String)
+partitionClosureLoop <- (items, targetName, postNames) =>
+  let step = foldl<SurfaceItem, { names: List(String), changed: Bool }>(
+    items,
+    { names = postNames, changed = False },
+    (acc, item) =>
+      match (whereItemNameOpt(item)) {
+        @Some(iname) =>
+          if !strMember(iname, acc.names)
+            && itemMentionsAnyName(item, targetName, acc.names) then
+            { names = [iname, ...acc.names], changed = True }
+          else
+            acc,
+        @None => acc
+      }
+  ) in
+  if step.changed then
+    partitionClosureLoop(items, targetName, step.names)
+  else
+    step.names
+
+partitionProofWhereItems: (List(SurfaceItem), String) -> {
+  preItems: List(SurfaceItem),
+  postItems: List(SurfaceItem)
+}
+partitionProofWhereItems = (whereItems, targetName) =>
+  let postNames = partitionClosureLoop(whereItems, targetName, []) in
+  let split = foldl<
+    SurfaceItem,
+    { pre: List(SurfaceItem), post: List(SurfaceItem) }
+  >(
+    whereItems,
+    { pre = [], post = [] },
+    (acc, item) =>
+      let isPost = match (whereItemNameOpt(item)) {
+        @Some(n) => strMember(n, postNames),
+        @None => False
+      } in
+      if isPost then
+        { ...acc, post = [item, ...acc.post] }
+      else
+        { ...acc, pre = [item, ...acc.pre] }
+  ) in
+  {
+    preItems = reverse<SurfaceItem>(split.pre),
+    postItems = reverse<SurfaceItem>(split.post)
+  }
+
+isTerminationClauseKind: ProofClauseKind -> Bool
+isTerminationClauseKind =
+  @ProofAcc => True
+  <| @ProofDecreases => True
+  <| @ProofEnsures => False
+
+terminationProofPairP: (SurfaceItem, SurfaceItem) -> Bool
+terminationProofPairP = (item, next) =>
+  match (item) {
+    @ItemBinding(bName, _, val, recP, _) =>
+      if recP && !surfaceChoiceTypeExpressionP(val) then
+        match (next) {
+          @ItemProofBlock(tName, _, clauses, _, _) =>
+            bName == tName
+              && foldl<ProofClause, Bool>(
+                clauses,
+                False,
+                (acc, c) => acc || isTerminationClauseKind(c.kind)
+              ),
+          _ => False
+        }
+      else
+        False,
+    _ => False
+  }
+
+appendWfRecParamToSurfaceBody: (SurfaceExpr, String, Span) -> Maybe(SurfaceExpr)
+appendWfRecParamToSurfaceBody = (value, recVarName, span) =>
+  let recParam: PatParam = {
+    pattern = PVar(recVarName, span),
+    annotation = None,
+    span = span
+  } in
+  match (value) {
+    @EBranches(branches, blk, bSpan) =>
+      Some(
+        EBranches(
+          mapList<SurfaceExpr, SurfaceExpr>(
+            branches,
+            b =>
+              match (b) {
+                @ELam(ips, ics, ps, ra, body, gb, sp) =>
+                  ELam(
+                    ips,
+                    ics,
+                    appendList<PatParam>(ps, [recParam]),
+                    ra,
+                    body,
+                    gb,
+                    sp
+                  ),
+                other => other
+              }
+          ),
+          blk,
+          bSpan
+        )
+      ),
+    @ELam(ips, ics, ps, ra, body, gb, sp) =>
+      Some(
+        ELam(ips, ics, appendList<PatParam>(ps, [recParam]), ra, body, gb, sp)
+      ),
+    _ => None
+  }
+
+peelWfSurfaceImplicitHeader: SurfaceExpr -> {
+  implParams: List(PatParam),
+  innerBody: SurfaceExpr
+}
+peelWfSurfaceImplicitHeader = value =>
+  match (value) {
+    @ELam(ips, ics, ps, ra, body, gb, sp) =>
+      if gb then
+        { implParams = ips, innerBody = body }
+      else if listLenInt<PatParam>(ips) > 0
+        || listLenInt<SurfaceExpr>(ics) > 0 then
+        { implParams = ips, innerBody = ELam([], [], ps, ra, body, False, sp) }
+      else
+        { implParams = [], innerBody = value },
+    _ => { implParams = [], innerBody = value }
+  }
+
+instantiateAccClauseImplicitsGroupLoop: (
+  ElabState,
+  ElabCtx,
+  SemVal,
+  List(Binder),
+  List(SemVal),
+  List(CoreTerm),
+  Span
+) -> ElabResult({ priorVals: List(SemVal), metaArgs: List(CoreTerm) })
+instantiateAccClauseImplicitsGroupLoop <- (
+  state,
+  ctx,
+  curTy,
+  binders,
+  priors,
+  revArgs,
+  span
+) =>
+  match (binders) {
+    @[] =>
+      Ok({
+        value = { priorVals = priors, metaArgs = reverse<CoreTerm>(revArgs) },
+        state = state
+      }),
+    @[b, ...rest] =>
+      let @Ok(mRes) = elaborateImplicitBinderMeta(
+        state,
+        ctx,
+        curTy,
+        b,
+        priors,
+        Some(span)
+      )
+        else! @Err(e) => Err(e) in
+      instantiateAccClauseImplicitsGroupLoop(
+        mRes.state,
+        ctx,
+        curTy,
+        rest,
+        appendList<SemVal>(priors, [mRes.value.value]),
+        [mRes.value.core, ...revArgs],
+        span
+      )
+  }
+
+instantiateAccClauseImplicitsLoop: (
+  ElabState,
+  ElabCtx,
+  CoreTerm,
+  SemVal,
+  Span
+) -> ElabResult({ core: CoreTerm, type: SemVal })
+instantiateAccClauseImplicitsLoop <- (state, ctx, curCore, curTy, span) =>
+  let @Ok(f) = forceSem(state.evalCtx, curTy) else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(state, f.ctx) in
+  let uTy = unwrapSemMultiplicity(f.value) in
+  if !piGroupImplicitP(uTy) then
+    Ok({ value = { core = curCore, type = uTy }, state = st1 })
+  else
+    let bs = semPiBindersPf(uTy) in
+    let @Ok(grp) = instantiateAccClauseImplicitsGroupLoop(
+      st1,
+      ctx,
+      uTy,
+      bs,
+      [],
+      [],
+      span
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(resTy) = instantiatePiResult(
+      grp.state.evalCtx,
+      uTy,
+      grp.value.priorVals
+    )
+      else! @Err(e) => Err(e) in
+    instantiateAccClauseImplicitsLoop(
+      stateWithEvalCtx(grp.state, resTy.ctx),
+      ctx,
+      AppGroup(curCore, grp.value.metaArgs, Some(span)),
+      resTy.value,
+      span
+    )
+
+unifyAccProofDomainsLoop: (
+  ElabState,
+  ElabCtx,
+  SemVal,
+  List(SemVal),
+  Int,
+  List(SemVal),
+  String,
+  Span
+) -> ElabResult(Unit)
+unifyAccProofDomainsLoop <- (
+  state,
+  outerCtx,
+  curTy,
+  expDoms,
+  i,
+  wfProbes,
+  targetName,
+  span
+) =>
+  match (expDoms) {
+    @[] => Ok({ value = {}, state = state }),
+    @[expDom, ...rest] =>
+      let @Ok(wfDom) = instantiatePiDomain(state.evalCtx, curTy, wfProbes)
+        else! @Err(e) => Err(e) in
+      let u = unifyElabTypesCompatible(
+        stateWithEvalCtx(state, wfDom.ctx),
+        wfDom.value,
+        expDom,
+        outerCtx,
+        outerCtx.depth,
+        Some(span)
+      ) in
+      if !u.ok then
+        elabFail<Unit>(
+          u.state,
+          "type-mismatch",
+          "acc proof domain does not match parameter "
+            + show(i + 1)
+            + " of "
+            + targetName,
+          Some(span)
+        )
+      else
+        unifyAccProofDomainsLoop(
+          u.state,
+          outerCtx,
+          curTy,
+          rest,
+          i + 1,
+          appendList<SemVal>(wfProbes, [makeSemNeutralVar(outerCtx.depth + i)]),
+          targetName,
+          span
+        )
+  }
+
+checkAccProofIndicesLoop: (
+  ElabState,
+  List(SemVal),
+  List(SemVal),
+  List(SemVal),
+  String,
+  Span
+) -> ElabResult(Unit)
+checkAccProofIndicesLoop <- (state, idxs, probes, doms, targetName, span) =>
+  match (idxs) {
+    @[] => Ok({ value = {}, state = state }),
+    @[idxVal, ...ir] =>
+      match (probes) {
+        @[] => Ok({ value = {}, state = state }),
+        @[pr, ...prR] =>
+          match (doms) {
+            @[] => Ok({ value = {}, state = state }),
+            @[dom, ...dr] =>
+              let conv = convertValue(state.evalCtx, dom, idxVal, pr, []) in
+              let st1 = stateWithEvalCtx(state, conv.ctx) in
+              if !conv.ok then
+                elabFail<Unit>(
+                  st1,
+                  "invalid-wf-rec",
+                  "acc proof for "
+                    + targetName
+                    + " must return Acc(R, x...) on the exact parameters",
+                  Some(span)
+                )
+              else
+                checkAccProofIndicesLoop(st1, ir, prR, dr, targetName, span)
+          }
+      }
+  }
+
+readbackDomainsIncLoop: (EvalCtx, List(SemVal), Int, Int) ->
+  Result({ cores: List(CoreTerm), ctx: EvalCtx }, Diagnostic)
+readbackDomainsIncLoop <- (ctx, doms, depth, i) =>
+  match (doms) {
+    @[] => Ok({ cores = [], ctx = ctx }),
+    @[dom, ...rest] =>
+      let @Ok(rb) = readbackValue(ctx, dom, depth + i)
+        else! @Err(e) => Err(e) in
+      let @Ok(tail) = readbackDomainsIncLoop(rb.ctx, rest, depth, i + 1)
+        else! @Err(e) => Err(e) in
+      Ok({ cores = [rb.value, ...tail.cores], ctx = tail.ctx })
+  }
+
+makeIntRangePf: (Int, Int) -> List(Int)
+makeIntRangePf <- (start, count) =>
+  if count <= 0 then [] else [start, ...makeIntRangePf(start + 1, count - 1)]
+
+buildImplLevelGroupsLoop: (List(CoreTerm), Int) -> List(List(Int))
+buildImplLevelGroupsLoop <- (groups, startLvl) =>
+  match (groups) {
+    @[] => [],
+    @[g, ...rest] =>
+      let cnt = match (g) {
+        @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
+        _ => 0
+      } in
+      let lvls = makeIntRangePf(startLvl, cnt) in
+      [lvls, ...buildImplLevelGroupsLoop(rest, startLvl + cnt)]
+  }
+
+elaborateWfTerminationClause: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(CoreTerm),
+  CoreTerm,
+  List(SemVal),
+  List(SemVal),
+  ProofClause,
+  String
+) -> ElabResult({ wfCore: CoreTerm, relation: SemVal })
+elaborateWfTerminationClause = (
+  hooks,
+  state,
+  outerCtx,
+  implicitGroups,
+  explicitGroup,
+  explicitDomains,
+  xProbes,
+  clause,
+  targetName
+) =>
+  let depth = outerCtx.depth in
+  let arity = listLenInt<SemVal>(explicitDomains) in
+  let clauseSpan = clause.span in
+  match (clause.value) {
+    @None =>
+      elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+        state,
+        "invalid-wf-rec",
+        "termination clause requires a proof or measure expression",
+        Some(clauseSpan)
+      ),
+    @Some(valSurf) =>
+      match (clause.kind) {
+        @ProofAcc =>
+          let @Ok(wfInf) = hooks.elaborateInfer(state, outerCtx, valSurf)
+            else! @Err(e) => Err(e) in
+          let @Ok(instRes) = instantiateAccClauseImplicitsLoop(
+            wfInf.state,
+            outerCtx,
+            wfInf.value.core,
+            wfInf.value.type,
+            clauseSpan
+          )
+            else! @Err(e) => Err(e) in
+          match (instRes.value.type) {
+            @SemPiGroup(_, _, _, _, _) =>
+              let wfBinders = semPiBindersPf(instRes.value.type) in
+              if listLenInt<Binder>(wfBinders) != arity then
+                elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+                  instRes.state,
+                  "invalid-wf-rec",
+                  "acc proof for "
+                    + targetName
+                    + " takes "
+                    + show(listLenInt<Binder>(wfBinders))
+                    + " index arguments, expected "
+                    + show(arity),
+                  Some(exprSpan(valSurf))
+                )
+              else
+                let @Ok(uOk) = unifyAccProofDomainsLoop(
+                  instRes.state,
+                  outerCtx,
+                  instRes.value.type,
+                  explicitDomains,
+                  0,
+                  [],
+                  targetName,
+                  exprSpan(valSurf)
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(stSol) = solvePendingConstraints(uOk.state)
+                  else! @Err(e) => Err(e) in
+                let @Ok(zonkedWf) = zonkCoreTerm(
+                  instRes.value.core,
+                  stSol.state,
+                  depth
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(finWfInf) = inferCore(
+                  stSol.state.evalCtx,
+                  outerCtx,
+                  zonkedWf
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(fWfTy) = forceSem(finWfInf.ctx, finWfInf.value)
+                  else! @Err(e) => Err(e) in
+                let uWfTy = unwrapSemMultiplicity(fWfTy.value) in
+                let @Ok(resAccEv) = instantiatePiResult(
+                  fWfTy.ctx,
+                  uWfTy,
+                  xProbes
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(fAcc) = forceSem(resAccEv.ctx, resAccEv.value)
+                  else! @Err(e) => Err(e) in
+                let st2 = stateWithEvalCtx(stSol.state, fAcc.ctx) in
+                match (fAcc.value) {
+                  @SemAccType(_, relation, indices, _, _, _) =>
+                    if listLenInt<SemVal>(indices) != arity then
+                      elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+                        st2,
+                        "invalid-wf-rec",
+                        "acc proof for "
+                          + targetName
+                          + " returns Acc with "
+                          + show(listLenInt<SemVal>(indices))
+                          + " index arguments, expected "
+                          + show(arity),
+                        Some(exprSpan(valSurf))
+                      )
+                    else
+                      let @Ok(idxOk) = checkAccProofIndicesLoop(
+                        st2,
+                        indices,
+                        xProbes,
+                        explicitDomains,
+                        targetName,
+                        exprSpan(valSurf)
+                      )
+                        else! @Err(e) => Err(e) in
+                      Ok({
+                        value = { wfCore = zonkedWf, relation = relation },
+                        state = idxOk.state
+                      }),
+                  _ =>
+                    elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+                      st2,
+                      "invalid-wf-rec",
+                      "acc proof for "
+                        + targetName
+                        + " must return Acc(R, x...)",
+                      Some(exprSpan(valSurf))
+                    )
+                },
+            _ =>
+              elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+                instRes.state,
+                "invalid-wf-rec",
+                "acc proof for "
+                  + targetName
+                  + " must be a well-founded function returning Acc",
+                Some(exprSpan(valSurf))
+              )
+          },
+        @ProofDecreases =>
+          let expBs: List(Binder) = match (explicitGroup) {
+            @PiGroup(bs, _, _, _, _, _) => bs,
+            _ => []
+          } in
+          let measurePiCore = PiGroup(
+            expBs,
+            Global("std:Nat", Some(clauseSpan)),
+            True,
+            Default,
+            Default,
+            Some(clauseSpan)
+          ) in
+          let @Ok(measurePiSem) = evalCore(
+            state.evalCtx,
+            measurePiCore,
+            kernelEnvForDepth(depth)
+          )
+            else! @Err(e) => Err(e) in
+          let st0 = stateWithEvalCtx(state, measurePiSem.ctx) in
+          let inlineAttempt: ElabResult(
+            CoreTerm
+          ) = let @Ok(cm) = hooks.elaborateCheck(
+            st0,
+            outerCtx,
+            valSurf,
+            measurePiSem.value
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(stSol) = solvePendingConstraints(cm.state)
+            else! @Err(e) => Err(e) in
+          let @Ok(zk) = zonkCoreTerm(cm.value, stSol.state, depth)
+            else! @Err(e) => Err(e) in
+          Ok({ value = zk, state = stSol.state }) in
+          let @Ok(mRes) = match (inlineAttempt) {
+            @Ok(ok) => Ok(ok),
+            @Err(inlineErr) =>
+              if listLenInt<CoreTerm>(implicitGroups) == 0 then
+                Err(inlineErr)
+              else
+                let fullMeasCore = buildEnsuresPiSignature(
+                  implicitGroups,
+                  measurePiCore,
+                  True,
+                  Default,
+                  Some(clauseSpan)
+                ) in
+                let polyAttempt: ElabResult(
+                  CoreTerm
+                ) = let @Ok(fullSem) = evalCore(st0.evalCtx, fullMeasCore, [])
+                  else! @Err(e) => Err(e) in
+                let @Ok(pm) = hooks.elaborateCheck(
+                  stateWithEvalCtx(st0, fullSem.ctx),
+                  emptyKernelContext(),
+                  valSurf,
+                  fullSem.value
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(stSol) = solvePendingConstraints(pm.state)
+                  else! @Err(e) => Err(e) in
+                let @Ok(zk) = zonkCoreTerm(pm.value, stSol.state, 0)
+                  else! @Err(e) => Err(e) in
+                let shifted = if depth > 0 then
+                  coreShift(zk, depth, 0)
+                else
+                  zk in
+                let implLvls = buildImplLevelGroupsLoop(implicitGroups, 0) in
+                Ok({
+                  value = buildCoreAppSpine(
+                    shifted,
+                    buildCoreVarsForLevelGroups(
+                      implLvls,
+                      depth,
+                      Some(clauseSpan)
+                    ),
+                    Some(clauseSpan)
+                  ),
+                  state = stSol.state
+                }) in
+                match (polyAttempt) {
+                  @Ok(ok) => Ok(ok),
+                  @Err(_) => Err(inlineErr)
+                }
+          }
+            else! @Err(e) => Err(e) in
+          let @Ok(domCoresRes) = readbackDomainsIncLoop(
+            mRes.state.evalCtx,
+            explicitDomains,
+            depth,
+            0
+          )
+            else! @Err(e) => Err(e) in
+          let st1 = stateWithEvalCtx(mRes.state, domCoresRes.ctx) in
+          let @Ok(wfCoreRes) = match (domCoresRes.cores) {
+            @[d0] =>
+              Ok({
+                value = AppGroup(
+                  AppGroup(
+                    Global("std:wfMeasure", Some(clauseSpan)),
+                    [d0],
+                    Some(clauseSpan)
+                  ),
+                  [mRes.value],
+                  Some(clauseSpan)
+                ),
+                state = st1
+              }),
+            @[d0, d1] =>
+              Ok({
+                value = AppGroup(
+                  AppGroup(
+                    Global("std:wfMeasure2", Some(clauseSpan)),
+                    [d0, d1],
+                    Some(clauseSpan)
+                  ),
+                  [mRes.value],
+                  Some(clauseSpan)
+                ),
+                state = st1
+              }),
+            _ =>
+              elabFail<CoreTerm>(
+                st1,
+                "unsupported-wf-arity",
+                "decreases for "
+                  + targetName
+                  + " currently supports 1 or 2 parameters (got "
+                  + show(arity)
+                  + "); use 'acc = ...' with a custom WellFounded proof",
+                Some(clauseSpan)
+              )
+          }
+            else! @Err(e) => Err(e) in
+          let @Ok(wfInf) = inferCore(
+            wfCoreRes.state.evalCtx,
+            outerCtx,
+            wfCoreRes.value
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(fWf) = forceSem(wfInf.ctx, wfInf.value)
+            else! @Err(e) => Err(e) in
+          let uWf = unwrapSemMultiplicity(fWf.value) in
+          let @Ok(resAccEv) = instantiatePiResult(fWf.ctx, uWf, xProbes)
+            else! @Err(e) => Err(e) in
+          let @Ok(fAcc) = forceSem(resAccEv.ctx, resAccEv.value)
+            else! @Err(e) => Err(e) in
+          let st2 = stateWithEvalCtx(wfCoreRes.state, fAcc.ctx) in
+          match (fAcc.value) {
+            @SemAccType(_, relation, _, _, _, _) =>
+              Ok({
+                value = { wfCore = wfCoreRes.value, relation = relation },
+                state = st2
+              }),
+            _ =>
+              elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+                st2,
+                "invalid-wf-rec",
+                "wfMeasure did not return Acc",
+                Some(clauseSpan)
+              )
+          },
+        @ProofEnsures =>
+          elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
+            state,
+            "invalid-wf-rec",
+            "expected acc or decreases clause",
+            Some(clauseSpan)
+          )
+      }
+  }
+
+elaborateProofWhereLoop: (
+  ToplevelItemFn,
+  ElabState,
+  List(SurfaceItem),
+  List(PendingSigEntry)
+) -> ElabResult(List(PendingSigEntry))
+elaborateProofWhereLoop <- (itemFn, state, items, pending) =>
+  match (items) {
+    @[] => Ok({ value = pending, state = state }),
+    @[witem, ...rest] =>
+      let allowed = match (witem) {
+        @ItemSignature(_, _, _) => True,
+        @ItemBinding(_, _, _, _, _) => True,
+        _ => False
+      } in
+      if !allowed then
+        elabFail<List(PendingSigEntry)>(
+          state,
+          "invalid-proof-where",
+          "proof block where clause only allows signatures and definitions",
+          Some(itemSpan(witem))
+        )
+      else
+        let @Ok(r) = itemFn(state, witem, pending) else! @Err(e) => Err(e) in
+        elaborateProofWhereLoop(itemFn, r.state, rest, r.value.pending)
+  }
+
+elaborateProofWhereSubset: (
+  ToplevelItemFn,
+  ElabState,
+  List(SurfaceItem),
+  String,
+  String
+) -> ElabResult(Unit)
+elaborateProofWhereSubset = (
+  itemFn,
+  state,
+  items,
+  privatePrefix,
+  savedModuleName
+) =>
+  match (items) {
+    @[] => Ok({ value = {}, state = state }),
+    _ =>
+      let stP = { ...state, moduleName = privatePrefix } in
+      let @Ok(res) = elaborateProofWhereLoop(itemFn, stP, items, [])
+        else! @Err(e) => Err(e) in
+      match (res.value) {
+        @[first, ..._] =>
+          elabFail<Unit>(
+            { ...res.state, moduleName = savedModuleName },
+            "missing-definition",
+            "signature "
+              + first.name
+              + " in proof where clause has no definition",
+            Some(first.span)
+          ),
+        @[] =>
+          Ok({
+            value = {},
+            state = { ...res.state, moduleName = savedModuleName }
+          })
+      }
+  }
+
+listButlast: <A: Type>(List(A)) -> List(A)
+listButlast <- <A: Type>(xs) =>
+  match (xs) {
+    @[] => [],
+    @[_] => [],
+    @[h, ...t] => [h, ...listButlast<A>(t)]
+  }
+
+listLastOpt: <A: Type>(List(A)) -> Maybe(A)
+listLastOpt <- <A: Type>(xs) =>
+  match (xs) {
+    @[] => None,
+    @[only] => Some(only),
+    @[_, ...t] => listLastOpt<A>(t)
+  }
+
+renameBindersFromSurfaceLoop: (List(Binder), List(PatParam)) -> {
+  binders: List(Binder),
+  restParams: List(PatParam)
+}
+renameBindersFromSurfaceLoop <- (bs, sps) =>
+  match (bs) {
+    @[] => { binders = [], restParams = sps },
+    @[b, ...bRest] =>
+      match (sps) {
+        @[] => { binders = [b, ...bRest], restParams = [] },
+        @[sp, ...spRest] =>
+          let nextB = match (sp.pattern) {
+            @PVar(n, _) => { ...b, name = Some(n) },
+            _ => b
+          } in
+          let tail = renameBindersFromSurfaceLoop(bRest, spRest) in
+          { binders = [nextB, ...tail.binders], restParams = tail.restParams }
+      }
+  }
+
+renameImplicitGroupsFromSurface: (List(CoreTerm), List(PatParam)) ->
+  List(CoreTerm)
+renameImplicitGroupsFromSurface <- (groups, sps) =>
+  match (groups) {
+    @[] => [],
+    @[grp, ...rest] =>
+      match (grp) {
+        @PiGroup(bs, res, tot, rm, m, sp) =>
+          let r = renameBindersFromSurfaceLoop(bs, sps) in
+          [
+            PiGroup(r.binders, res, tot, rm, m, sp),
+            ...renameImplicitGroupsFromSurface(rest, r.restParams)
+          ],
+        _ => [grp, ...renameImplicitGroupsFromSurface(rest, sps)]
+      }
+  }
+
+collectExplicitDomainsLoop: (
+  EvalCtx,
+  SemVal,
+  Int,
+  Int,
+  Int,
+  List(SemVal),
+  List(SemVal)
+) -> Result(
+    { domains: List(SemVal), probes: List(SemVal), ctx: EvalCtx },
+    Diagnostic
+  )
+collectExplicitDomainsLoop <- (ctx, piSem, i, arity, depth, probes, revDoms) =>
+  if i >= arity then
+    Ok({ domains = reverse<SemVal>(revDoms), probes = probes, ctx = ctx })
+  else
+    let @Ok(dom) = instantiatePiDomain(ctx, piSem, probes)
+      else! @Err(e) => Err(e) in
+    collectExplicitDomainsLoop(
+      dom.ctx,
+      piSem,
+      i + 1,
+      arity,
+      depth,
+      appendList<SemVal>(probes, [makeSemNeutralVar(depth + i)]),
+      [dom.value, ...revDoms]
+    )
+
+buildWfNamedBindersLoop: (
+  EvalCtx,
+  List(SemVal),
+  List(Binder),
+  Int,
+  Int,
+  Int,
+  String,
+  String,
+  Span
+) -> Result({ binders: List(Binder), ctx: EvalCtx }, Diagnostic)
+buildWfNamedBindersLoop <- (
+  ctx,
+  doms,
+  origBinders,
+  arity,
+  i,
+  baseDepth,
+  singleFb,
+  prefixFb,
+  span
+) =>
+  match (doms) {
+    @[] => Ok({ binders = [], ctx = ctx }),
+    @[dom, ...dRest] =>
+      let origOpt: Maybe(Binder) = match (origBinders) {
+        @[ob, ..._] => Some(ob),
+        @[] => None
+      } in
+      let obRest: List(Binder) = match (origBinders) {
+        @[_, ...r] => r,
+        @[] => []
+      } in
+      let @Ok(rb) = readbackValue(ctx, dom, baseDepth + i)
+        else! @Err(e) => Err(e) in
+      let fbName = if arity == 1 then singleFb else prefixFb + show(i) in
+      let bName = match (origOpt) {
+        @Some(ob) =>
+          match (ob.name) {
+            @Some(n) => n,
+            @None => fbName
+          },
+        @None => fbName
+      } in
+      let bSpan = match (origOpt) {
+        @Some(ob) =>
+          match (ob.span) {
+            @Some(s) => Some(s),
+            @None => Some(span)
+          },
+        @None => Some(span)
+      } in
+      let mult = if isSemUniversePf(dom) then Erased else Default in
+      let b = makeBinder(
+        Some(bName),
+        rb.value,
+        mult,
+        Explicit,
+        NoneRole,
+        bSpan
+      ) in
+      let @Ok(tail) = buildWfNamedBindersLoop(
+        rb.ctx,
+        dRest,
+        obRest,
+        arity,
+        i + 1,
+        baseDepth,
+        singleFb,
+        prefixFb,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ binders = [b, ...tail.binders], ctx = tail.ctx })
+  }
+
+makeReverseVarsPf: (Int, Int, Span) -> List(CoreTerm)
+makeReverseVarsPf <- (i, arity, span) =>
+  if i >= arity then
+    []
+  else
+    [Var(arity - 1 - i, Some(span)), ...makeReverseVarsPf(i + 1, arity, span)]
+
+elaborateEnsuresClausesLoop: (
+  ElabHooks,
+  ElabState,
+  String,
+  String,
+  String,
+  List(CoreTerm),
+  ElabCtx,
+  List(List(Int)),
+  List(String),
+  CoreTerm,
+  SemVal,
+  SemVal,
+  List(ProofClause)
+) -> ElabResult(Unit)
+elaborateEnsuresClausesLoop <- (
+  hooks,
+  state,
+  modName,
+  targetName,
+  targetId,
+  piGroups,
+  paramCtx,
+  levelGroups,
+  paramNames,
+  fnCallCore,
+  fnCallSem,
+  resTySem,
+  clauses
+) =>
+  match (clauses) {
+    @[] => Ok({ value = {}, state = state }),
+    @[clause, ...rest] =>
+      let @Ok(r) = elaborateEnsuresClause(
+        hooks,
+        state,
+        modName,
+        targetName,
+        targetId,
+        piGroups,
+        paramCtx,
+        levelGroups,
+        paramNames,
+        fnCallCore,
+        fnCallSem,
+        resTySem,
+        clause
+      )
+        else! @Err(e) => Err(e) in
+      elaborateEnsuresClausesLoop(
+        hooks,
+        r.state,
+        modName,
+        targetName,
+        targetId,
+        piGroups,
+        paramCtx,
+        levelGroups,
+        paramNames,
+        fnCallCore,
+        fnCallSem,
+        resTySem,
+        rest
+      )
+  }
+
+elaborateToplevelWfTerminationPair: (
+  ElabHooks,
+  ToplevelItemFn,
+  ElabState,
+  SurfaceItem,
+  SurfaceItem,
+  List(PendingSigEntry)
+) -> ElabResult({ pending: List(PendingSigEntry), def: Maybe(CoreDef) })
+elaborateToplevelWfTerminationPair = (
+  hooks,
+  itemFn,
+  state,
+  bindingItem,
+  proofBlock,
+  pending
+) =>
+  match (bindingItem) {
+    @ItemBinding(name, annOpt, value, _, bindingSpan) =>
+      match (proofBlock) {
+        @ItemProofBlock(_, targetSpan, clauses, whereOpt, _) =>
+          let savedModName = state.moduleName in
+          let savedNames = state.names in
+          let id = savedModName + ":" + name in
+          if reservedSurfaceNameP(name) then
+            elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+              state,
+              "duplicate-definition",
+              "cannot redefine built-in name " + name,
+              Some(bindingSpan)
+            )
+          else if isSome(lookupSurfaceGlobal(state, name)) then
+            elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+              state,
+              "duplicate-definition",
+              "duplicate definition " + name,
+              Some(bindingSpan)
+            )
+          else
+            let @Ok(sigInfo) = match (lookupPendingSig(pending, name)) {
+              @Some(pe) =>
+                if isSome(annOpt) then
+                  elabFail<
+                    {
+                      sigCore: CoreTerm,
+                      sigMult: Multiplicity,
+                      declaredTy: Maybe(SemVal),
+                      nextPending: List(PendingSigEntry)
+                    }
+                  >(
+                    state,
+                    "duplicate-definition",
+                    "definition " + name + " already has a signature",
+                    Some(bindingSpan)
+                  )
+                else
+                  Ok({
+                    value = {
+                      sigCore = pe.signature,
+                      sigMult = pe.multiplicity,
+                      declaredTy = None,
+                      nextPending = removePendingSig(pending, name)
+                    },
+                    state = state
+                  }),
+              @None =>
+                match (annOpt) {
+                  @Some(ann) =>
+                    let stId = { ...state, currentDefinitionId = Some(id) } in
+                    let @Ok(aRes) = elaborateSurfaceTypeAnnotation(
+                      hooks,
+                      stId,
+                      emptyKernelContext(),
+                      ann
+                    )
+                      else! @Err(e) => Err(e) in
+                    let mult = aRes.value.multiplicity in
+                    let adj = annotationMultiplicityCore(
+                      aRes.value.core,
+                      mult
+                    ) in
+                    let @Ok(semRes) = if mult == Default then
+                      Ok({ value = aRes.value.semantic, state = aRes.state })
+                    else
+                      let @Ok(ev) = evalCore(aRes.state.evalCtx, adj, [])
+                        else! @Err(e) => Err(e) in
+                      Ok({
+                        value = ev.value,
+                        state = stateWithEvalCtx(aRes.state, ev.ctx)
+                      })
+                      else! @Err(e) => Err(e) in
+                    Ok({
+                      value = {
+                        sigCore = adj,
+                        sigMult = mult,
+                        declaredTy = Some(semRes.value),
+                        nextPending = pending
+                      },
+                      state = {
+                        ...semRes.state,
+                        currentDefinitionId = state.currentDefinitionId
+                      }
+                    }),
+                  @None =>
+                    elabFail<
+                      {
+                        sigCore: CoreTerm,
+                        sigMult: Multiplicity,
+                        declaredTy: Maybe(SemVal),
+                        nextPending: List(PendingSigEntry)
+                      }
+                    >(
+                      state,
+                      "missing-annotation",
+                      "proof block for "
+                        + name
+                        + " requires an explicit type signature",
+                      Some(targetSpan)
+                    )
+                }
+            }
+              else! @Err(e) => Err(e) in
+            let termClauses = filter<ProofClause>(
+              clauses,
+              c => isTerminationClauseKind(c.kind)
+            ) in
+            let ensuresClauses = filter<ProofClause>(
+              clauses,
+              c =>
+                match (c.kind) {
+                  @ProofEnsures => True,
+                  _ => False
+                }
+            ) in
+            match (termClauses) {
+              @[] =>
+                elabFail<
+                  { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                >(
+                  sigInfo.state,
+                  "invalid-wf-rec",
+                  "missing termination clause for " + name,
+                  Some(targetSpan)
+                ),
+              @[termClause] =>
+                let whereItems = match (whereOpt) {
+                  @Some(ws) => ws,
+                  @None => []
+                } in
+                let nextPfCnt = if listLenInt<SurfaceItem>(whereItems) > 0 then
+                  sigInfo.state.proofCounter + 1
+                else
+                  sigInfo.state.proofCounter in
+                let privatePrefix = savedModName
+                  + ":$proof$"
+                  + name
+                  + "$"
+                  + show(nextPfCnt) in
+                let st0 = {
+                  ...sigInfo.state,
+                  proofCounter = nextPfCnt,
+                  verificationEvidence = []
+                } in
+                let part = partitionProofWhereItems(whereItems, name) in
+                let @Ok(preRes) = elaborateProofWhereSubset(
+                  itemFn,
+                  st0,
+                  part.preItems,
+                  privatePrefix,
+                  savedModName
+                )
+                  else! @Err(e) => Err(e) in
+                let sigGroups = extractProofTargetSignatureGroups(
+                  sigInfo.value.sigCore
+                ) in
+                match (listLastOpt<CoreTerm>(sigGroups.groups)) {
+                  @None =>
+                    elabFail<
+                      { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                    >(
+                      preRes.state,
+                      "invalid-wf-rec",
+                      "acc/decreases for "
+                        + name
+                        + " requires a function signature with explicit parameters",
+                      Some(termClause.span)
+                    ),
+                  @Some(explicitGroup) =>
+                    let expBinders: List(Binder) = match (explicitGroup) {
+                      @PiGroup(bs, _, _, _, _, _) => bs,
+                      _ => []
+                    } in
+                    if allImplicitBindersPf(expBinders) then
+                      elabFail<
+                        { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                      >(
+                        preRes.state,
+                        "invalid-wf-rec",
+                        "acc/decreases for "
+                          + name
+                          + " requires a function signature with explicit parameters",
+                        Some(termClause.span)
+                      )
+                    else
+                      let rawImplGroups = listButlast<CoreTerm>(
+                        sigGroups.groups
+                      ) in
+                      let arity = listLenInt<Binder>(expBinders) in
+                      let peeled = peelWfSurfaceImplicitHeader(value) in
+                      let implGroups = if listLenInt<PatParam>(
+                        peeled.implParams
+                      )
+                        > 0 then
+                        renameImplicitGroupsFromSurface(
+                          rawImplGroups,
+                          peeled.implParams
+                        )
+                      else
+                        rawImplGroups in
+                      let @Ok(outerRes) = buildProofParamContextLoop(
+                        preRes.state.evalCtx,
+                        emptyKernelContext(),
+                        implGroups,
+                        [],
+                        [],
+                        Some(bindingSpan)
+                      )
+                        else! @Err(e) => Err(e) in
+                      let outerCtx = outerRes.ctx in
+                      let depth = outerCtx.depth in
+                      let implicitLevels = flatMapList<List(Int), Int>(
+                        outerRes.levelGroups,
+                        xs => xs
+                      ) in
+                      let @Ok(expPiEv) = evalCore(
+                        outerRes.evalCtx,
+                        explicitGroup,
+                        kernelEnvForDepth(depth)
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(expPiSem) = forceSem(expPiEv.ctx, expPiEv.value)
+                        else! @Err(e) => Err(e) in
+                      let @Ok(expDomRes) = collectExplicitDomainsLoop(
+                        expPiSem.ctx,
+                        expPiSem.value,
+                        0,
+                        arity,
+                        depth,
+                        [],
+                        []
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(termRes) = elaborateWfTerminationClause(
+                        hooks,
+                        stateWithEvalCtx(preRes.state, expDomRes.ctx),
+                        outerCtx,
+                        implGroups,
+                        explicitGroup,
+                        expDomRes.domains,
+                        expDomRes.probes,
+                        termClause,
+                        name
+                      )
+                        else! @Err(e) => Err(e) in
+                      let xNeutrals = makeNeutralsPf(depth, arity) in
+                      let yNeutrals = makeNeutralsPf(depth + arity, arity) in
+                      let @Ok(relYx) = applySem(
+                        termRes.state.evalCtx,
+                        termRes.value.relation,
+                        appendList<SemVal>(yNeutrals, xNeutrals)
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(recYBs) = buildWfNamedBindersLoop(
+                        relYx.ctx,
+                        expDomRes.domains,
+                        [],
+                        arity,
+                        0,
+                        depth + arity,
+                        "$wf-y",
+                        "$wf-y",
+                        bindingSpan
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(relYxRb) = readbackValue(
+                        recYBs.ctx,
+                        relYx.value,
+                        depth + 2 * arity
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(recResTy) = instantiatePiResult(
+                        relYxRb.ctx,
+                        expPiSem.value,
+                        yNeutrals
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(recResRb) = readbackValue(
+                        recResTy.ctx,
+                        recResTy.value,
+                        depth + 2 * arity + 1
+                      )
+                        else! @Err(e) => Err(e) in
+                      let recTypeTerm = PiGroup(
+                        appendList<Binder>(
+                          recYBs.binders,
+                          [
+                            makeBinder(
+                              Some("$wf-proof"),
+                              relYxRb.value,
+                              Erased,
+                              Explicit,
+                              NoneRole,
+                              Some(bindingSpan)
+                            )
+                          ]
+                        ),
+                        recResRb.value,
+                        False,
+                        Default,
+                        Default,
+                        Some(bindingSpan)
+                      ) in
+                      let @Ok(stepXBs) = buildWfNamedBindersLoop(
+                        recResRb.ctx,
+                        expDomRes.domains,
+                        expBinders,
+                        arity,
+                        0,
+                        depth,
+                        "$wf-x",
+                        "$wf-x",
+                        bindingSpan
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(stepResTy) = instantiatePiResult(
+                        stepXBs.ctx,
+                        expPiSem.value,
+                        xNeutrals
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(stepResRb) = readbackValue(
+                        stepResTy.ctx,
+                        stepResTy.value,
+                        depth + arity + 1
+                      )
+                        else! @Err(e) => Err(e) in
+                      let stepTypeTerm = PiGroup(
+                        appendList<Binder>(
+                          stepXBs.binders,
+                          [
+                            makeBinder(
+                              Some("$wf-rec"),
+                              recTypeTerm,
+                              Default,
+                              Explicit,
+                              NoneRole,
+                              Some(bindingSpan)
+                            )
+                          ]
+                        ),
+                        stepResRb.value,
+                        True,
+                        Default,
+                        Default,
+                        Some(bindingSpan)
+                      ) in
+                      let @Ok(stepTyEv) = kernelEvaluateType(
+                        stepResRb.ctx,
+                        outerCtx,
+                        stepTypeTerm
+                      )
+                        else! @Err(e) => Err(e) in
+                      let stStep = stateWithEvalCtx(
+                        termRes.state,
+                        stepTyEv.ctx
+                      ) in
+                      match (
+                        appendWfRecParamToSurfaceBody(
+                          peeled.innerBody,
+                          "$wf-rec",
+                          bindingSpan
+                        )
+                      ) {
+                        @None =>
+                          elabFail<
+                            {
+                              pending: List(PendingSigEntry),
+                              def: Maybe(CoreDef)
+                            }
+                          >(
+                            stStep,
+                            "invalid-wf-rec",
+                            "well-founded recursive definition "
+                              + name
+                              + " must be a lambda or branch expression",
+                            Some(bindingSpan)
+                          ),
+                        @Some(stepSurf) =>
+                          let @Ok(
+                            sigSemRes
+                          ) = match (sigInfo.value.declaredTy) {
+                            @Some(dt) => Ok({ value = dt, state = stStep }),
+                            @None =>
+                              let @Ok(ev) = evalCore(
+                                stStep.evalCtx,
+                                sigInfo.value.sigCore,
+                                []
+                              )
+                                else! @Err(e) => Err(e) in
+                              Ok({
+                                value = ev.value,
+                                state = stateWithEvalCtx(stStep, ev.ctx)
+                              })
+                          }
+                            else! @Err(e) => Err(e) in
+                          let selfInfo: WfSelfRecursionInfo = {
+                            name = name,
+                            targetId = id,
+                            recVarName = "$wf-rec",
+                            arity = arity,
+                            implicitLevels = implicitLevels,
+                            signatureType = sigSemRes.value,
+                            span = Some(bindingSpan)
+                          } in
+                          let stCheck = {
+                            ...sigSemRes.state,
+                            currentDefinitionId = Some(id),
+                            definitionCoverageCompleteP = True,
+                            activeWfSelfRecursion = Some(selfInfo)
+                          } in
+                          let @Ok(rawStep) = hooks.elaborateCheck(
+                            stCheck,
+                            outerCtx,
+                            stepSurf,
+                            stepTyEv.value
+                          )
+                            else! @Err(e) => Err(e) in
+                          let @Ok(stSolStep) = solvePendingConstraints(
+                            rawStep.state
+                          )
+                            else! @Err(e) => Err(e) in
+                          let @Ok(stepCore) = zonkCoreTerm(
+                            rawStep.value,
+                            stSolStep.state,
+                            depth
+                          )
+                            else! @Err(e) => Err(e) in
+                          let stPostStep = {
+                            ...stSolStep.state,
+                            activeWfSelfRecursion = None
+                          } in
+                          let @Ok(outerBs) = buildWfNamedBindersLoop(
+                            stPostStep.evalCtx,
+                            expDomRes.domains,
+                            expBinders,
+                            arity,
+                            0,
+                            depth,
+                            "$wf-index",
+                            "$wf-index",
+                            bindingSpan
+                          )
+                            else! @Err(e) => Err(e) in
+                          let indexVars = makeReverseVarsPf(
+                            0,
+                            arity,
+                            bindingSpan
+                          ) in
+                          let wfRecLam = LamGroup(
+                            outerBs.binders,
+                            WfRec(
+                              AppGroup(
+                                coreShift(termRes.value.wfCore, arity, 0),
+                                indexVars,
+                                Some(bindingSpan)
+                              ),
+                              coreShift(stepCore, arity, 0),
+                              indexVars,
+                              Some(bindingSpan)
+                            ),
+                            Some(bindingSpan)
+                          ) in
+                          let fullBody = wrapEnsuresLamBody(
+                            implGroups,
+                            wfRecLam,
+                            Some(bindingSpan)
+                          ) in
+                          let def: CoreDef = {
+                            id = id,
+                            kind = DefFunction,
+                            signature = sigInfo.value.sigCore,
+                            body = Some(fullBody),
+                            totalP = True,
+                            pureP = True,
+                            coverageCompleteP = stPostStep.definitionCoverageCompleteP,
+                            valueMultiplicity = sigInfo.value.sigMult,
+                            unrestrictedP = False,
+                            runtimeRepresentation = ReprNone,
+                            mutualGroupId = None,
+                            span = Some(bindingSpan)
+                          } in
+                          let stFinIn = stateWithEvalCtx(
+                            stPostStep,
+                            outerBs.ctx
+                          ) in
+                          let @Ok(chk) = finalizeCoreDefinition(stFinIn, def)
+                            else! @Err(e) => Err(e) in
+                          let @Ok(fin) = finalizeDefinitionTotality(
+                            chk.state,
+                            chk.value,
+                            chk.state.evalCtx.globals
+                          )
+                            else! @Err(e) => Err(e) in
+                          if !fin.value.pureP || !fin.value.totalP then
+                            elabFail<
+                              {
+                                pending: List(PendingSigEntry),
+                                def: Maybe(CoreDef)
+                              }
+                            >(
+                              fin.state,
+                              "not-total",
+                              "well-founded definition "
+                                + name
+                                + " could not be verified as pure and total",
+                              Some(termClause.span)
+                            )
+                          else
+                            let @Ok(envReg) = registerCoreDef(
+                              fin.state.evalCtx.globals,
+                              fin.value
+                            )
+                              else! @Err(e) => Err(e) in
+                            let stReg = {
+                              ...stateRegisterName(
+                                stateWithGlobals(fin.state, envReg),
+                                name,
+                                id
+                              ),
+                              definitions = [
+                                fin.value,
+                                ...fin.state.definitions
+                              ],
+                              explicitSignatureIds = M.insert<String, Bool>(
+                                fin.state.explicitSignatureIds,
+                                id,
+                                True
+                              )
+                            } in
+                            let @Ok(stAfterEns) = if listLenInt<ProofClause>(
+                              ensuresClauses
+                            )
+                              == 0 then
+                              Ok(stReg)
+                            else
+                              let @Ok(postW) = elaborateProofWhereSubset(
+                                itemFn,
+                                stReg,
+                                part.postItems,
+                                privatePrefix,
+                                savedModName
+                              )
+                                else! @Err(e) => Err(e) in
+                              let ensGrps = extractProofTargetSignatureGroups(
+                                fin.value.signature
+                              ) in
+                              let @Ok(pCtxRes) = buildProofParamContextLoop(
+                                postW.state.evalCtx,
+                                emptyKernelContext(),
+                                ensGrps.groups,
+                                [],
+                                [],
+                                Some(targetSpan)
+                              )
+                                else! @Err(e) => Err(e) in
+                              let pDepth = pCtxRes.ctx.depth in
+                              let fnCallCore = buildCoreAppSpine(
+                                Global(id, Some(targetSpan)),
+                                buildCoreVarsForLevelGroups(
+                                  pCtxRes.levelGroups,
+                                  pDepth,
+                                  Some(targetSpan)
+                                ),
+                                Some(targetSpan)
+                              ) in
+                              let @Ok(fcEv) = evalCore(
+                                pCtxRes.evalCtx,
+                                fnCallCore,
+                                kernelEnvForDepth(pDepth)
+                              )
+                                else! @Err(e) => Err(e) in
+                              let @Ok(fcF) = forceSem(fcEv.ctx, fcEv.value)
+                                else! @Err(e) => Err(e) in
+                              let @Ok(rtEv) = evalCore(
+                                fcF.ctx,
+                                ensGrps.result,
+                                kernelEnvForDepth(pDepth)
+                              )
+                                else! @Err(e) => Err(e) in
+                              let @Ok(rtF) = forceSem(rtEv.ctx, rtEv.value)
+                                else! @Err(e) => Err(e) in
+                              let @Ok(ensDone) = elaborateEnsuresClausesLoop(
+                                hooks,
+                                stateWithEvalCtx(postW.state, rtF.ctx),
+                                savedModName,
+                                name,
+                                id,
+                                ensGrps.groups,
+                                pCtxRes.ctx,
+                                pCtxRes.levelGroups,
+                                pCtxRes.paramNames,
+                                fnCallCore,
+                                fcF.value,
+                                rtF.value,
+                                ensuresClauses
+                              )
+                                else! @Err(e) => Err(e) in
+                              Ok(ensDone.state)
+                              else! @Err(e) => Err(e) in
+                            let stFinal = {
+                              ...stAfterEns,
+                              moduleName = savedModName,
+                              names = M.insert<String, String>(
+                                savedNames,
+                                name,
+                                id
+                              )
+                            } in
+                            Ok({
+                              value = {
+                                pending = sigInfo.value.nextPending,
+                                def = Some(fin.value)
+                              },
+                              state = stFinal
+                            })
+                      }
+                },
+              @[_, second, ..._] =>
+                elabFail<
+                  { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                >(
+                  sigInfo.state,
+                  "duplicate-termination-clause",
+                  "proof block for "
+                    + name
+                    + " may contain at most one acc or decreases clause",
+                  Some(second.span)
+                )
+            },
+        _ =>
+          elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+            state,
+            "invalid-proof-block",
+            "expected a proof block",
+            Some(itemSpan(proofBlock))
+          )
+      },
+    _ =>
+      elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+        state,
+        "invalid-proof-block",
+        "expected a recursive binding",
+        Some(itemSpan(bindingItem))
+      )
+  }
+
+elaborateToplevelProofBlock: (
+  ElabHooks,
+  ToplevelItemFn,
+  ElabState,
+  String,
+  Span,
+  List(ProofClause),
+  Maybe(List(SurfaceItem)),
+  List(PendingSigEntry)
+) -> ElabResult({ pending: List(PendingSigEntry), def: Maybe(CoreDef) })
+elaborateToplevelProofBlock = (
+  hooks,
+  itemFn,
+  state,
+  targetName,
+  targetSpan,
+  clauses,
+  whereOpt,
+  pending
+) =>
+  let modName = state.moduleName in
+  match (lookupSurfaceGlobal(state, targetName)) {
+    @None =>
+      elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+        state,
+        "unknown-proof-target",
+        "unknown function " + targetName + " in proof block",
+        Some(targetSpan)
+      ),
+    @Some(targetId) =>
+      match (lookupCoreDef(state.evalCtx.globals, targetId)) {
+        @None =>
+          elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+            state,
+            "unknown-proof-target",
+            "proof target " + targetName + " has no checked definition",
+            Some(targetSpan)
+          ),
+        @Some(targetDef) =>
+          if !modulePrefixP(targetId, modName) then
+            elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+              state,
+              "orphan-proof-block",
+              "proof block for "
+                + targetName
+                + " must be declared in the same module as its definition",
+              Some(targetSpan)
+            )
+          else if !M.member<String, Bool>(
+            state.explicitSignatureIds,
+            targetId
+          ) then
+            elabFail<{ pending: List(PendingSigEntry), def: Maybe(CoreDef) }>(
+              state,
+              "missing-annotation",
+              "proof block for "
+                + targetName
+                + " requires an explicit type signature",
+              Some(targetSpan)
+            )
+          else
+            let termClauses = filter<ProofClause>(
+              clauses,
+              c => isTerminationClauseKind(c.kind)
+            ) in
+            let ensuresClauses = filter<ProofClause>(
+              clauses,
+              c =>
+                match (c.kind) {
+                  @ProofEnsures => True,
+                  _ => False
+                }
+            ) in
+            match (termClauses) {
+              @[_, second, ..._] =>
+                elabFail<
+                  { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                >(
+                  state,
+                  "duplicate-termination-clause",
+                  "proof block for "
+                    + targetName
+                    + " may contain at most one acc or decreases clause",
+                  Some(second.span)
+                ),
+              @[first] =>
+                elabFail<
+                  { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                >(
+                  state,
+                  "misplaced-termination-clause",
+                  "termination clause for "
+                    + targetName
+                    + " must immediately follow its recursive '<-' definition",
+                  Some(first.span)
+                ),
+              @[] =>
+                if listLenInt<ProofClause>(ensuresClauses) == 0 then
+                  Ok({
+                    value = { pending = pending, def = None },
+                    state = state
+                  })
+                else if coreSignatureEndsInUniverseP(targetDef.signature) then
+                  elabFail<
+                    { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                  >(
+                    state,
+                    "invalid-proof-target",
+                    "ensures requires a value-level function, not type "
+                      + targetName,
+                    Some(targetSpan)
+                  )
+                else if !targetDef.pureP then
+                  elabFail<
+                    { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                  >(
+                    state,
+                    "impure-proof-target",
+                    "ensures requires a pure function, but "
+                      + targetName
+                      + " is not pure",
+                    Some(targetSpan)
+                  )
+                else if !targetDef.totalP then
+                  elabFail<
+                    { pending: List(PendingSigEntry), def: Maybe(CoreDef) }
+                  >(
+                    state,
+                    "non-total-proof-target",
+                    "ensures requires a total function, but "
+                      + targetName
+                      + " is not total",
+                    Some(targetSpan)
+                  )
+                else
+                  let savedNames = state.names in
+                  let savedMod = state.moduleName in
+                  let whereItems = match (whereOpt) {
+                    @Some(ws) => ws,
+                    @None => []
+                  } in
+                  let nextPfCnt = if listLenInt<SurfaceItem>(whereItems)
+                    > 0 then
+                    state.proofCounter + 1
+                  else
+                    state.proofCounter in
+                  let privatePrefix = savedMod
+                    + ":$proof$"
+                    + targetName
+                    + "$"
+                    + show(nextPfCnt) in
+                  let st0 = { ...state, proofCounter = nextPfCnt } in
+                  let @Ok(wRes) = elaborateProofWhereSubset(
+                    itemFn,
+                    st0,
+                    whereItems,
+                    privatePrefix,
+                    savedMod
+                  )
+                    else! @Err(e) => Err(e) in
+                  let ensGrps = extractProofTargetSignatureGroups(
+                    targetDef.signature
+                  ) in
+                  let @Ok(pCtxRes) = buildProofParamContextLoop(
+                    wRes.state.evalCtx,
+                    emptyKernelContext(),
+                    ensGrps.groups,
+                    [],
+                    [],
+                    Some(targetSpan)
+                  )
+                    else! @Err(e) => Err(e) in
+                  let pDepth = pCtxRes.ctx.depth in
+                  let fnCallCore = buildCoreAppSpine(
+                    Global(targetId, Some(targetSpan)),
+                    buildCoreVarsForLevelGroups(
+                      pCtxRes.levelGroups,
+                      pDepth,
+                      Some(targetSpan)
+                    ),
+                    Some(targetSpan)
+                  ) in
+                  let @Ok(fcEv) = evalCore(
+                    pCtxRes.evalCtx,
+                    fnCallCore,
+                    kernelEnvForDepth(pDepth)
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(fcF) = forceSem(fcEv.ctx, fcEv.value)
+                    else! @Err(e) => Err(e) in
+                  let @Ok(rtEv) = evalCore(
+                    fcF.ctx,
+                    ensGrps.result,
+                    kernelEnvForDepth(pDepth)
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(rtF) = forceSem(rtEv.ctx, rtEv.value)
+                    else! @Err(e) => Err(e) in
+                  let @Ok(ensDone) = elaborateEnsuresClausesLoop(
+                    hooks,
+                    stateWithEvalCtx(wRes.state, rtF.ctx),
+                    savedMod,
+                    targetName,
+                    targetId,
+                    ensGrps.groups,
+                    pCtxRes.ctx,
+                    pCtxRes.levelGroups,
+                    pCtxRes.paramNames,
+                    fnCallCore,
+                    fcF.value,
+                    rtF.value,
+                    ensuresClauses
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = { pending = pending, def = None },
+                    state = {
+                      ...ensDone.state,
+                      names = savedNames,
+                      moduleName = savedMod
+                    }
+                  })
+            }
+      }
+  }
+
+export {
+  PendingSigEntry,
+  ToplevelItemFn,
+  lookupPendingSig,
+  removePendingSig,
+  coreSignatureEndsInUniverseP,
+  terminationProofPairP,
+  elaborateToplevelPatternBinding,
+  elaborateToplevelWfTerminationPair,
+  elaborateToplevelProofBlock
+}

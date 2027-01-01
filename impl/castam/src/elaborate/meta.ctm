@@ -70,7 +70,8 @@ import impl "core/value"
   accProofDomainP,
   convertValue,
   convertCanonical,
-  unfoldNeutralGlobalApplication
+  unfoldNeutralGlobalApplication,
+  neutralSpineArgumentDomains
 } = import("core/nbe")
 import impl "core/nbe"
 @{
@@ -2016,6 +2017,10 @@ elaborateNormalizeValue = (ctx, val) =>
     @SemNeutral(_, _, _, _) =>
       let unf = unfoldNeutralGlobalApplication(forcedRes.ctx, forcedRes.val) in
       match (unf.unfolded) {
+        @Some(@SemBlockedCase(_, _, _, _, _)) => {
+          value = forcedRes.val,
+          ctx = unf.ctx
+        },
         @Some(u) => { value = u, ctx = unf.ctx },
         @None => { value = forcedRes.val, ctx = unf.ctx }
       },
@@ -3893,11 +3898,86 @@ unifyChoiceTypes <- (
       }
   }
 
+unifySpineArgPairLoop: (
+  UnifyValuesFn,
+  ElabState,
+  List(SemVal),
+  List(SemVal),
+  List(SemVal),
+  List(SemVal),
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifySpineArgPairLoop <- (
+  unifyFn,
+  state,
+  largs,
+  rargs,
+  ldoms,
+  rdoms,
+  ctx,
+  depth,
+  span,
+  varTypes
+) =>
+  match (largs) {
+    @[] =>
+      match (rargs) {
+        @[] => { ok = True, reason = "equal", state = state },
+        _ => { ok = False, reason = "spine-mismatch", state = state }
+      },
+    @[la, ...lrest] =>
+      match (rargs) {
+        @[] => { ok = False, reason = "spine-mismatch", state = state },
+        @[ra, ...rrest] =>
+          let domOpt: Maybe(SemVal) = match (ldoms) {
+            @[d, ..._] => Some(d),
+            @[] =>
+              match (rdoms) {
+                @[d, ..._] => Some(d),
+                @[] => None
+              }
+          } in
+          let ldomRest: List(SemVal) = match (ldoms) {
+            @[_, ...lr] => lr,
+            @[] => []
+          } in
+          let rdomRest: List(SemVal) = match (rdoms) {
+            @[_, ...rr] => rr,
+            @[] => []
+          } in
+          let u = unifyFn(state, la, ra, ctx, depth, span, domOpt, varTypes) in
+          if !u.ok then
+            {
+              ok = False,
+              reason = if u.reason == "" then "spine-mismatch" else u.reason,
+              state = u.state
+            }
+          else
+            unifySpineArgPairLoop(
+              unifyFn,
+              u.state,
+              lrest,
+              rrest,
+              ldomRest,
+              rdomRest,
+              ctx,
+              depth,
+              span,
+              varTypes
+            )
+      }
+  }
+
 unifySpineLoop: (
   UnifyValuesFn,
   ElabState,
   List(SemSpineFrame),
   List(SemSpineFrame),
+  List(Maybe(List(SemVal))),
+  List(Maybe(List(SemVal))),
   ElabCtx,
   Int,
   Maybe(Span),
@@ -3908,6 +3988,8 @@ unifySpineLoop <- (
   state,
   lSpine,
   rSpine,
+  lDomFrames,
+  rDomFrames,
   ctx,
   depth,
   span,
@@ -3923,6 +4005,22 @@ unifySpineLoop <- (
       match (rSpine) {
         @[] => { ok = False, reason = "spine-mismatch", state = state },
         @[rf, ...rrest] =>
+          let ldf: List(SemVal) = match (lDomFrames) {
+            @[@Some(ds), ..._] => ds,
+            _ => []
+          } in
+          let rdf: List(SemVal) = match (rDomFrames) {
+            @[@Some(ds), ..._] => ds,
+            _ => []
+          } in
+          let lDomRest: List(Maybe(List(SemVal))) = match (lDomFrames) {
+            @[_, ...lr] => lr,
+            @[] => []
+          } in
+          let rDomRest: List(Maybe(List(SemVal))) = match (rDomFrames) {
+            @[_, ...rr] => rr,
+            @[] => []
+          } in
           match (lf) {
             @SpineApp(largs) =>
               match (rf) {
@@ -3930,15 +4028,16 @@ unifySpineLoop <- (
                   if listLenInt<SemVal>(largs) != listLenInt<SemVal>(rargs) then
                     { ok = False, reason = "spine-mismatch", state = state }
                   else
-                    let u = unifyValueLists(
+                    let u = unifySpineArgPairLoop(
                       unifyFn,
                       state,
                       largs,
                       rargs,
+                      ldf,
+                      rdf,
                       ctx,
                       depth,
                       span,
-                      "spine-mismatch",
                       varTypes
                     ) in
                     if !u.ok then
@@ -3949,6 +4048,8 @@ unifySpineLoop <- (
                         u.state,
                         lrest,
                         rrest,
+                        lDomRest,
+                        rDomRest,
                         ctx,
                         depth,
                         span,
@@ -3969,6 +4070,8 @@ unifySpineLoop <- (
                       state,
                       lrest,
                       rrest,
+                      lDomRest,
+                      rDomRest,
                       ctx,
                       depth,
                       span,
@@ -4591,11 +4694,23 @@ unifyNonMetaValues <- (
             if !headRes.ok then
               headRes
             else
+              let lDoms = neutralSpineArgumentDomains(
+                headRes.state.evalCtx,
+                left,
+                varTypes
+              ) in
+              let rDoms = neutralSpineArgumentDomains(
+                lDoms.ctx,
+                right,
+                varTypes
+              ) in
               unifySpineLoop(
                 unifyFn,
-                headRes.state,
+                stateWithEvalCtx(headRes.state, rDoms.ctx),
                 lSpine,
                 rSpine,
+                lDoms.frames,
+                rDoms.frames,
                 ctx,
                 depth,
                 span,

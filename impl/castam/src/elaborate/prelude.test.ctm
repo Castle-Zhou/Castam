@@ -1,0 +1,366 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  testIO,
+  expectAll,
+  expectTrue,
+  fail
+} = import("std:test")
+Strings = import("std:string")
+@{ Diagnostic, showDiag } = import("frontend/span")
+@{ CoreDef, listLenInt } = import("core/ast")
+@{
+  PreludeSnapshot,
+  loadPreludeSnapshot,
+  elaborateSourceProgram,
+  verifyProgramWithKernel
+} = import("elaborate/program")
+
+readFirstExisting: (List(String), affine IO) -> {
+  res: Result(String, String),
+  io: affine IO
+}
+readFirstExisting <- (paths, io) =>
+  match (paths) {
+    @[] => { res = Err("file not found"), io = io },
+    @[p, ...rest] =>
+      let @{ res = result, io1 = io } = os.readFile(p, io) in
+      match (res) {
+        @Ok(txt) => { res = Ok(txt), io = io1 },
+        @Err(_) => readFirstExisting(rest, io1)
+      }
+  }
+
+listFirstExistingDir: (List(String), affine IO) -> {
+  res: Result({ dir: String, entries: List(String) }, String),
+  io: affine IO
+}
+listFirstExistingDir <- (dirs, io) =>
+  match (dirs) {
+    @[] => { res = Err("directory not found"), io = io },
+    @[d, ...rest] =>
+      let @{ res = result, io1 = io } = os.listDir(d, io) in
+      match (res) {
+        @Ok(entries) => { res = Ok({ dir = d, entries = entries }), io = io1 },
+        @Err(_) => listFirstExistingDir(rest, io1)
+      }
+  }
+
+expectAccept: (PreludeSnapshot, String, String) -> TestResult
+expectAccept = (snap, label, src) =>
+  match (elaborateSourceProgram(snap, src, "prelude_test_" + label)) {
+    @Ok(_) => Pass,
+    @Err(d) => fail(label + " should accept, got: " + showDiag(d))
+  }
+
+expectReject: (PreludeSnapshot, String, String, String) -> TestResult
+expectReject = (snap, label, expectedCode, src) =>
+  match (elaborateSourceProgram(snap, src, "prelude_test_" + label)) {
+    @Ok(_) =>
+      fail(label + " should reject (" + expectedCode + "), but accepted"),
+    @Err(d) =>
+      if expectedCode == "" || d.code == expectedCode then
+        Pass
+      else
+        fail(
+          label
+            + " expected code "
+            + expectedCode
+            + ", got "
+            + d.code
+            + ": "
+            + d.message
+        )
+  }
+
+ConformanceAcc = { count: Int, failures: List(String) }
+
+runAcceptFilesLoop: (
+  PreludeSnapshot,
+  String,
+  List(String),
+  ConformanceAcc,
+  affine IO
+) -> { acc: ConformanceAcc, io: affine IO }
+runAcceptFilesLoop <- (snap, dir, entries, acc, io) =>
+  match (entries) {
+    @[] => { acc = acc, io = io },
+    @[name, ...rest] =>
+      if !Strings.endsWith(name, ".ctm")
+        || name == "std-sequence-module.ctm" then
+        runAcceptFilesLoop(snap, dir, rest, acc, io)
+      else
+        let full = dir + "/" + name in
+        let @{ res = result, io1 = io } = os.readFile(full, io) in
+        match (res) {
+          @Err(_) =>
+            runAcceptFilesLoop(
+              snap,
+              dir,
+              rest,
+              { ...acc, failures = ["read failed: " + full, ...acc.failures] },
+              io1
+            ),
+          @Ok(src) =>
+            let acc2: ConformanceAcc = match (
+              elaborateSourceProgram(snap, src, "conf_accept_" + name)
+            ) {
+              @Ok(_) => { ...acc, count = acc.count + 1 },
+              @Err(d) => {
+                count = acc.count + 1,
+                failures = [
+                  "ACCEPT FAILED " + name + ": " + showDiag(d),
+                  ...acc.failures
+                ]
+              }
+            } in
+            runAcceptFilesLoop(snap, dir, rest, acc2, io1)
+        }
+  }
+
+runRejectFilesLoop: (
+  PreludeSnapshot,
+  String,
+  List(String),
+  ConformanceAcc,
+  affine IO
+) -> { acc: ConformanceAcc, io: affine IO }
+runRejectFilesLoop <- (snap, dir, entries, acc, io) =>
+  match (entries) {
+    @[] => { acc = acc, io = io },
+    @[name, ...rest] =>
+      if !Strings.endsWith(name, ".ctm")
+        || name == "entry-not-zero-arity.ctm" then
+        runRejectFilesLoop(snap, dir, rest, acc, io)
+      else
+        let full = dir + "/" + name in
+        let @{ res = result, io1 = io } = os.readFile(full, io) in
+        match (res) {
+          @Err(_) =>
+            runRejectFilesLoop(
+              snap,
+              dir,
+              rest,
+              { ...acc, failures = ["read failed: " + full, ...acc.failures] },
+              io1
+            ),
+          @Ok(src) =>
+            let acc2: ConformanceAcc = match (
+              elaborateSourceProgram(snap, src, "conf_reject_" + name)
+            ) {
+              @Err(_) => { ...acc, count = acc.count + 1 },
+              @Ok(_) => {
+                count = acc.count + 1,
+                failures = ["REJECT ACCEPTED " + name, ...acc.failures]
+              }
+            } in
+            runRejectFilesLoop(snap, dir, rest, acc2, io1)
+        }
+  }
+
+tests: List(Test) = [
+  suite(
+    "elaborate/prelude",
+    [
+      testIO(
+        "2-stage primitive+prelude bootstrap, features, meta-scope-violation, and single-file conformance",
+        io =>
+          let r1 = readFirstExisting(
+            ["stdlib/primitive.ctm", "../../stdlib/primitive.ctm"],
+            io
+          ) in
+          match (r1.res) {
+            @Err(e) => { result = fail("primitive.ctm: " + e), io = r1.io },
+            @Ok(primSrc) =>
+              let r2 = readFirstExisting(
+                ["stdlib/prelude.ctm", "../../stdlib/prelude.ctm"],
+                r1.io
+              ) in
+              match (r2.res) {
+                @Err(e) => { result = fail("prelude.ctm: " + e), io = r2.io },
+                @Ok(preSrc) =>
+                  match (loadPreludeSnapshot(primSrc, preSrc)) {
+                    @Err(d) => {
+                      result = fail("2-stage prelude failed: " + showDiag(d)),
+                      io = r2.io
+                    },
+                    @Ok(snap) =>
+                      let kernelRes: TestResult = match (
+                        elaborateSourceProgram(
+                          snap,
+                          "add1: Int -> Int = x => x + 1\n",
+                          "kernel_verify_mod"
+                        )
+                      ) {
+                        @Err(d) =>
+                          fail("kernel verify elab failed: " + showDiag(d)),
+                        @Ok(out) =>
+                          match (verifyProgramWithKernel(snap, out)) {
+                            @Ok(_) => Pass,
+                            @Err(d) =>
+                              fail("kernel verify failed: " + showDiag(d))
+                          }
+                      } in
+                      let featureRes = expectAll([
+                        expectTrue(
+                          listLenInt<CoreDef>(snap.definitions) >= 250
+                        ),
+                        kernelRes,
+                        expectAccept(
+                          snap,
+                          "do_let_bang_threaded",
+                          "step: (Int, affine IO) -> { result: Int, io: affine IO } =\n"
+                            + "  (n, io) => { result = n + 1, io = io }\n"
+                            + "run: affine IO -> affine IO = io =>\n"
+                            + "  do (io) {\n"
+                            + "    let! a = step(1, io) in\n"
+                            + "    let! b = step(a, io) in\n"
+                            + "    io\n"
+                            + "  }\n"
+                        ),
+                        expectAccept(
+                          snap,
+                          "where_local_and_open",
+                          "incFn: Int -> Int = x => x + 1\n"
+                            + "M = { inc = incFn, base = 10 }\n"
+                            + "f: Int -> Int = n => (inc(n) + helper(base)) where {\n"
+                            + "  helper = (y: Int) => y * 2\n"
+                            + "} where M\n"
+                        ),
+                        expectAccept(
+                          snap,
+                          "proof_ensures_and_decreases",
+                          "toZero: total ((n: Nat) -> Nat)\n"
+                            + "toZero <- @Z => Z <| @S(k) => toZero(k)\n"
+                            + "proof toZero = {\n"
+                            + "  acc = wfPred\n"
+                            + "}\n"
+                            + "idInt: total ((x: Int) -> Int) = x => x\n"
+                            + "proof idInt = {\n"
+                            + "  ensures: Equal(result, x) = Refl\n"
+                            + "}\n"
+                        ),
+                        expectAccept(
+                          snap,
+                          "total_sct_accept",
+                          "addNat: total ((Nat, Nat) -> Nat)\n"
+                            + "addNat <- (a, b) =>\n"
+                            + "  match (a) {\n"
+                            + "    @Z => b,\n"
+                            + "    @S(k) => S(addNat(k, b))\n"
+                            + "  }\n"
+                        ),
+                        expectReject(
+                          snap,
+                          "total_sct_reject",
+                          "not-total",
+                          "loop: total (Nat -> Nat)\n"
+                            + "loop <- n => loop(n)\n"
+                        ),
+                        expectReject(
+                          snap,
+                          "meta_scope_violation_withReadView",
+                          "type-mismatch",
+                          "View = (s: Type) => choice { MkView(Int) }\n"
+                            + "withReadView: <R: Type>(Int, <s: Type>(View(s)) -> R) -> R =\n"
+                            + "  <R: Type>(x, f) => f<Int>(MkView(x))\n"
+                            + "escape: () -> Int = () =>\n"
+                            + "  let _ = withReadView(1, v => v) in 0\n"
+                        ),
+                        expectReject(
+                          snap,
+                          "meta_scope_violation_parSplit",
+                          "type-mismatch",
+                          "Slice = (s: Type) => choice { MkSlice(Int) }\n"
+                            + "parSplit: <A: Type, B: Type>(<s: Type>(Slice(s)) -> A, <s: Type>(Slice(s)) -> B) -> Pair(A, B) =\n"
+                            + "  <A: Type, B: Type>(f, g) => Pair(f<Int>(MkSlice(1)), g<Int>(MkSlice(2)))\n"
+                            + "escape: () -> Int = () =>\n"
+                            + "  let _ = parSplit(s1 => s1, _ => 0) in 0\n"
+                        )
+                      ]) in
+                      let accDirRes = listFirstExistingDir(
+                        [
+                          "tests/conformance/accept",
+                          "../../tests/conformance/accept"
+                        ],
+                        r2.io
+                      ) in
+                      match (accDirRes.res) {
+                        @Err(e) => {
+                          result = fail("conformance/accept: " + e),
+                          io = accDirRes.io
+                        },
+                        @Ok(accDir) =>
+                          let accRun = runAcceptFilesLoop(
+                            snap,
+                            accDir.dir,
+                            accDir.entries,
+                            { count = 0, failures = [] },
+                            accDirRes.io
+                          ) in
+                          let rejDirRes = listFirstExistingDir(
+                            [
+                              "tests/conformance/reject",
+                              "../../tests/conformance/reject"
+                            ],
+                            accRun.io
+                          ) in
+                          match (rejDirRes.res) {
+                            @Err(e) => {
+                              result = fail("conformance/reject: " + e),
+                              io = rejDirRes.io
+                            },
+                            @Ok(rejDir) =>
+                              let rejRun = runRejectFilesLoop(
+                                snap,
+                                rejDir.dir,
+                                rejDir.entries,
+                                { count = 0, failures = [] },
+                                rejDirRes.io
+                              ) in
+                              let accCheck: TestResult = match (
+                                accRun.acc.failures
+                              ) {
+                                @[] => expectTrue(accRun.acc.count >= 14),
+                                _ =>
+                                  fail(
+                                    "accept failures:\n"
+                                      + Strings.join(
+                                        reverse<String>(accRun.acc.failures),
+                                        "\n"
+                                      )
+                                  )
+                              } in
+                              let rejCheck: TestResult = match (
+                                rejRun.acc.failures
+                              ) {
+                                @[] => expectTrue(rejRun.acc.count >= 25),
+                                _ =>
+                                  fail(
+                                    "reject failures:\n"
+                                      + Strings.join(
+                                        reverse<String>(rejRun.acc.failures),
+                                        "\n"
+                                      )
+                                  )
+                              } in
+                              {
+                                result = expectAll([
+                                  featureRes,
+                                  accCheck,
+                                  rejCheck
+                                ]),
+                                io = rejRun.io
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+      )
+    ]
+  )
+]
+
+export { tests }
