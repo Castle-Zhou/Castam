@@ -4,10 +4,12 @@
 
 #include <assert.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static void assert_str_eq(ctm_val_t str_val, const char* expected) {
@@ -1548,6 +1550,390 @@ static void test_inline_hot_path_parity(void) {
   assert(live_after == live_before);
 }
 
+/* Multithreaded Actor, Channel, Global, and PRNG tests */
+
+static ctm_val_t actor_sum_handler_apply(const ctm_val_t* argv) {
+  ctm_val_t st = argv[0];
+  ctm_val_t msg = argv[1];
+  ctm_val_t io = argv[2];
+  int64_t total = ctm_small_int_val(ctm_ctor_slot(st, 0));
+  int64_t delta = ctm_small_int_val(ctm_ctor_slot(msg, 0));
+  ctm_dec(st);
+  ctm_dec(msg);
+  ctm_val_t sum_v = ctm_make_small_int(total + delta);
+  ctm_val_t next_st = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "Count", NULL, 1, &sum_v);
+  ctm_val_t slots[2] = { next_st, io };
+  return ctm_alloc_record(2, slots);
+}
+
+static ctm_val_t actor_gated_handler_apply(const ctm_val_t* argv) {
+  /* env[0] = gate_rx (shared? no, owned inside state), state = { count, gate_rx_or_unit } */
+  ctm_val_t st = argv[0];
+  ctm_val_t msg = argv[1];
+  ctm_val_t io = argv[2];
+  int64_t count = ctm_small_int_val(ctm_proj(st, 0));
+  ctm_val_t gate = ctm_proj(st, 1);
+  ctm_inc(gate, 1);
+  ctm_dec(st);
+  ctm_dec(msg);
+
+  ctm_val_t next_gate = gate;
+  if (count == 0 && ctm_is_ptr(gate) && ctm_as_ptr(gate)->kind == CTM_OBJ_RECEIVER) {
+    /* Block on gate rendezvous channel on the first message so main can fill mailbox. */
+    ctm_val_t rr = ctm_op_channelRecv(gate, io);
+    next_gate = ctm_proj(rr, 1);
+    ctm_inc(next_gate, 1);
+    ctm_dec(rr);
+  }
+  ctm_val_t st_slots[2] = { ctm_make_small_int(count + 1), next_gate };
+  ctm_val_t next_st = ctm_alloc_record(2, st_slots);
+  ctm_val_t out_slots[2] = { next_st, io };
+  return ctm_alloc_record(2, out_slots);
+}
+
+typedef struct {
+  ctm_val_t actor;
+  bool got_closed;
+} blocked_actor_send_arg_t;
+
+static void* blocked_actor_send_thread(void* p) {
+  blocked_actor_send_arg_t* arg = (blocked_actor_send_arg_t*)p;
+  ctm_val_t m = ctm_string_from_cstr("blocked-msg");
+  ctm_val_t res = ctm_op_actorSend(arg->actor, m, CTM_IO);
+  ctm_val_t ctor = ctm_proj(res, 0);
+  if (ctm_ctor_matches(ctor, CTM_TAG_KIND_INT, 0, NULL, "Closed", NULL)) {
+    assert_str_eq(ctm_ctor_slot(ctor, 0), "blocked-msg");
+    arg->got_closed = true;
+  }
+  ctm_dec(res);
+  ctm_dec(arg->actor);
+  return NULL;
+}
+
+typedef struct {
+  ctm_val_t tx;
+  int count;
+} rdv_sender_arg_t;
+
+static void* rdv_sender_thread(void* p) {
+  rdv_sender_arg_t* arg = (rdv_sender_arg_t*)p;
+  ctm_val_t tx = arg->tx;
+  for (int i = 0; i < arg->count; i++) {
+    char buf[32];
+    (void)snprintf(buf, sizeof(buf), "rdv-%d", i);
+    ctm_val_t s = ctm_string_from_cstr(buf);
+    ctm_val_t sr = ctm_op_channelSend(tx, s, CTM_IO);
+    assert(ctm_ctor_matches(ctm_proj(sr, 0), CTM_TAG_KIND_INT, 1, NULL, "Sent", NULL));
+    tx = ctm_proj(sr, 1);
+    ctm_inc(tx, 1);
+    ctm_dec(sr);
+  }
+  ctm_release(tx);
+  ctm_dec(tx);
+  return NULL;
+}
+
+typedef struct {
+  ctm_val_t tx;
+  bool got_closed;
+} closed_sender_arg_t;
+
+static void* closed_sender_thread(void* p) {
+  closed_sender_arg_t* arg = (closed_sender_arg_t*)p;
+  ctm_val_t s = ctm_string_from_cstr("will-be-dropped-on-close");
+  ctm_val_t sr = ctm_op_channelSend(arg->tx, s, CTM_IO);
+  arg->got_closed = ctm_ctor_matches(ctm_proj(sr, 0), CTM_TAG_KIND_INT, 0, NULL, "Closed", NULL);
+  ctm_dec(sr);
+  return NULL;
+}
+
+typedef struct {
+  ctm_val_t rx;
+  bool got_closed;
+} closed_receiver_arg_t;
+
+static void* closed_receiver_thread(void* p) {
+  closed_receiver_arg_t* arg = (closed_receiver_arg_t*)p;
+  ctm_val_t rr = ctm_op_channelRecv(arg->rx, CTM_IO);
+  arg->got_closed = ctm_ctor_matches(ctm_proj(rr, 0), CTM_TAG_KIND_INT, 0, NULL, "Closed", NULL);
+  ctm_dec(rr);
+  return NULL;
+}
+
+static _Atomic int mt_inner_global_calls = 0;
+static _Atomic int mt_outer_global_calls = 0;
+
+static ctm_val_t mt_inner_global_init(void) {
+  atomic_fetch_add_explicit(&mt_inner_global_calls, 1, memory_order_relaxed);
+  return ctm_string_from_cstr("inner-mt-global");
+}
+
+static ctm_global_cell_t mt_inner_global_cell = {
+  .name = "test:mt_inner",
+  .init_fn = mt_inner_global_init,
+  .state = 0,
+  .value = CTM_NULL_SLOT
+};
+
+static ctm_val_t mt_outer_global_init(void) {
+  atomic_fetch_add_explicit(&mt_outer_global_calls, 1, memory_order_relaxed);
+  ctm_val_t inner = ctm_global_get(&mt_inner_global_cell);
+  return ctm_alloc_record(1, &inner);
+}
+
+static ctm_global_cell_t mt_outer_global_cell = {
+  .name = "test:mt_outer",
+  .init_fn = mt_outer_global_init,
+  .state = 0,
+  .value = CTM_NULL_SLOT
+};
+
+static void* mt_global_and_rng_worker(void* p) {
+  ctm_val_t* out = (ctm_val_t*)p;
+  ctm_val_t g = ctm_global_get(&mt_outer_global_cell);
+  assert_str_eq(ctm_proj(g, 0), "inner-mt-global");
+  for (int i = 0; i < 20; i++) {
+    ctm_val_t r = ctm_op_osRandomInt(ctm_make_small_int(1), ctm_make_small_int(100), CTM_IO);
+    int64_t rv = ctm_small_int_val(ctm_proj(r, 0));
+    assert(rv >= 1 && rv <= 100);
+    ctm_dec(r);
+  }
+  *out = g;
+  return NULL;
+}
+
+static void test_concurrency_and_mt_core(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* 1. Actor sum with 50 messages (> default mailbox capacity 16 -> exercises backpressure). */
+  ctm_val_t zero = ctm_make_small_int(0);
+  ctm_val_t init_st = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "Count", NULL, 1, &zero);
+  ctm_val_t handler = ctm_alloc_closure(actor_sum_handler_apply, 3, 0, NULL);
+  ctm_val_t sp = ctm_op_spawn(init_st, handler, CTM_IO);
+  assert(ctm_proj(sp, 0) == CTM_IO);
+  ctm_val_t actor = ctm_proj(sp, 1);
+  ctm_val_t join = ctm_proj(sp, 2);
+  ctm_inc(actor, 1);
+  ctm_inc(join, 1);
+  ctm_dec(sp);
+
+  ctm_val_t fa = ctm_format_value(actor);
+  ctm_val_t fj = ctm_format_value(join);
+  assert_str_eq(fa, "#<actor>");
+  assert_str_eq(fj, "#<join>");
+  ctm_dec(fa);
+  ctm_dec(fj);
+
+  for (int i = 1; i <= 50; i++) {
+    ctm_val_t iv = ctm_make_small_int(i);
+    ctm_val_t msg = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "Count", NULL, 1, &iv);
+    ctm_val_t sr = ctm_op_actorSend(actor, msg, CTM_IO);
+    assert(ctm_ctor_matches(ctm_proj(sr, 0), CTM_TAG_KIND_INT, 1, NULL, "Sent", NULL));
+    ctm_dec(sr);
+  }
+  ctm_val_t jr = ctm_op_actorJoin(join, CTM_IO);
+  assert(ctm_small_int_val(ctm_ctor_slot(ctm_proj(jr, 0), 0)) == 50 * 51 / 2);
+  ctm_dec(jr);
+
+  /* Sending after actor stopped returns Closed(msg) without leaking msg. */
+  ctm_val_t late_s = ctm_string_from_cstr("late-msg");
+  ctm_val_t late_r = ctm_op_actorSend(actor, late_s, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(late_r, 0), CTM_TAG_KIND_INT, 0, NULL, "Closed", NULL));
+  assert_str_eq(ctm_ctor_slot(ctm_proj(late_r, 0), 0), "late-msg");
+  ctm_dec(late_r);
+  ctm_dec(actor);
+
+  /* 2. actorStop wakes a sender blocked on a full mailbox with Closed(msg). */
+  ctm_val_t gate_ch = ctm_op_channel(ctm_make_small_nat(0), CTM_IO);
+  ctm_val_t gate_tx = ctm_proj(gate_ch, 0);
+  ctm_val_t gate_rx = ctm_proj(gate_ch, 1);
+  ctm_inc(gate_tx, 1);
+  ctm_inc(gate_rx, 1);
+  ctm_dec(gate_ch);
+
+  ctm_val_t gst_slots[2] = { ctm_make_small_int(0), gate_rx };
+  ctm_val_t gst = ctm_alloc_record(2, gst_slots);
+  ctm_val_t ghandler = ctm_alloc_closure(actor_gated_handler_apply, 3, 0, NULL);
+  ctm_val_t gsp = ctm_op_spawn(gst, ghandler, CTM_IO);
+  ctm_val_t gactor = ctm_proj(gsp, 1);
+  ctm_val_t gjoin = ctm_proj(gsp, 2);
+  ctm_inc(gactor, 1);
+  ctm_inc(gjoin, 1);
+  ctm_dec(gsp);
+
+  /* First message enters handler and blocks on gate_rx; next 16 fill mailbox. */
+  for (int i = 0; i < 17; i++) {
+    ctm_val_t m = ctm_string_from_cstr("fill");
+    ctm_val_t sr = ctm_op_actorSend(gactor, m, CTM_IO);
+    assert(ctm_ctor_matches(ctm_proj(sr, 0), CTM_TAG_KIND_INT, 1, NULL, "Sent", NULL));
+    ctm_dec(sr);
+  }
+  ctm_mark_shared(gactor);
+  ctm_inc(gactor, 1);
+  blocked_actor_send_arg_t bsa = { .actor = gactor, .got_closed = false };
+  pthread_t bsa_tid;
+  assert(pthread_create(&bsa_tid, NULL, blocked_actor_send_thread, &bsa) == 0);
+  /* Stop actor while mailbox is full so blocked sender wakes with Closed(msg). */
+  struct timespec pause_ts = { .tv_sec = 0, .tv_nsec = 20000000L };
+  (void)nanosleep(&pause_ts, NULL);
+  assert(ctm_op_actorStop(gactor, CTM_IO) == CTM_IO);
+  assert(pthread_join(bsa_tid, NULL) == 0);
+  assert(bsa.got_closed);
+
+  /* Unblock gate so actor finishes draining the 16 queued messages. */
+  ctm_val_t gsend = ctm_op_channelSend(gate_tx, ctm_make_small_int(1), CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(gsend, 0), CTM_TAG_KIND_INT, 1, NULL, "Sent", NULL));
+  ctm_dec(gsend);
+
+  ctm_val_t gjr = ctm_op_actorJoin(gjoin, CTM_IO);
+  assert(ctm_small_int_val(ctm_proj(ctm_proj(gjr, 0), 0)) == 17);
+  ctm_dec(gjr);
+  ctm_dec(gactor);
+
+  /* 3. Unconsumed Join handle freed via ctm_dec joins actor and frees state cleanly. */
+  ctm_val_t drop_st = ctm_string_from_cstr("unconsumed-join-state");
+  ctm_val_t drop_h = ctm_alloc_closure(actor_sum_handler_apply, 3, 0, NULL);
+  ctm_val_t drop_sp = ctm_op_spawn(drop_st, drop_h, CTM_IO);
+  ctm_dec(drop_sp);
+
+  /* 4. Bounded channel: dropped tx preserves buffered messages for rx drain before Closed. */
+  ctm_val_t ch = ctm_op_channel(ctm_make_small_nat(4), CTM_IO);
+  ctm_val_t tx = ctm_proj(ch, 0);
+  ctm_val_t rx = ctm_proj(ch, 1);
+  ctm_inc(tx, 1);
+  ctm_inc(rx, 1);
+  ctm_dec(ch);
+
+  ctm_val_t ftx = ctm_format_value(tx);
+  ctm_val_t frx = ctm_format_value(rx);
+  assert_str_eq(ftx, "#<sender>");
+  assert_str_eq(frx, "#<receiver>");
+  ctm_dec(ftx);
+  ctm_dec(frx);
+
+  const char* msgs[3] = { "m1", "m2", "m3" };
+  for (int i = 0; i < 3; i++) {
+    ctm_val_t s = ctm_string_from_cstr(msgs[i]);
+    ctm_val_t sr = ctm_op_channelSend(tx, s, CTM_IO);
+    assert(ctm_ctor_matches(ctm_proj(sr, 0), CTM_TAG_KIND_INT, 1, NULL, "Sent", NULL));
+    tx = ctm_proj(sr, 1);
+    ctm_inc(tx, 1);
+    ctm_dec(sr);
+  }
+  /* Close and drop tx BEFORE receiving any message! */
+  ctm_release(tx);
+  ctm_dec(tx);
+
+  for (int i = 0; i < 3; i++) {
+    ctm_val_t rr = ctm_op_channelRecv(rx, CTM_IO);
+    assert(ctm_ctor_matches(ctm_proj(rr, 0), CTM_TAG_KIND_INT, 1, NULL, "Msg", NULL));
+    assert_str_eq(ctm_ctor_slot(ctm_proj(rr, 0), 0), msgs[i]);
+    rx = ctm_proj(rr, 1);
+    ctm_inc(rx, 1);
+    ctm_dec(rr);
+  }
+  ctm_val_t rr_eof = ctm_op_channelRecv(rx, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(rr_eof, 0), CTM_TAG_KIND_INT, 0, NULL, "Closed", NULL));
+  ctm_dec(rr_eof);
+
+  /* 5. Bounded channel: dropped rx wakes blocked sender and frees buffered messages on core release. */
+  ctm_val_t ch_drop = ctm_op_channel(ctm_make_small_nat(1), CTM_IO);
+  ctm_val_t dtx = ctm_proj(ch_drop, 0);
+  ctm_val_t drx = ctm_proj(ch_drop, 1);
+  ctm_inc(dtx, 1);
+  ctm_inc(drx, 1);
+  ctm_dec(ch_drop);
+
+  ctm_val_t sr_fill = ctm_op_channelSend(dtx, ctm_string_from_cstr("buffered-unconsumed"), CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(sr_fill, 0), CTM_TAG_KIND_INT, 1, NULL, "Sent", NULL));
+  dtx = ctm_proj(sr_fill, 1);
+  ctm_inc(dtx, 1);
+  ctm_dec(sr_fill);
+
+  closed_sender_arg_t csa = { .tx = dtx, .got_closed = false };
+  pthread_t csa_tid;
+  assert(pthread_create(&csa_tid, NULL, closed_sender_thread, &csa) == 0);
+  (void)nanosleep(&pause_ts, NULL);
+  ctm_release(drx);
+  ctm_dec(drx);
+  assert(pthread_join(csa_tid, NULL) == 0);
+  assert(csa.got_closed);
+
+  /* 6. Rendezvous channel (cap == 0): 20 heap messages across threads + EOF Closed. */
+  ctm_val_t rdv = ctm_op_channel(ctm_make_small_nat(0), CTM_IO);
+  ctm_val_t rtx = ctm_proj(rdv, 0);
+  ctm_val_t rrx = ctm_proj(rdv, 1);
+  ctm_inc(rtx, 1);
+  ctm_inc(rrx, 1);
+  ctm_dec(rdv);
+
+  rdv_sender_arg_t rsa = { .tx = rtx, .count = 20 };
+  pthread_t rsa_tid;
+  assert(pthread_create(&rsa_tid, NULL, rdv_sender_thread, &rsa) == 0);
+  for (int i = 0; i < 20; i++) {
+    char expected[32];
+    (void)snprintf(expected, sizeof(expected), "rdv-%d", i);
+    ctm_val_t rr = ctm_op_channelRecv(rrx, CTM_IO);
+    assert(ctm_ctor_matches(ctm_proj(rr, 0), CTM_TAG_KIND_INT, 1, NULL, "Msg", NULL));
+    assert_str_eq(ctm_ctor_slot(ctm_proj(rr, 0), 0), expected);
+    rrx = ctm_proj(rr, 1);
+    ctm_inc(rrx, 1);
+    ctm_dec(rr);
+  }
+  ctm_val_t rdv_eof = ctm_op_channelRecv(rrx, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(rdv_eof, 0), CTM_TAG_KIND_INT, 0, NULL, "Closed", NULL));
+  ctm_dec(rdv_eof);
+  assert(pthread_join(rsa_tid, NULL) == 0);
+
+  /* 7. Rendezvous channel close wakes blocked receiver and blocked sender cleanly. */
+  ctm_val_t rdv2 = ctm_op_channel(ctm_make_small_nat(0), CTM_IO);
+  ctm_val_t r2tx = ctm_proj(rdv2, 0);
+  ctm_val_t r2rx = ctm_proj(rdv2, 1);
+  ctm_inc(r2tx, 1);
+  ctm_inc(r2rx, 1);
+  ctm_dec(rdv2);
+  closed_receiver_arg_t cra = { .rx = r2rx, .got_closed = false };
+  pthread_t cra_tid;
+  assert(pthread_create(&cra_tid, NULL, closed_receiver_thread, &cra) == 0);
+  (void)nanosleep(&pause_ts, NULL);
+  ctm_release(r2tx);
+  ctm_dec(r2tx);
+  assert(pthread_join(cra_tid, NULL) == 0);
+  assert(cra.got_closed);
+
+  ctm_val_t rdv3 = ctm_op_channel(ctm_make_small_nat(0), CTM_IO);
+  ctm_val_t r3tx = ctm_proj(rdv3, 0);
+  ctm_val_t r3rx = ctm_proj(rdv3, 1);
+  ctm_inc(r3tx, 1);
+  ctm_inc(r3rx, 1);
+  ctm_dec(rdv3);
+  closed_sender_arg_t csa3 = { .tx = r3tx, .got_closed = false };
+  pthread_t csa3_tid;
+  assert(pthread_create(&csa3_tid, NULL, closed_sender_thread, &csa3) == 0);
+  (void)nanosleep(&pause_ts, NULL);
+  ctm_release(r3rx);
+  ctm_dec(r3rx);
+  assert(pthread_join(csa3_tid, NULL) == 0);
+  assert(csa3.got_closed);
+
+  /* 8. Concurrent recursive lazy global init + thread-local PRNG under TSan. */
+  pthread_t mt_tids[4];
+  ctm_val_t mt_outs[4] = { 0, 0, 0, 0 };
+  for (int i = 0; i < 4; i++) {
+    assert(pthread_create(&mt_tids[i], NULL, mt_global_and_rng_worker, &mt_outs[i]) == 0);
+  }
+  for (int i = 0; i < 4; i++) {
+    assert(pthread_join(mt_tids[i], NULL) == 0);
+    assert(mt_outs[i] == mt_outs[0]);
+  }
+  assert(atomic_load_explicit(&mt_inner_global_calls, memory_order_relaxed) == 1);
+  assert(atomic_load_explicit(&mt_outer_global_calls, memory_order_relaxed) == 1);
+
+  ctm_conc_shutdown();
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -1563,9 +1949,11 @@ int main(void) {
   test_simd();
   test_io_and_release();
   test_inline_hot_path_parity();
+  test_concurrency_and_mt_core();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
   assert(live == 0);
+  ctm_conc_shutdown();
   ctm_check_leaks_on_exit();
   printf("ALL C11 RUNTIME TESTS PASSED (live_objects=%lld)\n", (long long)live);
   return 0;

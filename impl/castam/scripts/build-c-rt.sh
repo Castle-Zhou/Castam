@@ -9,19 +9,31 @@ dist_dir="$castam_dir/dist"
 mkdir -p "$dist_dir"
 
 cc="${CC:-clang}"
-cflags="-std=c11 -O2 -Wall -Wextra -Werror"
+cflags="-std=c11 -O2 -Wall -Wextra -Werror -pthread"
 archive_name="libcastam_rt.a"
 
-if [ "${CTM_SANITIZE:-0}" = "1" ]; then
-  cflags="$cflags -fsanitize=address,undefined -fno-omit-frame-pointer -g"
-  archive_name="libcastam_rt_asan.a"
-fi
+case "${CTM_SANITIZE:-0}" in
+  1|asan)
+    cflags="$cflags -fsanitize=address,undefined -fno-omit-frame-pointer -g"
+    archive_name="libcastam_rt_asan.a"
+    ;;
+  tsan)
+    cflags="$cflags -fsanitize=thread -fno-omit-frame-pointer -g"
+    archive_name="libcastam_rt_tsan.a"
+    ;;
+  0|"")
+    ;;
+  *)
+    echo "unsupported CTM_SANITIZE value: $CTM_SANITIZE" >&2
+    exit 1
+    ;;
+esac
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/castam-build-c-rt.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT INT TERM HUP
 
 objs=""
-for src in rc.c bigint.c string.c oracle.c simd.c io.c; do
+for src in rc.c bigint.c string.c oracle.c simd.c io.c conc.c; do
   obj="$tmp_dir/${src%.c}.o"
   # shellcheck disable=SC2086
   "$cc" $cflags -I"$rt_dir" -c "$rt_dir/$src" -o "$obj"

@@ -75,7 +75,11 @@ enum ctm_obj_kind {
   CTM_OBJ_SLOT_TOKEN = 11,
   CTM_OBJ_MUT_ARRAY  = 12,
   CTM_OBJ_READ_SLICE = 13,
-  CTM_OBJ_SIMD       = 14
+  CTM_OBJ_SIMD       = 14,
+  CTM_OBJ_ACTOR      = 15,
+  CTM_OBJ_JOIN       = 16,
+  CTM_OBJ_SENDER     = 17,
+  CTM_OBJ_RECEIVER   = 18
 };
 
 enum ctm_simd_kind {
@@ -216,7 +220,7 @@ typedef struct {
 typedef struct {
   const char* name;
   ctm_val_t (*init_fn)(void);
-  uint8_t state;
+  _Atomic int state;
   ctm_val_t value;
 } ctm_global_cell_t;
 
@@ -227,6 +231,7 @@ extern int ctm_exit_code;
 
 noreturn void ctm_trap(const char* msg);
 void ctm_runtime_init(int argc, char** argv);
+void ctm_conc_shutdown(void);
 void ctm_check_leaks_on_exit(void);
 
 /* Tagging and immediate helpers */
@@ -349,6 +354,12 @@ void ctm_free_obj(ctm_obj_t* obj);
 void ctm_mark_shared(ctm_val_t v);
 void ctm_mark_immortal(ctm_val_t v);
 void ctm_release(ctm_val_t v);
+void ctm_actor_handle_free(ctm_obj_t* obj);
+void ctm_join_handle_free(ctm_obj_t* obj);
+void ctm_sender_free(ctm_obj_t* obj);
+void ctm_receiver_free(ctm_obj_t* obj);
+void ctm_channel_close_sender(ctm_obj_t* obj);
+void ctm_channel_close_receiver(ctm_obj_t* obj);
 
 static inline void ctm_inc(ctm_val_t v, uint64_t count) {
   if (count == 0) {
@@ -435,7 +446,7 @@ static inline ctm_val_t ctm_resolve(ctm_val_t v) {
 ctm_val_t ctm_force_global(ctm_global_cell_t* cell);
 
 static inline ctm_val_t ctm_global_get(ctm_global_cell_t* cell) {
-  if (cell->state == 2) {
+  if (atomic_load_explicit(&cell->state, memory_order_acquire) == 2) {
     return cell->value;
   }
   return ctm_force_global(cell);
@@ -1322,7 +1333,7 @@ ctm_val_t ctm_op_writerWriteLine(ctm_val_t writer, ctm_val_t text, ctm_val_t io)
 ctm_val_t ctm_op_writerFlush(ctm_val_t writer, ctm_val_t io);
 ctm_val_t ctm_op_writerClose(ctm_val_t writer, ctm_val_t io);
 
-/* Concurrency oracles (7, sequential runtime traps) */
+/* Concurrency oracles (7) */
 
 ctm_val_t ctm_op_spawn(ctm_val_t init_state, ctm_val_t handler, ctm_val_t io);
 ctm_val_t ctm_op_actorSend(ctm_val_t actor, ctm_val_t msg, ctm_val_t io);

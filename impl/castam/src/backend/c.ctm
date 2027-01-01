@@ -2432,7 +2432,10 @@ emitMainFn = (
     |> `emitUnusedGlobalRefs(_, 0, numGlobals, scanSt.usedGlobals)` in
   match (entry) {
     @None =>
-      pushChunk(headBuf, "  ctm_check_leaks_on_exit();\n  return 0;\n}\n"),
+      pushChunk(
+        headBuf,
+        "  ctm_conc_shutdown();\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
+      ),
     @Some(entryId) =>
       match (Maps.lookup(fnInfoMap, entryId)) {
         @None =>
@@ -2446,7 +2449,7 @@ emitMainFn = (
                   [
                     "  ctm_val_t _res = ctm_resolve(",
                     fnName(info.idx),
-                    "(CTM_OSWORLD_READY));\n  ctm_dec(_res);\n  ctm_check_leaks_on_exit();\n  return ctm_exit_code;\n}\n"
+                    "(CTM_OSWORLD_READY));\n  ctm_dec(_res);\n  ctm_conc_shutdown();\n  ctm_check_leaks_on_exit();\n  return ctm_exit_code;\n}\n"
                   ]
                 )
               else
@@ -2461,7 +2464,7 @@ emitMainFn = (
                   [
                     "  ctm_val_t _res = ctm_resolve(",
                     fnName(info.idx),
-                    "());\n  ctm_val_t _fmt = ctm_format_value(_res);\n  const ctm_string_t* _fstr = ctm_as_string(_fmt, \"main\");\n  if (_fstr->byte_len > 0U) {\n    (void)fwrite(_fstr->bytes, 1, _fstr->byte_len, stdout);\n  }\n  (void)fputc('\\n', stdout);\n  (void)fflush(stdout);\n  ctm_dec(_fmt);\n  ctm_dec(_res);\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
+                    "());\n  ctm_val_t _fmt = ctm_format_value(_res);\n  const ctm_string_t* _fstr = ctm_as_string(_fmt, \"main\");\n  if (_fstr->byte_len > 0U) {\n    (void)fwrite(_fstr->bytes, 1, _fstr->byte_len, stdout);\n  }\n  (void)fputc('\\n', stdout);\n  (void)fflush(stdout);\n  ctm_dec(_fmt);\n  ctm_dec(_res);\n  ctm_conc_shutdown();\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
                   ]
                 )
               else
@@ -2476,7 +2479,7 @@ emitMainFn = (
                   [
                     "  ctm_val_t _res = ctm_resolve(",
                     fnName(info.idx),
-                    "());\n  ctm_dec(_res);\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
+                    "());\n  ctm_dec(_res);\n  ctm_conc_shutdown();\n  ctm_check_leaks_on_exit();\n  return 0;\n}\n"
                   ]
                 )
               else

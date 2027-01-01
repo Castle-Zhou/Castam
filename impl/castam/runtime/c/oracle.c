@@ -1041,6 +1041,18 @@ static void ctm_format_into(ctm_buf_t* b, ctm_val_t v) {
       }
       return;
     }
+    case CTM_OBJ_ACTOR:
+      ctm_buf_append(b, "#<actor>", 8);
+      return;
+    case CTM_OBJ_JOIN:
+      ctm_buf_append(b, "#<join>", 7);
+      return;
+    case CTM_OBJ_SENDER:
+      ctm_buf_append(b, "#<sender>", 9);
+      return;
+    case CTM_OBJ_RECEIVER:
+      ctm_buf_append(b, "#<receiver>", 11);
+      return;
     case CTM_OBJ_CLOSURE:
       ctm_buf_append(b, "#<function>", 11);
       return;

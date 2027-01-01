@@ -1,5 +1,8 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include "castam_rt.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -169,6 +172,18 @@ void ctm_free_obj(ctm_obj_t* obj) {
         }
         break;
       }
+      case CTM_OBJ_ACTOR:
+        ctm_actor_handle_free(obj);
+        break;
+      case CTM_OBJ_JOIN:
+        ctm_join_handle_free(obj);
+        break;
+      case CTM_OBJ_SENDER:
+        ctm_sender_free(obj);
+        break;
+      case CTM_OBJ_RECEIVER:
+        ctm_receiver_free(obj);
+        break;
       case CTM_OBJ_STRING:
       case CTM_OBJ_BIGINT:
       case CTM_OBJ_BIGNAT:
@@ -222,7 +237,10 @@ void ctm_mark_shared(ctm_val_t v) {
     if (rf & (CTM_FLAG_IMMORTAL | CTM_FLAG_SHARED)) {
       return;
     }
-    atomic_fetch_or_explicit(&obj->rc_flags, CTM_FLAG_SHARED, memory_order_relaxed);
+    uint64_t prev = atomic_fetch_or_explicit(&obj->rc_flags, CTM_FLAG_SHARED, memory_order_relaxed);
+    if (prev & (CTM_FLAG_IMMORTAL | CTM_FLAG_SHARED)) {
+      return;
+    }
 
     ctm_val_t tail = CTM_NULL_SLOT;
     uint32_t i;
@@ -273,6 +291,10 @@ void ctm_mark_shared(ctm_val_t v) {
         tail = rs->backing;
         break;
       }
+      case CTM_OBJ_ACTOR:
+      case CTM_OBJ_JOIN:
+      case CTM_OBJ_SENDER:
+      case CTM_OBJ_RECEIVER:
       default:
         break;
     }
@@ -290,7 +312,10 @@ void ctm_mark_immortal(ctm_val_t v) {
     if (rf & CTM_FLAG_IMMORTAL) {
       return;
     }
-    atomic_fetch_or_explicit(&obj->rc_flags, CTM_FLAG_IMMORTAL, memory_order_relaxed);
+    uint64_t prev = atomic_fetch_or_explicit(&obj->rc_flags, CTM_FLAG_IMMORTAL, memory_order_relaxed);
+    if (prev & CTM_FLAG_IMMORTAL) {
+      return;
+    }
     atomic_fetch_sub_explicit(&ctm_live_objects, 1, memory_order_relaxed);
 
     ctm_val_t tail = CTM_NULL_SLOT;
@@ -342,6 +367,10 @@ void ctm_mark_immortal(ctm_val_t v) {
         tail = rs->backing;
         break;
       }
+      case CTM_OBJ_ACTOR:
+      case CTM_OBJ_JOIN:
+      case CTM_OBJ_SENDER:
+      case CTM_OBJ_RECEIVER:
       default:
         break;
     }
@@ -818,21 +847,54 @@ ctm_val_t ctm_resolve_slow(ctm_val_t v) {
   return v;
 }
 
+static pthread_once_t ctm_global_mutex_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t ctm_global_mutex;
+
+static void ctm_init_global_mutex(void) {
+  pthread_mutexattr_t attr;
+  if (pthread_mutexattr_init(&attr) != 0) {
+    ctm_trap("pthread_mutexattr_init failed");
+  }
+  if (pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE) != 0) {
+    (void)pthread_mutexattr_destroy(&attr);
+    ctm_trap("pthread_mutexattr_settype failed");
+  }
+  if (pthread_mutex_init(&ctm_global_mutex, &attr) != 0) {
+    (void)pthread_mutexattr_destroy(&attr);
+    ctm_trap("pthread_mutex_init failed");
+  }
+  (void)pthread_mutexattr_destroy(&attr);
+}
+
 ctm_val_t ctm_force_global(ctm_global_cell_t* cell) {
-  if (cell->state == 2) {
+  if (atomic_load_explicit(&cell->state, memory_order_acquire) == 2) {
     return cell->value;
   }
-  if (cell->state == 1) {
+  if (pthread_once(&ctm_global_mutex_once, ctm_init_global_mutex) != 0) {
+    ctm_trap("pthread_once failed");
+  }
+  if (pthread_mutex_lock(&ctm_global_mutex) != 0) {
+    ctm_trap("pthread_mutex_lock failed");
+  }
+  int st = atomic_load_explicit(&cell->state, memory_order_acquire);
+  if (st == 2) {
+    ctm_val_t val = cell->value;
+    (void)pthread_mutex_unlock(&ctm_global_mutex);
+    return val;
+  }
+  if (st == 1) {
+    (void)pthread_mutex_unlock(&ctm_global_mutex);
     char msg[256];
     (void)snprintf(msg, sizeof(msg), "cyclic global initialization: %s",
                    cell->name != NULL ? cell->name : "<unnamed>");
     ctm_trap(msg);
   }
-  cell->state = 1;
+  atomic_store_explicit(&cell->state, 1, memory_order_relaxed);
   ctm_val_t val = ctm_resolve(cell->init_fn());
   ctm_mark_immortal(val);
   cell->value = val;
-  cell->state = 2;
+  atomic_store_explicit(&cell->state, 2, memory_order_release);
+  (void)pthread_mutex_unlock(&ctm_global_mutex);
   return val;
 }
 

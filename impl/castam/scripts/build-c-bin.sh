@@ -24,13 +24,25 @@ rt_dir="$repo_root/impl/castam/runtime/c"
 dist_dir="$repo_root/impl/castam/dist"
 
 cc="${CC:-clang}"
-cflags="-std=c11 -O2 -Wall -Wextra -Werror"
+cflags="-std=c11 -O2 -Wall -Wextra -Werror -pthread"
 archive_name="libcastam_rt.a"
 
-if [ "${CTM_SANITIZE:-0}" = "1" ]; then
-  cflags="$cflags -fsanitize=address,undefined -fno-omit-frame-pointer -g"
-  archive_name="libcastam_rt_asan.a"
-fi
+case "${CTM_SANITIZE:-0}" in
+  1|asan)
+    cflags="$cflags -fsanitize=address,undefined -fno-omit-frame-pointer -g"
+    archive_name="libcastam_rt_asan.a"
+    ;;
+  tsan)
+    cflags="$cflags -fsanitize=thread -fno-omit-frame-pointer -g"
+    archive_name="libcastam_rt_tsan.a"
+    ;;
+  0|"")
+    ;;
+  *)
+    echo "unsupported CTM_SANITIZE value: $CTM_SANITIZE" >&2
+    exit 1
+    ;;
+esac
 
 rt_archive="$dist_dir/$archive_name"
 need_rt_build=0

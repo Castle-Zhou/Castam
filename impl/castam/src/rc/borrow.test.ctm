@@ -493,10 +493,14 @@ testOracleParamModes = test(
         oracleParamModes("std:actorSend", 3),
         [Borrowed, Owned, Borrowed]
       ),
+      expectModes(oracleParamModes("std:actorStop", 2), [Borrowed, Borrowed]),
+      expectModes(oracleParamModes("std:actorJoin", 2), [Owned, Borrowed]),
+      expectModes(oracleParamModes("std:channel", 2), [Borrowed, Borrowed]),
       expectModes(
         oracleParamModes("std:channelSend", 3),
-        [Borrowed, Owned, Borrowed]
+        [Owned, Owned, Borrowed]
       ),
+      expectModes(oracleParamModes("std:channelRecv", 2), [Owned, Borrowed]),
       expectModes(oracleParamModes("std:addInt", 2), [Borrowed, Borrowed]),
       expectModes(oracleParamModes("std:arrayAt", 2), [Borrowed, Borrowed]),
       expectModes(oracleParamModes("std:ioPrint", 2), [Borrowed, Borrowed]),

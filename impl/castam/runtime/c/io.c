@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -12,8 +13,9 @@
 
 static int ctm_cli_argc = 0;
 static char** ctm_cli_argv = NULL;
-static uint64_t ctm_rand_state = UINT64_C(0x243F6A8885A308D3);
-static bool ctm_rand_seeded = false;
+static _Thread_local uint64_t ctm_rand_state = UINT64_C(0x243F6A8885A308D3);
+static _Thread_local bool ctm_rand_seeded = false;
+static _Atomic uint64_t ctm_rand_thread_seq = 0;
 
 static struct {
   ctm_obj_t hdr;
@@ -34,7 +36,15 @@ static void ctm_seed_io_random(void) {
     return;
   }
   struct timespec ts;
-  uint64_t mix = (uint64_t)(uintptr_t)&ctm_rand_state ^ ((uint64_t)getpid() << 32);
+  uint64_t seq = atomic_fetch_add_explicit(&ctm_rand_thread_seq, 1ULL, memory_order_relaxed);
+  pthread_t self = pthread_self();
+  uint64_t tid = 0ULL;
+  size_t n = sizeof(self) < sizeof(tid) ? sizeof(self) : sizeof(tid);
+  memcpy(&tid, &self, n);
+  uint64_t mix = (uint64_t)(uintptr_t)&ctm_rand_state
+                 ^ ((uint64_t)getpid() << 32)
+                 ^ (seq * UINT64_C(0x9E3779B97F4A7C15))
+                 ^ tid;
   if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
     mix ^= ((uint64_t)ts.tv_sec * UINT64_C(1000000000)) ^ (uint64_t)ts.tv_nsec;
   }
@@ -235,6 +245,12 @@ void ctm_release(ctm_val_t v) {
       }
       return;
     }
+    case CTM_OBJ_SENDER:
+      ctm_channel_close_sender(obj);
+      return;
+    case CTM_OBJ_RECEIVER:
+      ctm_channel_close_receiver(obj);
+      return;
     case CTM_OBJ_CTOR: {
       ctm_ctor_t* c = (ctm_ctor_t*)obj;
       for (uint32_t i = 0; i < obj->size; i++) {
@@ -280,6 +296,7 @@ ctm_val_t ctm_op_osStart(ctm_val_t world) {
 static ctm_val_t ctm_write_console(ctm_val_t text, ctm_val_t io, FILE* fp, bool newline) {
   const ctm_string_t* str = ctm_as_string(text, "osPrint");
   ctm_require_io(io);
+  flockfile(fp);
   if (str->byte_len > 0) {
     (void)fwrite(str->bytes, 1, str->byte_len, fp);
   }
@@ -287,6 +304,7 @@ static ctm_val_t ctm_write_console(ctm_val_t text, ctm_val_t io, FILE* fp, bool 
     (void)fputc('\n', fp);
   }
   (void)fflush(fp);
+  funlockfile(fp);
   ctm_val_t slots[2] = { CTM_UNIT, CTM_IO };
   return ctm_alloc_record(2, slots);
 }
@@ -820,51 +838,4 @@ ctm_val_t ctm_op_writerClose(ctm_val_t writer, ctm_val_t io) {
   }
   ctm_val_t slots[2] = { res, CTM_IO };
   return ctm_alloc_record(2, slots);
-}
-
-/* Concurrency oracles (intentionally unsupported in the sequential runtime) */
-
-ctm_val_t ctm_op_spawn(ctm_val_t init_state, ctm_val_t handler, ctm_val_t io) {
-  (void)init_state;
-  (void)handler;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:spawn");
-}
-
-ctm_val_t ctm_op_actorSend(ctm_val_t actor, ctm_val_t msg, ctm_val_t io) {
-  (void)actor;
-  (void)msg;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:actorSend");
-}
-
-ctm_val_t ctm_op_actorStop(ctm_val_t actor, ctm_val_t io) {
-  (void)actor;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:actorStop");
-}
-
-ctm_val_t ctm_op_actorJoin(ctm_val_t join_handle, ctm_val_t io) {
-  (void)join_handle;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:actorJoin");
-}
-
-ctm_val_t ctm_op_channel(ctm_val_t capacity, ctm_val_t io) {
-  (void)capacity;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:channel");
-}
-
-ctm_val_t ctm_op_channelSend(ctm_val_t sender, ctm_val_t msg, ctm_val_t io) {
-  (void)sender;
-  (void)msg;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:channelSend");
-}
-
-ctm_val_t ctm_op_channelRecv(ctm_val_t receiver, ctm_val_t io) {
-  (void)receiver;
-  (void)io;
-  ctm_trap("unsupported concurrency oracle: std:channelRecv");
 }

@@ -82,7 +82,11 @@ oracleParamModes = (oracleId, arity) =>
     "std:mutArrayWithReadViewIO" => [Owned, Owned, Borrowed],
     "std:spawn" => [Owned, Owned, Borrowed],
     "std:actorSend" => [Borrowed, Owned, Borrowed],
-    "std:channelSend" => [Borrowed, Owned, Borrowed],
+    "std:actorStop" => [Borrowed, Borrowed],
+    "std:actorJoin" => [Owned, Borrowed],
+    "std:channel" => [Borrowed, Borrowed],
+    "std:channelSend" => [Owned, Owned, Borrowed],
+    "std:channelRecv" => [Owned, Borrowed],
     _ => []
   } in
   alignModes(base, arity, Borrowed)

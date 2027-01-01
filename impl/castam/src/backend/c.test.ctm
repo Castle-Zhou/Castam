@@ -242,6 +242,7 @@ tests = [
             ),
             expectContains(out, "ctm_dec(_fmt);"),
             expectContains(out, "ctm_dec(_res);"),
+            expectContains(out, "ctm_conc_shutdown();"),
             expectContains(out, "ctm_check_leaks_on_exit();"),
             expectNotContains(out, "ctm_val_t _a[0]"),
             expectNotContains(out, "ctm_val_t _ja[0]"),
@@ -269,6 +270,7 @@ tests = [
               "ctm_val_t _res = ctm_resolve(ctm_fn_0(CTM_OSWORLD_READY));"
             ),
             expectContains(osOut, "ctm_dec(_res);"),
+            expectContains(osOut, "ctm_conc_shutdown();"),
             expectContains(osOut, "ctm_check_leaks_on_exit();"),
             expectContains(osOut, "return ctm_exit_code;"),
             expectNotContains(osOut, "ctm_format_value"),
@@ -278,8 +280,10 @@ tests = [
             ),
             expectNotContains(noneKindOut, "ctm_format_value"),
             expectContains(noneKindOut, "ctm_dec(_res);"),
+            expectContains(noneKindOut, "ctm_conc_shutdown();"),
             expectContains(noneKindOut, "return 0;"),
             expectContains(noEntryOut, "ctm_runtime_init(argc, argv);"),
+            expectContains(noEntryOut, "ctm_conc_shutdown();"),
             expectContains(noEntryOut, "ctm_check_leaks_on_exit();"),
             expectContains(noEntryOut, "return 0;"),
             expectNotContains(noEntryOut, "ctm_resolve")
