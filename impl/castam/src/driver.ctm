@@ -1855,6 +1855,24 @@ exportTargetErased = (targetPath, io) =>
       exportTargetErasedWithCtx(driverCtx, targetPath, None, None, ctxRes.io)
   }
 
+checkProject: (String, affine IO) -> {
+  result: Result(CheckedTarget, Diagnostic),
+  io: affine IO
+}
+checkProject = checkTarget
+
+compileProjectToErased: (String, affine IO) -> {
+  result: Result(ErasedProgram, Diagnostic),
+  io: affine IO
+}
+compileProjectToErased = compileTargetToErased
+
+exportErasedProject: (String, affine IO) -> {
+  result: Result(String, Diagnostic),
+  io: affine IO
+}
+exportErasedProject = exportTargetErased
+
 export {
   DriverContext,
   CheckedTarget,
@@ -1869,5 +1887,8 @@ export {
   exportTargetErasedWithCtx,
   checkTarget,
   compileTargetToErased,
-  exportTargetErased
+  exportTargetErased,
+  checkProject,
+  compileProjectToErased,
+  exportErasedProject
 }

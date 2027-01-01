@@ -19,6 +19,7 @@ Strings = import("std:string")
   coreTermSpan,
   coreConstructorPayloadMultiplicity,
   multiplicityCompatible,
+  hashCoreTerm,
   lookupCoreDef
 } = import("core/ast")
 import impl "core/ast"
@@ -403,7 +404,7 @@ mutual {
                 key = "neutral(" + hKey + "|" + sRes.key + ")",
                 ctx = sRes.ctx
               },
-            @SemRecordType(term, _, _, _, span) =>
+            @SemRecordType(term, env, _, _, span) =>
               match (semTypeSourceHead(forced)) {
                 @Some(src) =>
                   let projs = Strings.join(src.projections, ".") in
@@ -427,16 +428,23 @@ mutual {
                     mapList<Key, String>(recordKeysOf(term), k => k.name),
                     ","
                   ) in
+                  let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
+                  let tag = match (span) {
+                    @Some(_) => mcSpanKey(span),
+                    @None => hashCoreTerm(term)
+                  } in
                   {
                     key = "rec-anon("
                       + fieldNames
                       + "@"
-                      + mcSpanKey(span)
+                      + tag
+                      + "|"
+                      + envRes.key
                       + ")",
-                    ctx = ctx1
+                    ctx = envRes.ctx
                   }
               },
-            @SemChoiceType(_, _, _, nomId, _, span) =>
+            @SemChoiceType(term, env, _, nomId, _, span) =>
               let srcId = semChoiceSourceGlobalId(forced) in
               if isNone(srcId) && isNone(nomId) then
                 let ctorNames = Strings.join(
@@ -446,13 +454,20 @@ mutual {
                   ),
                   ","
                 ) in
+                let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
+                let tag = match (span) {
+                  @Some(_) => mcSpanKey(span),
+                  @None => hashCoreTerm(term)
+                } in
                 {
                   key = "choice-anon("
                     + ctorNames
                     + "@"
-                    + mcSpanKey(span)
+                    + tag
+                    + "|"
+                    + envRes.key
                     + ")",
-                  ctx = ctx1
+                  ctx = envRes.ctx
                 }
               else
                 let projs = match (semTypeOrigin(forced)) {

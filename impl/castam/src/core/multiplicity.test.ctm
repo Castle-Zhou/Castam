@@ -9,7 +9,7 @@
   expectAll,
   fail
 } = import("std:test")
-@{ Diagnostic } = import("frontend/span")
+@{ Span, Diagnostic, makeSpan } = import("frontend/span")
 import impl "frontend/span"
 @{
   boolTypeId,
@@ -1435,6 +1435,127 @@ testNestedParameterizedRecordAndAnonChoiceKeys: Test = test(
     ])
 )
 
+testLocalPolymorphicAnonRecordAndChoiceEnvKeys: Test = test(
+  "local polymorphic anonymous records and choices distinguish captured env in cycle keys",
+  () =>
+    let ctx = mkBaseCtx() in
+    let sharedSpan = Some(makeSpan(10, 1, 10, 20)) in
+    let boxFn = LamGroup(
+      [mkB("T", typeZero, Erased)],
+      RecordType(
+        [makeKey("item", Var(0, None), Default, sharedSpan)],
+        sharedSpan
+      ),
+      sharedSpan
+    ) in
+    let optFn = LamGroup(
+      [mkB("T", typeZero, Erased)],
+      Choice(
+        None,
+        [
+          {
+            name = "Some",
+            uniqueId = None,
+            payloadTypes = [Var(0, None)],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("v")],
+            proofBinders = [],
+            span = sharedSpan
+          },
+          {
+            name = "None",
+            uniqueId = None,
+            payloadTypes = [],
+            payloadMultiplicities = [],
+            payloadNames = [],
+            proofBinders = [],
+            span = sharedSpan
+          }
+        ],
+        sharedSpan
+      ),
+      sharedSpan
+    ) in
+    let affineIoTy = MultiplicityType(Affine, Global("std:IO", None), None) in
+    let linearIntTy = MultiplicityType(Linear, intTy, None) in
+    let boxBoxAffineIo = AppGroup(
+      boxFn,
+      [AppGroup(boxFn, [affineIoTy], None)],
+      None
+    ) in
+    let boxBoxLinearInt = AppGroup(
+      boxFn,
+      [AppGroup(boxFn, [linearIntTy], None)],
+      None
+    ) in
+    let boxBoxInt = AppGroup(boxFn, [AppGroup(boxFn, [intTy], None)], None) in
+    let optOptAffineIo = AppGroup(
+      optFn,
+      [AppGroup(optFn, [affineIoTy], None)],
+      None
+    ) in
+    let optOptLinearInt = AppGroup(
+      optFn,
+      [AppGroup(optFn, [linearIntTy], None)],
+      None
+    ) in
+    let optOptInt = AppGroup(optFn, [AppGroup(optFn, [intTy], None)], None) in
+    let kctx = emptyKernelContext() in
+    let checkUnres: CoreTerm -> Bool = term =>
+      match (evalCore(ctx, term, [])) {
+        @Ok(r) => unrestrictedTypeP(r.ctx, kctx, r.value).unrestricted,
+        @Err(_) => False
+      } in
+    let dropBoxLin = mkFnDef(
+      "t:dropBoxBoxLin",
+      PiGroup(
+        [mkB("b", boxBoxLinearInt, Default)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("b", boxBoxLinearInt, Default)],
+        Literal(IntVal(0), None),
+        None
+      )
+    ) in
+    let dropOptLin = mkFnDef(
+      "t:dropOptOptLin",
+      PiGroup(
+        [mkB("o", optOptLinearInt, Default)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("o", optOptLinearInt, Default)],
+        Literal(IntVal(0), None),
+        None
+      )
+    ) in
+    expectAll([
+      expectFalse(checkUnres(boxBoxAffineIo)),
+      expectFalse(checkUnres(boxBoxLinearInt)),
+      expectTrue(checkUnres(boxBoxInt)),
+      expectFalse(checkUnres(optOptAffineIo)),
+      expectFalse(checkUnres(optOptLinearInt)),
+      expectTrue(checkUnres(optOptInt)),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, dropBoxLin, Some(inferCore)),
+        "linear-unused"
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, dropOptLin, Some(inferCore)),
+        "linear-unused"
+      )
+    ])
+)
+
 tests: List(Test) = [
   suite(
     "core/multiplicity",
@@ -1446,7 +1567,8 @@ tests: List(Test) = [
       testClosureCaptureRules,
       testSealedUnrestrictedStructuralCheck,
       testOuterScopeCaseResultAndRecGroup,
-      testNestedParameterizedRecordAndAnonChoiceKeys
+      testNestedParameterizedRecordAndAnonChoiceKeys,
+      testLocalPolymorphicAnonRecordAndChoiceEnvKeys
     ]
   )
 ]

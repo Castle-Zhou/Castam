@@ -22,9 +22,11 @@ M = import("std:map")
   listGetInt,
   makeBinder,
   makeEqualTypeApplication,
+  hashCoreTerm,
   sameSourcedGlobalDef,
   lookupCoreDef,
   coreVisit,
+  coreShift,
   coreTermHasMeta
 } = import("core/ast")
 import impl "core/ast"
@@ -2688,18 +2690,15 @@ mutual {
             ),
           @Some(field) =>
             if !recordFieldDependsOnPrior(field, fieldIndex) then
-              let dummyEnv = if fieldIndex == 0 then
-                env
+              let shiftedType = if fieldIndex == 0 then
+                field.type
               else
-                appendList<SemVal>(
-                  listReplicateInt<SemVal>(fieldIndex, makeSemNeutralVar(0)),
-                  env
-                ) in
+                coreShift(field.type, 0 - fieldIndex, 0) in
               let innerCtx = enterCapturedGlobals(ctx, globals) in
               let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(
                 innerCtx,
-                field.type,
-                dummyEnv
+                shiftedType,
+                env
               )
                 else! @Err(e) => Err(e) in
               Ok({ value = val, ctx = exitCapturedGlobals(ctx, ctx1) })
@@ -4959,23 +4958,7 @@ mutual {
     }
 
   choiceTermStructuralKey: CoreTerm -> String
-  choiceTermStructuralKey <- term =>
-    match (term) {
-      @Choice(_, specs, spOpt) =>
-        let spKey = match (spOpt) {
-          @Some(sp) =>
-            show(sp.startLine)
-              + ":"
-              + show(sp.startColumn)
-              + ":"
-              + show(sp.endLine)
-              + ":"
-              + show(sp.endColumn),
-          @None => "_"
-        } in
-        "choice@" + spKey + ":" + joinCtorNamesConv(specs),
-      _ => "choice@other"
-    }
+  choiceTermStructuralKey <- term => "choice#" + hashCoreTerm(term)
 
   eqGroupAritiesConv: (List(List(SemVal)), List(List(SemVal))) -> Bool
   eqGroupAritiesConv <- (xs, ys) =>

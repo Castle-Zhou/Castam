@@ -10,6 +10,7 @@
   fail
 } = import("std:test")
 M = import("std:map")
+@{ Diagnostic } = import("frontend/span")
 import impl "frontend/span"
 @{
   equalTypeId,
@@ -43,6 +44,7 @@ import impl "core/ast"
   SemVal,
   MetaEntry,
   EvalCtx,
+  evalErr,
   makeEvalCtx,
   evalCtxWithGlobals,
   evalCtxRegisterDef,
@@ -60,6 +62,7 @@ import impl "core/value"
   forceSem,
   applySem,
   evalCore,
+  instantiateRecordFieldTypeLazy,
   evalLevel,
   levelEqual,
   levelLeq,
@@ -71,6 +74,7 @@ import impl "core/value"
   convertCanonical,
   typeCompat,
   substSem,
+  semContainsLevel,
   reversibleUnify,
   refineContext,
   extractFamilyCaseSchemas,
@@ -1538,6 +1542,123 @@ tests: List(Test) = [
             checkVal(branchValB1, 20),
             checkVal(branchApplied, 10),
             checkVal(branchValB2, 20)
+          ])
+      ),
+      test(
+        "nested synthesized anonymous choices with same ctor names do not false-hit structural cycle key",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let mkNestedChoice: CoreTerm -> CoreTerm = leafTy =>
+            Choice(
+              None,
+              [
+                {
+                  name = "A",
+                  uniqueId = None,
+                  payloadTypes = [
+                    Choice(
+                      None,
+                      [
+                        {
+                          name = "A",
+                          uniqueId = None,
+                          payloadTypes = [leafTy],
+                          payloadMultiplicities = [Default],
+                          payloadNames = [None],
+                          proofBinders = [],
+                          span = None
+                        }
+                      ],
+                      None
+                    )
+                  ],
+                  payloadMultiplicities = [Default],
+                  payloadNames = [None],
+                  proofBinders = [],
+                  span = None
+                }
+              ],
+              None
+            ) in
+          let @Ok(@{ intChoice = value, ctx1 = ctx }) = evalCore(
+            ctx,
+            mkNestedChoice(intTy),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ strChoice = value, ctx2 = ctx }) = evalCore(
+            ctx1,
+            mkNestedChoice(strTy),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ intChoice2 = value, ctx3 = ctx }) = evalCore(
+            ctx2,
+            mkNestedChoice(intTy),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let diffRes = convertType(ctx3, intChoice, strChoice, []) in
+          let sameRes = convertType(diffRes.ctx, intChoice, intChoice2, []) in
+          expectAll([expectFalse(diffRes.ok), expectTrue(sameRes.ok)])
+      ),
+      test(
+        "instantiateRecordFieldTypeLazy shifts non-dependent field type without NeutralVar(0) env pollution",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let outerNeutral = makeSemNeutralVar(42) in
+          let piFieldTerm = PiGroup(
+            [mkBinder("x", intTy)],
+            Var(2, None),
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let recFieldTerm = RecordType(
+            [makeKey("v", Var(2, None), Default, None)],
+            None
+          ) in
+          let recTyTerm = RecordType(
+            [
+              makeKey("first", intTy, Default, None),
+              makeKey("fnField", piFieldTerm, Default, None),
+              makeKey("recField", recFieldTerm, Default, None)
+            ],
+            None
+          ) in
+          let @Ok(@{ recSem = value, ctx1 = ctx }) = evalCore(
+            ctx,
+            recTyTerm,
+            [outerNeutral]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let neverObj: EvalCtx ->
+            Result({ value: SemVal, ctx: EvalCtx }, Diagnostic) = _ =>
+            Err(
+              evalErr(
+                "unexpected-thunk",
+                "objThunk should not be forced for non-dependent field",
+                None
+              )
+            ) in
+          let @Ok(
+            @{ fnFieldTy = value, ctx2 = ctx }
+          ) = instantiateRecordFieldTypeLazy(ctx1, recSem, 1, neverObj)
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(
+            @{ recFieldTy = value, ctx3 = ctx }
+          ) = instantiateRecordFieldTypeLazy(ctx2, recSem, 2, neverObj)
+            else! @Err(e) => fail(show(e)) in
+          let hasZeroFn = semContainsLevel(ctx3, fnFieldTy, 0) in
+          let hasZeroRec = semContainsLevel(hasZeroFn.ctx, recFieldTy, 0) in
+          let hasOuterFn = semContainsLevel(hasZeroRec.ctx, fnFieldTy, 42) in
+          let hasOuterRec = semContainsLevel(hasOuterFn.ctx, recFieldTy, 42) in
+          expectAll([
+            expectFalse(hasZeroFn.found),
+            expectFalse(hasZeroRec.found),
+            expectTrue(hasOuterFn.found),
+            expectTrue(hasOuterRec.found)
           ])
       )
     ]

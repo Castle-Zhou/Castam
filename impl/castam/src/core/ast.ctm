@@ -827,6 +827,13 @@ mutual {
     }
 }
 
+hashCoreTerm: CoreTerm -> String
+hashCoreTerm = term =>
+  let h = hashStepTerm(hashInit, term) in
+  let f1 = mix64(Bits.u64Xor(h.h1, smGolden)) in
+  let f2 = mix64(Bits.u64Xor(h.h2, f1 * smStep1)) in
+  show(f1) + ":" + show(f2)
+
 hashCoreDef: CoreDef -> HashPair
 hashCoreDef = def =>
   let h1 = hashStepString(hashInit, def.id) in
@@ -1973,6 +1980,7 @@ export {
   coreTermSpan,
   coreConstructorPayloadMultiplicity,
   multiplicityCompatible,
+  hashCoreTerm,
   globalEnvKey,
   sameGlobalEnv,
   sameSourcedGlobalDef,
