@@ -1,0 +1,438 @@
+// Multithreaded concurrency and data-parallelism stress example exercising
+// multi-actor pipelines, rendezvous and buffered channels, std:atomic
+// (Relaxed/AcqRel/SeqCst), Par.join, Par.split, and Par.forBlocks.
+
+Atomic = import("std:atomic")
+Par = import("std:par")
+MA = import("std:mut-array")
+Arr = import("std:array")
+
+u64: Int -> UInt64
+u64 = n => cast<Int, UInt64>(n)
+
+u64ToInt: UInt64 -> Int
+u64ToInt = x => cast<UInt64, Int>(x)
+
+Box = (A: Type) => choice { MkBox(A) }
+
+SinkMsg = choice { SinkAdd(Int) }
+
+SinkState = choice { SinkAcc(sum: Int, count: Int) }
+
+WorkMsg = choice { Work(Int) }
+
+WorkerState = choice { WorkerAcc(handled: Int) }
+
+SendReq = choice { SendVal(Int) }
+
+TxState = choice { HoldTx(tx: affine Sender(Int), sent: Int) }
+
+RecvReq = choice { Pull }
+
+RxState = choice { HoldRx(rx: affine Receiver(Int), acc: Int) }
+
+BlockAcc = choice { MkBlockAcc(Int) }
+
+casAddU64: (Atomic.AtomicU64, UInt64, affine IO) -> affine IO
+casAddU64 <- (atom, delta, io) =>
+  let cur = Atomic.loadU64(atom, Relaxed, io) in
+  let cas = Atomic.compareExchangeU64(
+    atom,
+    cur.value,
+    cur.value + delta,
+    AcqRel,
+    cur.io
+  ) in
+  if cas.ok then cas.io else casAddU64(atom, delta, cas.io)
+
+sendSink: (Actor(SinkMsg), linear SinkMsg, affine IO) -> affine IO
+sendSink = (sink, msg, io) =>
+  let r = actorSend<SinkMsg>(sink, msg, io) in
+  match (r.result) {
+    @Sent => r.io,
+    @Closed(@SinkAdd(_)) => r.io
+  }
+
+sendWorkPairLoop: (Actor(WorkMsg), Actor(WorkMsg), Int, Int, affine IO) -> {
+  ok: Bool,
+  io: affine IO
+}
+sendWorkPairLoop <- (wA, wB, idx, limit, io) =>
+  if idx > limit then
+    { ok = True, io = io }
+  else
+    let rA = actorSend<WorkMsg>(wA, Work(idx), io) in
+    let okA = match (rA.result) {
+      @Sent => True,
+      @Closed(@Work(_)) => False
+    } in
+    let rB = actorSend<WorkMsg>(wB, Work(idx + limit), rA.io) in
+    let okB = match (rB.result) {
+      @Sent => True,
+      @Closed(@Work(_)) => False
+    } in
+    let rest = sendWorkPairLoop(wA, wB, idx + 1, limit, rB.io) in
+    { ok = okA && okB && rest.ok, io = rest.io }
+
+rendezvousExchangeLoop: (
+  Actor(SendReq),
+  affine Receiver(Int),
+  Int,
+  Int,
+  Int,
+  affine IO
+) -> { sum: Int, ok: Bool, rx: affine Receiver(Int), io: affine IO }
+rendezvousExchangeLoop <- (sender, rx, idx, limit, acc, io) =>
+  if idx > limit then
+    { sum = acc, ok = True, rx = rx, io = io }
+  else
+    let sr = actorSend<SendReq>(sender, SendVal(idx * 10), io) in
+    let sendOk = match (sr.result) {
+      @Sent => True,
+      @Closed(@SendVal(_)) => False
+    } in
+    let rr = channelRecv<Int>(rx, sr.io) in
+    match (rr.result) {
+      @Msg(v) =>
+        let rest = rendezvousExchangeLoop(
+          sender,
+          rr.rx,
+          idx + 1,
+          limit,
+          acc + v,
+          rr.io
+        ) in
+        { sum = rest.sum, ok = sendOk && rest.ok, rx = rest.rx, io = rest.io },
+      @Closed => { sum = acc, ok = False, rx = rr.rx, io = rr.io }
+    }
+
+sendPullLoop: (Actor(RecvReq), Int, affine IO) -> { ok: Bool, io: affine IO }
+sendPullLoop <- (consumer, remaining, io) =>
+  if remaining <= 0 then
+    { ok = True, io = io }
+  else
+    let r = actorSend<RecvReq>(consumer, Pull, io) in
+    let ok = match (r.result) {
+      @Sent => True,
+      @Closed(@Pull) => False
+    } in
+    let rest = sendPullLoop(consumer, remaining - 1, r.io) in
+    { ok = ok && rest.ok, io = rest.io }
+
+sendBufferedList: (affine Sender(Int), List(Int), affine IO) -> {
+  ok: Bool,
+  tx: affine Sender(Int),
+  io: affine IO
+}
+sendBufferedList <- (tx, items, io) =>
+  match (items) {
+    @[] => { ok = True, tx = tx, io = io },
+    @[x, ...rest] =>
+      let r = channelSend<Int>(tx, x, io) in
+      match (r.result) {
+        @Sent => sendBufferedList(r.tx, rest, r.io),
+        @Closed => { ok = False, tx = r.tx, io = r.io }
+      }
+  }
+
+sumRangeSquares: (Int, Int, Int) -> Int
+sumRangeSquares <- (cur, limit, acc) =>
+  if cur > limit then acc else sumRangeSquares(cur + 1, limit, acc + cur * cur)
+
+reduceBlocks: linear List(BlockAcc) -> { sum: Int, workers: Int }
+reduceBlocks <-
+  @[] => { sum = 0, workers = 0 }
+  <| @[@MkBlockAcc(v), ...rest] =>
+    let r = reduceBlocks(rest) in
+    { sum = v + r.sum, workers = 1 + r.workers }
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  // 1. Multi-actor pipeline (2 concurrent workers -> 1 sink) + std:atomic
+  let rFlag = Atomic.newBool(False, io) in
+  let seenFlag = rFlag.atomic in
+  let rOps = Atomic.newU64(u64(0), rFlag.io) in
+  let opsCount = rOps.atomic in
+  let rDown = Atomic.newU64(u64(100), rOps.io) in
+  let countdown = rDown.atomic in
+  let rCas = Atomic.newU64(u64(0), rDown.io) in
+  let casSum = rCas.atomic in
+  let spSink = spawn<SinkState, SinkMsg>(
+    SinkAcc(0, 0),
+    (st, msg, aio) =>
+      let @SinkAcc(sum, count) = st in
+      let @SinkAdd(v) = msg in
+      let fs = Atomic.fetchSubU64(countdown, u64(1), AcqRel, aio) in
+      let aio1 = Atomic.storeBool(seenFlag, True, SeqCst, fs.io) in
+      { state = SinkAcc(sum + v, count + 1), io = aio1 },
+    rCas.io
+  ) in
+  let sinkActor = spSink.actor in
+  let spWA = spawn<WorkerState, WorkMsg>(
+    WorkerAcc(0),
+    (st, msg, aio) =>
+      let @WorkerAcc(handled) = st in
+      let @Work(x) = msg in
+      let fa = Atomic.fetchAddU64(opsCount, u64(1), Relaxed, aio) in
+      let aio1 = casAddU64(casSum, u64(x), fa.io) in
+      let aio2 = sendSink(sinkActor, SinkAdd(x * 3 + 1), aio1) in
+      { state = WorkerAcc(handled + 1), io = aio2 },
+    spSink.io
+  ) in
+  let spWB = spawn<WorkerState, WorkMsg>(
+    WorkerAcc(0),
+    (st, msg, aio) =>
+      let @WorkerAcc(handled) = st in
+      let @Work(x) = msg in
+      let fa = Atomic.fetchAddU64(opsCount, u64(1), Relaxed, aio) in
+      let aio1 = casAddU64(casSum, u64(x), fa.io) in
+      let aio2 = sendSink(sinkActor, SinkAdd(x * 3 + 1), aio1) in
+      { state = WorkerAcc(handled + 1), io = aio2 },
+    spWA.io
+  ) in
+  let sentWork = sendWorkPairLoop(spWA.actor, spWB.actor, 1, 20, spWB.io) in
+  let ioStopA = actorStop<WorkMsg>(spWA.actor, sentWork.io) in
+  let ioStopB = actorStop<WorkMsg>(spWB.actor, ioStopA) in
+  let afterStop = actorSend<WorkMsg>(spWA.actor, Work(999), ioStopB) in
+  let closedRejected = match (afterStop.result) {
+    @Sent => False,
+    @Closed(@Work(v)) => v == 999
+  } in
+  let jA = actorJoin<WorkerState>(spWA.join, afterStop.io) in
+  let @WorkerAcc(handledA) = jA.state in
+  let jB = actorJoin<WorkerState>(spWB.join, jA.io) in
+  let @WorkerAcc(handledB) = jB.state in
+  let ioStopSink = actorStop<SinkMsg>(sinkActor, jB.io) in
+  let jSink = actorJoin<SinkState>(spSink.join, ioStopSink) in
+  let @SinkAcc(sinkSum, sinkCount) = jSink.state in
+  let casBool = Atomic.compareExchangeBool(
+    seenFlag,
+    True,
+    False,
+    SeqCst,
+    jSink.io
+  ) in
+  let flagAfter = Atomic.loadBool(seenFlag, AcqRel, casBool.io) in
+  let opsFinal = Atomic.loadU64(opsCount, SeqCst, flagAfter.io) in
+  let downFinal = Atomic.loadU64(countdown, AcqRel, opsFinal.io) in
+  let casFinal = Atomic.loadU64(casSum, SeqCst, downFinal.io) in
+  let actorsOk = sentWork.ok
+    && closedRejected
+    && handledA == 20
+    && handledB == 20
+    && sinkCount == 40
+    && sinkSum == 2500 in
+  let atomicOk = casBool.ok
+    && casBool.current
+    && !flagAfter.value
+    && u64ToInt(opsFinal.value) == 40
+    && u64ToInt(downFinal.value) == 60
+    && u64ToInt(casFinal.value) == 820 in
+  // 2. Rendezvous channel (capacity == 0) + Buffered channel (capacity == 4)
+  let rCh = channel<Int>(0, casFinal.io) in
+  let spRSender = spawn<TxState, SendReq>(
+    HoldTx(rCh.tx, 0),
+    (st, msg, aio) =>
+      let @HoldTx(tx, sent) = st in
+      let @SendVal(v) = msg in
+      let sr = channelSend<Int>(tx, v, aio) in
+      let nextSent = match (sr.result) {
+        @Sent => sent + 1,
+        @Closed => sent
+      } in
+      { state = HoldTx(sr.tx, nextSent), io = sr.io },
+    rCh.io
+  ) in
+  let rEx = rendezvousExchangeLoop(
+    spRSender.actor,
+    rCh.rx,
+    1,
+    8,
+    0,
+    spRSender.io
+  ) in
+  let ioStopRS = actorStop<SendReq>(spRSender.actor, rEx.io) in
+  let jRS = actorJoin<TxState>(spRSender.join, ioStopRS) in
+  let @HoldTx(_, rSentCount) = jRS.state in
+  let rendezvousOk = rEx.ok && rSentCount == 8 && rEx.sum == 360 in
+  let bCh = channel<Int>(4, jRS.io) in
+  let bPre = sendBufferedList(bCh.tx, [5, 10, 15, 20], bCh.io) in
+  let spBRecv = spawn<RxState, RecvReq>(
+    HoldRx(bCh.rx, 0),
+    (st, msg, aio) =>
+      let @HoldRx(rx, acc) = st in
+      let @Pull = msg in
+      let rr = channelRecv<Int>(rx, aio) in
+      let nextAcc = match (rr.result) {
+        @Msg(v) => acc + v,
+        @Closed => acc
+      } in
+      { state = HoldRx(rr.rx, nextAcc), io = rr.io },
+    bPre.io
+  ) in
+  let bPulls1 = sendPullLoop(spBRecv.actor, 4, spBRecv.io) in
+  let bPost = sendBufferedList(bPre.tx, [25, 30], bPulls1.io) in
+  let bPulls2 = sendPullLoop(spBRecv.actor, 2, bPost.io) in
+  let ioStopBR = actorStop<RecvReq>(spBRecv.actor, bPulls2.io) in
+  let jBR = actorJoin<RxState>(spBRecv.join, ioStopBR) in
+  let @HoldRx(_, bSum) = jBR.state in
+  let bufferedOk = bPre.ok
+    && bPulls1.ok
+    && bPost.ok
+    && bPulls2.ok
+    && bSum == 105 in
+  // 3. Par.join (parallel compute branches with heap values)
+  let pj1 = Par.join(
+    () => MkBox(sumRangeSquares(1, 50, 0)),
+    () => MkBox(sumRangeSquares(51, 100, 0)),
+    jBR.io
+  ) in
+  let @MkBox(pjLeft1) = pj1.left in
+  let @MkBox(pjRight1) = pj1.right in
+  let pj2 = Par.join(
+    () => MkBox("left:" + show(pjLeft1)),
+    () => MkBox("right:" + show(pjRight1)),
+    pj1.io
+  ) in
+  let @MkBox(pjTagL) = pj2.left in
+  let @MkBox(pjTagR) = pj2.right in
+  let parJoinTotal = pjLeft1 + pjRight1 in
+  let parJoinOk = parJoinTotal == 338350
+    && pjTagL == "left:42925"
+    && pjTagR == "right:295425" in
+  // 4. Par.split (consecutive splits + sliceGet/sliceSet + linear sliceSwap)
+  let arr0 = MA.new(4, "init") in
+  let sp1 = Par.split(
+    2,
+    2,
+    arr0,
+    (_, left) =>
+      let l1 = Par.sliceSet(left, FZ, "L0") in
+      let l2 = Par.sliceSet(l1, FS(FZ), "L1") in
+      let g = Par.sliceGet(l2, FS(FZ)) in
+      { result = MkBox(g.result), slice = g.slice },
+    (_, right) =>
+      let r1 = Par.sliceSet(right, FZ, "R0") in
+      let r2 = Par.sliceSet(r1, FS(FZ), "R1") in
+      let g = Par.sliceGet(r2, FZ) in
+      { result = MkBox(g.result), slice = g.slice },
+    pj2.io
+  ) in
+  let @MkBox(sp1L) = sp1.left in
+  let @MkBox(sp1R) = sp1.right in
+  let sp2 = Par.split(
+    2,
+    2,
+    sp1.array,
+    (_, left) =>
+      let g0 = Par.sliceGet(left, FZ) in
+      let g1 = Par.sliceGet(g0.slice, FS(FZ)) in
+      let l1 = Par.sliceSet(g1.slice, FZ, g0.result + "!") in
+      let l2 = Par.sliceSet(l1, FS(FZ), g1.result + "!") in
+      { result = MkBox(g0.result + "+" + g1.result), slice = l2 },
+    (_, right) =>
+      let g0 = Par.sliceGet(right, FZ) in
+      let g1 = Par.sliceGet(g0.slice, FS(FZ)) in
+      let r1 = Par.sliceSet(g1.slice, FZ, g0.result + "?") in
+      let r2 = Par.sliceSet(r1, FS(FZ), g1.result + "?") in
+      { result = MkBox(g0.result + "+" + g1.result), slice = r2 },
+    sp1.io
+  ) in
+  let @MkBox(sp2L) = sp2.left in
+  let @MkBox(sp2R) = sp2.right in
+  let frozenStrs = MA.freeze(sp2.array) in
+  let splitTag = Arr.at(frozenStrs, FZ)
+    + ","
+    + Arr.at(frozenStrs, FS(FZ))
+    + ","
+    + Arr.at(frozenStrs, FS(FS(FZ)))
+    + ","
+    + Arr.at(frozenStrs, FS(FS(FS(FZ)))) in
+  let boxArr0 = MA.new(2, MkBox("old")) in
+  let spSwap = Par.split(
+    1,
+    1,
+    boxArr0,
+    (_, left) =>
+      let sw = Par.sliceSwap(left, FZ, MkBox("newL")) in
+      { result = sw.result, slice = sw.slice },
+    (_, right) =>
+      let sw = Par.sliceSwap(right, FZ, MkBox("newR")) in
+      { result = sw.result, slice = sw.slice },
+    sp2.io
+  ) in
+  let @MkBox(oldL) = spSwap.left in
+  let @MkBox(oldR) = spSwap.right in
+  let frozenBoxes = MA.freeze(spSwap.array) in
+  let @MkBox(newL) = Arr.at(frozenBoxes, FZ) in
+  let @MkBox(newR) = Arr.at(frozenBoxes, FS(FZ)) in
+  let parSplitOk = sp1L == "L1"
+    && sp1R == "R0"
+    && sp2L == "L0+L1"
+    && sp2R == "R0+R1"
+    && splitTag == "L0!,L1!,R0?,R1?"
+    && oldL == "old"
+    && oldR == "old"
+    && newL == "newL"
+    && newR == "newR" in
+  // 5. Par.forBlocks (64 blocks, deterministic commutative reduction)
+  let pfb = Par.forBlocks(
+    64,
+    () => MkBlockAcc(0),
+    (acc, blk) =>
+      let @MkBlockAcc(prev) = acc in
+      let k = finToInt(64, blk) + 1 in
+      MkBlockAcc(prev + sumRangeSquares(1, k, 0)),
+    spSwap.io
+  ) in
+  let blkStats = reduceBlocks(pfb.workers) in
+  let parForBlocksOk = blkStats.workers >= 1 && blkStats.sum == 1487200 in
+  let allOk = actorsOk
+    && atomicOk
+    && rendezvousOk
+    && bufferedOk
+    && parJoinOk
+    && parSplitOk
+    && parForBlocksOk in
+  let io = pfb.io in
+  do (io, world) {
+    let! _ = os.println(
+      "actors = sum:"
+        + show(sinkSum)
+        + ",count:"
+        + show(sinkCount)
+        + ",closed:"
+        + show(closedRejected),
+      io
+    ) in
+    let! _ = os.println(
+      "atomic = ops:"
+        + show(u64ToInt(opsFinal.value))
+        + ",down:"
+        + show(u64ToInt(downFinal.value))
+        + ",cas:"
+        + show(u64ToInt(casFinal.value))
+        + ",flag:"
+        + show(flagAfter.value),
+      io
+    ) in
+    let! _ = os.println(
+      "channels = rendezvous:" + show(rEx.sum) + ",buffered:" + show(bSum),
+      io
+    ) in
+    let! _ = os.println(
+      "parJoin = " + show(parJoinTotal) + " (" + pjTagL + "," + pjTagR + ")",
+      io
+    ) in
+    let! _ = os.println(
+      "parSplit = " + splitTag + " [" + newL + "," + newR + "]",
+      io
+    ) in
+    let! _ = os.println("parForBlocks = " + show(blkStats.sum), io) in
+    let! _ = os.println(
+      if allOk then "mt-stress: PASS" else "mt-stress: FAIL",
+      io
+    ) in
+    if allOk then os.exit(world, io) else os.exitFailure(world, 1, io)
+  }
