@@ -1,0 +1,826 @@
+@{ u32And, u32Ctz, u64And, u64Xor, u64Shr, natToFin } = import("std:bits")
+@{
+  MutArray,
+  maNew = new,
+  maFreeze = freeze,
+  maDispose = dispose,
+  maGet = get,
+  maSet = set,
+  withReadView,
+  prefetchRead
+} = import("std:mut-array")
+@{
+  vec16u8Splat,
+  vec16u8LoadRead,
+  vec16u8CmpEq,
+  mask16ToBitmask
+} = import("std:simd")
+@{ arrAt = at } = import("std:array")
+
+// Open-addressing flat hash map with 16-slot SIMD control-byte probing.
+// Capacity is always a power of two >= 16; load factor stays <= 7/8.
+FlatHashMap: (K: Type, V: Type) -> Type
+FlatHashMap = (K: Type, V: Type) => {
+  cap: Nat,
+  len: Nat,
+  tombstones: Nat,
+  ctrl: affine MutArray(cap, UInt8),
+  keys: affine MutArray(cap, Maybe(K)),
+  vals: affine MutArray(cap, Maybe(V))
+}
+
+GroupMasks = choice {
+  MkGroupMasks(matchMask: UInt32, emptyMask: UInt32, delMask: UInt32)
+}
+
+InsertTarget = choice {
+  ExistingSlot(Nat),
+  NewEmptySlot(Nat),
+  ReuseTombstoneSlot(Nat),
+  TableFull
+}
+
+u8: Int -> UInt8
+u8 = n => cast<Int, UInt8>(n)
+
+u32: Int -> UInt32
+u32 = n => cast<Int, UInt32>(n)
+
+u32ToInt: UInt32 -> Int
+u32ToInt = x => cast<UInt32, Int>(x)
+
+u64: Int -> UInt64
+u64 = n => cast<Int, UInt64>(n)
+
+u64ToInt: UInt64 -> Int
+u64ToInt = x => cast<UInt64, Int>(x)
+
+// Control byte tags: 0x80 = EMPTY, 0xFE = DELETED, 0x00..0x7F = FULL (7-bit h2).
+CTRL_EMPTY: UInt8 = cast<Int, UInt8>(128)
+
+CTRL_DELETED: UInt8 = cast<Int, UInt8>(254)
+
+// SplitMix64 finalizer for avalanche mixing of 64-bit hashes.
+mixU64: UInt64 -> UInt64
+mixU64 = h =>
+  let z0 = u64Xor(h, u64Shr(h, u32(30))) in
+  let z1 = z0 * u64(13787848793156543929) in
+  let z2 = u64Xor(z1, u64Shr(z1, u32(27))) in
+  let z3 = z2 * u64(10723151780598845931) in
+  u64Xor(z3, u64Shr(z3, u32(31)))
+
+nextPow2From: (Int, Int) -> Int
+nextPow2From <- (cur, target) =>
+  if cur >= target then cur else nextPow2From(cur * 2, target)
+
+capacityForMin: Nat -> Nat
+capacityForMin = minCap =>
+  let req = natToInt(minCap) in
+  if req <= 0 then
+    16 as Nat
+  else
+    let needed = (req * 8 + 6) / 7 in
+    intMeasure(nextPow2From(16, needed))
+
+withExactCapacity: <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(
+  Nat
+) -> FlatHashMap(K, V)
+withExactCapacity = <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(
+  cap
+) =>
+  let ctrl = maNew<UInt8>(cap, CTRL_EMPTY) in
+  let keys = maNew<Maybe(K)>(cap, None) in
+  let vals = maNew<Maybe(V)>(cap, None) in
+  {
+    cap = cap,
+    len = 0 as Nat,
+    tombstones = 0 as Nat,
+    ctrl = ctrl,
+    keys = keys,
+    vals = vals
+  }
+
+new: <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>() ->
+  FlatHashMap(K, V)
+new = <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>() =>
+  withExactCapacity<K, V>(16 as Nat)
+
+withCapacity: <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(Nat) ->
+  FlatHashMap(K, V)
+withCapacity = <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(minCap) =>
+  withExactCapacity<K, V>(capacityForMin(minCap))
+
+len: <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(
+  FlatHashMap(K, V)
+) -> { result: Nat, map: FlatHashMap(K, V) }
+len = <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(m) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } => {
+      result = len,
+      map = {
+        cap = cap,
+        len = len,
+        tombstones = tombstones,
+        ctrl = ctrl,
+        keys = keys,
+        vals = vals
+      }
+    }
+  }
+
+isEmpty: <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(
+  FlatHashMap(K, V)
+) -> { result: Bool, map: FlatHashMap(K, V) }
+isEmpty = <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(m) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } => {
+      result = natToInt(len) == 0,
+      map = {
+        cap = cap,
+        len = len,
+        tombstones = tombstones,
+        ctrl = ctrl,
+        keys = keys,
+        vals = vals
+      }
+    }
+  }
+
+dispose: <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(
+  FlatHashMap(K, V)
+) -> Unit
+dispose = <K: Type, V: Type | Unrestricted(K) & Unrestricted(V)>(m) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } =>
+      let _ = maDispose(ctrl) in
+      let _ = maDispose(keys) in
+      maDispose(vals)
+  }
+
+// Loads a 16-byte control group via Vec16u8, prefetches the next probe group,
+// and returns 16-bit masks for h2 matches, EMPTY slots, and DELETED tombstones.
+probeGroup: (cap: Nat, affine MutArray(cap, UInt8), Int, Int, UInt8) -> {
+  matchMask: UInt32,
+  emptyMask: UInt32,
+  delMask: UInt32,
+  ctrl: affine MutArray(cap, UInt8)
+}
+probeGroup = (cap, ctrl, groupBase, nextGroupBase, h2) =>
+  let @{ masksBox = result, ctrlBack = array } = withReadView(
+    ctrl,
+    (_, ctrlView) =>
+      let _ = match (natToFin(intMeasure(nextGroupBase), cap)) {
+        @Some(nextFi) => prefetchRead(ctrlView, nextFi),
+        @None => {}
+      } in
+      match (vec16u8LoadRead(ctrlView, intMeasure(groupBase))) {
+        @Some(groupVec) =>
+          let mMatch = mask16ToBitmask(
+            vec16u8CmpEq(groupVec, vec16u8Splat(h2))
+          ) in
+          let mEmpty = mask16ToBitmask(
+            vec16u8CmpEq(groupVec, vec16u8Splat(CTRL_EMPTY))
+          ) in
+          let mDel = mask16ToBitmask(
+            vec16u8CmpEq(groupVec, vec16u8Splat(CTRL_DELETED))
+          ) in
+          MkGroupMasks(mMatch, mEmpty, mDel),
+        @None => MkGroupMasks(u32(0), u32(0), u32(0))
+      }
+  ) in
+  let @MkGroupMasks(matchMask, emptyMask, delMask) = masksBox in
+  {
+    matchMask = matchMask,
+    emptyMask = emptyMask,
+    delMask = delMask,
+    ctrl = ctrlBack
+  }
+
+checkMatchBits: <K: Type | Eq(K) & Unrestricted(K)>(
+  cap: Nat,
+  affine MutArray(cap, Maybe(K)),
+  Int,
+  UInt32,
+  K
+) -> { found: Maybe(Nat), keys: affine MutArray(cap, Maybe(K)) }
+checkMatchBits <- <K: Type | Eq(K) & Unrestricted(K)>(
+  cap,
+  keys,
+  groupBase,
+  mask,
+  targetKey
+) =>
+  if mask == u32(0) then
+    { found = None, keys = keys }
+  else
+    let lane = u32ToInt(u32Ctz(mask)) in
+    let nextMask = u32And(mask, mask - u32(1)) in
+    let slotNat = intMeasure(groupBase + lane) in
+    match (natToFin(slotNat, cap)) {
+      @Some(fi) =>
+        let g = maGet(keys, fi) in
+        let matched = match (g.result) {
+          @Some(k) => eq(k, targetKey),
+          @None => False
+        } in
+        if matched then
+          { found = Some(slotNat), keys = g.array }
+        else
+          checkMatchBits<K>(cap, g.array, groupBase, nextMask, targetKey),
+      @None => { found = None, keys = keys }
+    }
+
+findSlotLoop: <K: Type | Eq(K) & Unrestricted(K)>(
+  cap: Nat,
+  affine MutArray(cap, UInt8),
+  affine MutArray(cap, Maybe(K)),
+  Int,
+  Int,
+  Int,
+  UInt64,
+  UInt8,
+  K
+) -> {
+  found: Maybe(Nat),
+  ctrl: affine MutArray(cap, UInt8),
+  keys: affine MutArray(cap, Maybe(K))
+}
+findSlotLoop <- <K: Type | Eq(K) & Unrestricted(K)>(
+  cap,
+  ctrl,
+  keys,
+  groupIdx,
+  step,
+  numGroups,
+  groupMask,
+  h2,
+  targetKey
+) =>
+  if step >= numGroups then
+    { found = None, ctrl = ctrl, keys = keys }
+  else
+    let nextStep = step + 1 in
+    let nextGroup = u64ToInt(u64And(u64(groupIdx + nextStep), groupMask)) in
+    let groupBase = groupIdx * 16 in
+    let nextGroupBase = nextGroup * 16 in
+    let pg = probeGroup(cap, ctrl, groupBase, nextGroupBase, h2) in
+    let cm = checkMatchBits<K>(cap, keys, groupBase, pg.matchMask, targetKey) in
+    match (cm.found) {
+      @Some(slot) => { found = Some(slot), ctrl = pg.ctrl, keys = cm.keys },
+      @None =>
+        if pg.emptyMask != u32(0) then
+          { found = None, ctrl = pg.ctrl, keys = cm.keys }
+        else
+          findSlotLoop<K>(
+            cap,
+            pg.ctrl,
+            cm.keys,
+            nextGroup,
+            nextStep,
+            numGroups,
+            groupMask,
+            h2,
+            targetKey
+          )
+    }
+
+findInsertLoop: <K: Type | Eq(K) & Unrestricted(K)>(
+  cap: Nat,
+  affine MutArray(cap, UInt8),
+  affine MutArray(cap, Maybe(K)),
+  Int,
+  Int,
+  Int,
+  UInt64,
+  UInt8,
+  K,
+  Maybe(Nat)
+) -> {
+  target: InsertTarget,
+  ctrl: affine MutArray(cap, UInt8),
+  keys: affine MutArray(cap, Maybe(K))
+}
+findInsertLoop <- <K: Type | Eq(K) & Unrestricted(K)>(
+  cap,
+  ctrl,
+  keys,
+  groupIdx,
+  step,
+  numGroups,
+  groupMask,
+  h2,
+  targetKey,
+  firstTomb
+) =>
+  if step >= numGroups then
+    let t = match (firstTomb) {
+      @Some(slot) => ReuseTombstoneSlot(slot),
+      @None => TableFull
+    } in
+    { target = t, ctrl = ctrl, keys = keys }
+  else
+    let nextStep = step + 1 in
+    let nextGroup = u64ToInt(u64And(u64(groupIdx + nextStep), groupMask)) in
+    let groupBase = groupIdx * 16 in
+    let nextGroupBase = nextGroup * 16 in
+    let pg = probeGroup(cap, ctrl, groupBase, nextGroupBase, h2) in
+    let cm = checkMatchBits<K>(cap, keys, groupBase, pg.matchMask, targetKey) in
+    match (cm.found) {
+      @Some(slot) => {
+        target = ExistingSlot(slot),
+        ctrl = pg.ctrl,
+        keys = cm.keys
+      },
+      @None =>
+        let nextTomb = match (firstTomb) {
+          @Some(_) => firstTomb,
+          @None =>
+            if pg.delMask != u32(0) then
+              Some(intMeasure(groupBase + u32ToInt(u32Ctz(pg.delMask))))
+            else
+              None
+        } in
+        if pg.emptyMask != u32(0) then
+          let t = match (nextTomb) {
+            @Some(slot) => ReuseTombstoneSlot(slot),
+            @None =>
+              NewEmptySlot(
+                intMeasure(groupBase + u32ToInt(u32Ctz(pg.emptyMask)))
+              )
+          } in
+          { target = t, ctrl = pg.ctrl, keys = cm.keys }
+        else
+          findInsertLoop<K>(
+            cap,
+            pg.ctrl,
+            cm.keys,
+            nextGroup,
+            nextStep,
+            numGroups,
+            groupMask,
+            h2,
+            targetKey,
+            nextTomb
+          )
+    }
+
+insertNoGrow: <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(FlatHashMap(K, V), K, V) -> FlatHashMap(K, V)
+insertNoGrow = <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(m, key, val) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } =>
+      let capInt = natToInt(cap) in
+      let numGroups = capInt / 16 in
+      let groupMask = u64(numGroups - 1) in
+      let mixed = mixU64(u64(hash(key))) in
+      let h2 = u8(u64ToInt(u64And(mixed, u64(127)))) in
+      let startGroup = u64ToInt(u64And(u64Shr(mixed, u32(7)), groupMask)) in
+      let res = findInsertLoop<K>(
+        cap,
+        ctrl,
+        keys,
+        startGroup,
+        0,
+        numGroups,
+        groupMask,
+        h2,
+        key,
+        None
+      ) in
+      match (res.target) {
+        @ExistingSlot(slot) =>
+          match (natToFin(slot, cap)) {
+            @Some(fi) =>
+              let vals1 = maSet(vals, fi, Some(val)) in
+              {
+                cap = cap,
+                len = len,
+                tombstones = tombstones,
+                ctrl = res.ctrl,
+                keys = res.keys,
+                vals = vals1
+              },
+            @None => {
+              cap = cap,
+              len = len,
+              tombstones = tombstones,
+              ctrl = res.ctrl,
+              keys = res.keys,
+              vals = vals
+            }
+          },
+        @NewEmptySlot(slot) =>
+          match (natToFin(slot, cap)) {
+            @Some(fi) =>
+              let ctrl1 = maSet(res.ctrl, fi, h2) in
+              let keys1 = maSet(res.keys, fi, Some(key)) in
+              let vals1 = maSet(vals, fi, Some(val)) in
+              {
+                cap = cap,
+                len = intMeasure(natToInt(len) + 1),
+                tombstones = tombstones,
+                ctrl = ctrl1,
+                keys = keys1,
+                vals = vals1
+              },
+            @None => {
+              cap = cap,
+              len = len,
+              tombstones = tombstones,
+              ctrl = res.ctrl,
+              keys = res.keys,
+              vals = vals
+            }
+          },
+        @ReuseTombstoneSlot(slot) =>
+          match (natToFin(slot, cap)) {
+            @Some(fi) =>
+              let ctrl1 = maSet(res.ctrl, fi, h2) in
+              let keys1 = maSet(res.keys, fi, Some(key)) in
+              let vals1 = maSet(vals, fi, Some(val)) in
+              {
+                cap = cap,
+                len = intMeasure(natToInt(len) + 1),
+                tombstones = intMeasure(natToInt(tombstones) - 1),
+                ctrl = ctrl1,
+                keys = keys1,
+                vals = vals1
+              },
+            @None => {
+              cap = cap,
+              len = len,
+              tombstones = tombstones,
+              ctrl = res.ctrl,
+              keys = res.keys,
+              vals = vals
+            }
+          },
+        @TableFull => {
+          cap = cap,
+          len = len,
+          tombstones = tombstones,
+          ctrl = res.ctrl,
+          keys = res.keys,
+          vals = vals
+        }
+      }
+  }
+
+rehashCopyLoop: <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(
+  oldCap: Nat,
+  Array(oldCap, UInt8),
+  Array(oldCap, Maybe(K)),
+  Array(oldCap, Maybe(V)),
+  Int,
+  Int,
+  FlatHashMap(K, V)
+) -> FlatHashMap(K, V)
+rehashCopyLoop <- <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(oldCap, oldCtrl, oldKeys, oldVals, idx, limit, dst) =>
+  if idx >= limit then
+    dst
+  else
+    match (natToFin(intMeasure(idx), oldCap)) {
+      @Some(fi) =>
+        let c = arrAt(oldCtrl, fi) in
+        let nextDst = if c != CTRL_EMPTY && c != CTRL_DELETED then
+          match (arrAt(oldKeys, fi)) {
+            @Some(k) =>
+              match (arrAt(oldVals, fi)) {
+                @Some(v) => insertNoGrow<K, V>(dst, k, v),
+                @None => dst
+              },
+            @None => dst
+          }
+        else
+          dst in
+        rehashCopyLoop<K, V>(
+          oldCap,
+          oldCtrl,
+          oldKeys,
+          oldVals,
+          idx + 1,
+          limit,
+          nextDst
+        ),
+      @None => dst
+    }
+
+rehashParts: <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(
+  cap: Nat,
+  affine MutArray(cap, UInt8),
+  affine MutArray(cap, Maybe(K)),
+  affine MutArray(cap, Maybe(V)),
+  Nat
+) -> FlatHashMap(K, V)
+rehashParts = <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(cap, ctrl, keys, vals, newCap) =>
+  let frozenCtrl = maFreeze(ctrl) in
+  let frozenKeys = maFreeze(keys) in
+  let frozenVals = maFreeze(vals) in
+  let fresh = withExactCapacity<K, V>(newCap) in
+  rehashCopyLoop<K, V>(
+    cap,
+    frozenCtrl,
+    frozenKeys,
+    frozenVals,
+    0,
+    natToInt(cap),
+    fresh
+  )
+
+insert: <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(FlatHashMap(K, V), K, V) -> FlatHashMap(K, V)
+insert = <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(m, key, val) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } =>
+      let capInt = natToInt(cap) in
+      let lenInt = natToInt(len) in
+      let tombInt = natToInt(tombstones) in
+      if (lenInt + tombInt + 1) * 8 > capInt * 7 then
+        let newCapInt = if (lenInt + 1) * 8 > capInt * 7 then
+          capInt * 2
+        else
+          capInt in
+        let grown = rehashParts<K, V>(
+          cap,
+          ctrl,
+          keys,
+          vals,
+          intMeasure(newCapInt)
+        ) in
+        insertNoGrow<K, V>(grown, key, val)
+      else
+        let current: FlatHashMap(K, V) = {
+          cap = cap,
+          len = len,
+          tombstones = tombstones,
+          ctrl = ctrl,
+          keys = keys,
+          vals = vals
+        } in
+        insertNoGrow<K, V>(current, key, val)
+  }
+
+get: <K: Type, V: Type | Eq(K) & Hash(K) & Unrestricted(K) & Unrestricted(V)>(
+  FlatHashMap(K, V),
+  K
+) -> { result: Maybe(V), map: FlatHashMap(K, V) }
+get = <K: Type, V: Type | Eq(K) & Hash(K) & Unrestricted(K) & Unrestricted(V)>(
+  m,
+  key
+) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } =>
+      let capInt = natToInt(cap) in
+      let numGroups = capInt / 16 in
+      let groupMask = u64(numGroups - 1) in
+      let mixed = mixU64(u64(hash(key))) in
+      let h2 = u8(u64ToInt(u64And(mixed, u64(127)))) in
+      let startGroup = u64ToInt(u64And(u64Shr(mixed, u32(7)), groupMask)) in
+      let res = findSlotLoop<K>(
+        cap,
+        ctrl,
+        keys,
+        startGroup,
+        0,
+        numGroups,
+        groupMask,
+        h2,
+        key
+      ) in
+      match (res.found) {
+        @Some(slot) =>
+          match (natToFin(slot, cap)) {
+            @Some(fi) =>
+              let gv = maGet(vals, fi) in
+              {
+                result = gv.result,
+                map = {
+                  cap = cap,
+                  len = len,
+                  tombstones = tombstones,
+                  ctrl = res.ctrl,
+                  keys = res.keys,
+                  vals = gv.array
+                }
+              },
+            @None => {
+              result = None,
+              map = {
+                cap = cap,
+                len = len,
+                tombstones = tombstones,
+                ctrl = res.ctrl,
+                keys = res.keys,
+                vals = vals
+              }
+            }
+          },
+        @None => {
+          result = None,
+          map = {
+            cap = cap,
+            len = len,
+            tombstones = tombstones,
+            ctrl = res.ctrl,
+            keys = res.keys,
+            vals = vals
+          }
+        }
+      }
+  }
+
+containsKey: <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(FlatHashMap(K, V), K) -> { result: Bool, map: FlatHashMap(K, V) }
+containsKey = <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(m, key) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } =>
+      let capInt = natToInt(cap) in
+      let numGroups = capInt / 16 in
+      let groupMask = u64(numGroups - 1) in
+      let mixed = mixU64(u64(hash(key))) in
+      let h2 = u8(u64ToInt(u64And(mixed, u64(127)))) in
+      let startGroup = u64ToInt(u64And(u64Shr(mixed, u32(7)), groupMask)) in
+      let res = findSlotLoop<K>(
+        cap,
+        ctrl,
+        keys,
+        startGroup,
+        0,
+        numGroups,
+        groupMask,
+        h2,
+        key
+      ) in
+      {
+        result = isSome(res.found),
+        map = {
+          cap = cap,
+          len = len,
+          tombstones = tombstones,
+          ctrl = res.ctrl,
+          keys = res.keys,
+          vals = vals
+        }
+      }
+  }
+
+remove: <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(FlatHashMap(K, V), K) -> { result: Maybe(V), map: FlatHashMap(K, V) }
+remove = <
+  K: Type,
+  V: Type
+  | Eq(K)
+  & Hash(K)
+  & Unrestricted(K)
+  & Unrestricted(V)
+>(m, key) =>
+  match (m) {
+    @{ cap, len, tombstones, ctrl, keys, vals } =>
+      let capInt = natToInt(cap) in
+      let numGroups = capInt / 16 in
+      let groupMask = u64(numGroups - 1) in
+      let mixed = mixU64(u64(hash(key))) in
+      let h2 = u8(u64ToInt(u64And(mixed, u64(127)))) in
+      let startGroup = u64ToInt(u64And(u64Shr(mixed, u32(7)), groupMask)) in
+      let res = findSlotLoop<K>(
+        cap,
+        ctrl,
+        keys,
+        startGroup,
+        0,
+        numGroups,
+        groupMask,
+        h2,
+        key
+      ) in
+      match (res.found) {
+        @Some(slot) =>
+          match (natToFin(slot, cap)) {
+            @Some(fi) =>
+              let gv = maGet(vals, fi) in
+              let vals1 = maSet(gv.array, fi, None) in
+              let keys1 = maSet(res.keys, fi, None) in
+              let ctrl1 = maSet(res.ctrl, fi, CTRL_DELETED) in
+              {
+                result = gv.result,
+                map = {
+                  cap = cap,
+                  len = intMeasure(natToInt(len) - 1),
+                  tombstones = intMeasure(natToInt(tombstones) + 1),
+                  ctrl = ctrl1,
+                  keys = keys1,
+                  vals = vals1
+                }
+              },
+            @None => {
+              result = None,
+              map = {
+                cap = cap,
+                len = len,
+                tombstones = tombstones,
+                ctrl = res.ctrl,
+                keys = res.keys,
+                vals = vals
+              }
+            }
+          },
+        @None => {
+          result = None,
+          map = {
+            cap = cap,
+            len = len,
+            tombstones = tombstones,
+            ctrl = res.ctrl,
+            keys = res.keys,
+            vals = vals
+          }
+        }
+      }
+  }
+
+export {
+  FlatHashMap,
+  mixU64,
+  new,
+  withCapacity,
+  len,
+  isEmpty,
+  insert,
+  get,
+  contains = containsKey,
+  remove,
+  dispose
+}

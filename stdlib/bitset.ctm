@@ -1,0 +1,367 @@
+@{
+  u64And,
+  u64Or,
+  u64Not,
+  u64Shl,
+  u64Popcount,
+  u64Ctz,
+  natToFin
+} = import("std:bits")
+@{
+  MutArray,
+  ReadSlice,
+  maNew = new,
+  maThaw = thaw,
+  maFreeze = freeze,
+  maDispose = dispose,
+  maGet = get,
+  maSet = set,
+  withReadView,
+  readAt
+} = import("std:mut-array")
+@{ arrAt = at } = import("std:array")
+
+// Immutable word-packed 64-bit bitset with dependent word backing length.
+BitSet: Type
+BitSet = { bitLen: Nat, wordCount: Nat, words: Array(wordCount, UInt64) }
+
+// Mutable word-packed 64-bit bitset backed by an affine in-place MutArray.
+MutBitSet: Type
+MutBitSet = {
+  bitLen: Nat,
+  wordCount: Nat,
+  words: affine MutArray(wordCount, UInt64)
+}
+
+NatBox = choice { MkNatBox(Nat) }
+
+u64: Int -> UInt64
+u64 = n => cast<Int, UInt64>(n)
+
+u32: Int -> UInt32
+u32 = n => cast<Int, UInt32>(n)
+
+u32ToInt: UInt32 -> Int
+u32ToInt = x => cast<UInt32, Int>(x)
+
+wordCountForBits: Nat -> Nat
+wordCountForBits = bitLen =>
+  let n = natToInt(bitLen) in
+  if n <= 0 then 0 as Nat else intMeasure((n + 63) / 64)
+
+newMut: Nat -> MutBitSet
+newMut = bitLen =>
+  let wc = wordCountForBits(bitLen) in
+  { bitLen = bitLen, wordCount = wc, words = maNew<UInt64>(wc, u64(0)) }
+
+empty: Nat -> BitSet
+empty = bitLen =>
+  let wc = wordCountForBits(bitLen) in
+  {
+    bitLen = bitLen,
+    wordCount = wc,
+    words = maFreeze(maNew<UInt64>(wc, u64(0)))
+  }
+
+thaw: BitSet -> MutBitSet
+thaw = bs => {
+  bitLen = bs.bitLen,
+  wordCount = bs.wordCount,
+  words = maThaw(bs.words)
+}
+
+freeze: MutBitSet -> BitSet
+freeze = bs =>
+  match (bs) {
+    @{ bitLen, wordCount, words } => {
+      bitLen = bitLen,
+      wordCount = wordCount,
+      words = maFreeze(words)
+    }
+  }
+
+dispose: MutBitSet -> Unit
+dispose = bs =>
+  match (bs) {
+    @{ bitLen, wordCount, words } => maDispose(words)
+  }
+
+test: (BitSet, Nat) -> Bool
+test = (bs, idx) =>
+  let bi = natToInt(idx) in
+  let bl = natToInt(bs.bitLen) in
+  if bi >= bl then
+    False
+  else
+    let wordIdx = intMeasure(bi / 64) in
+    let bitMask = u64Shl(u64(1), u32(bi % 64)) in
+    match (natToFin(wordIdx, bs.wordCount)) {
+      @Some(fi) => u64And(arrAt(bs.words, fi), bitMask) != u64(0),
+      @None => False
+    }
+
+testMut: (MutBitSet, Nat) -> { result: Bool, bitset: MutBitSet }
+testMut = (bs, idx) =>
+  match (bs) {
+    @{ bitLen, wordCount, words } =>
+      let bi = natToInt(idx) in
+      let bl = natToInt(bitLen) in
+      if bi >= bl then
+        {
+          result = False,
+          bitset = { bitLen = bitLen, wordCount = wordCount, words = words }
+        }
+      else
+        let wordIdx = intMeasure(bi / 64) in
+        let bitMask = u64Shl(u64(1), u32(bi % 64)) in
+        match (natToFin(wordIdx, wordCount)) {
+          @Some(fi) =>
+            let r = maGet(words, fi) in
+            {
+              result = u64And(r.result, bitMask) != u64(0),
+              bitset = {
+                bitLen = bitLen,
+                wordCount = wordCount,
+                words = r.array
+              }
+            },
+          @None => {
+            result = False,
+            bitset = { bitLen = bitLen, wordCount = wordCount, words = words }
+          }
+        }
+  }
+
+setMut: (MutBitSet, Nat) -> MutBitSet
+setMut = (bs, idx) =>
+  match (bs) {
+    @{ bitLen, wordCount, words } =>
+      let bi = natToInt(idx) in
+      let bl = natToInt(bitLen) in
+      if bi >= bl then
+        { bitLen = bitLen, wordCount = wordCount, words = words }
+      else
+        let wordIdx = intMeasure(bi / 64) in
+        let bitMask = u64Shl(u64(1), u32(bi % 64)) in
+        match (natToFin(wordIdx, wordCount)) {
+          @Some(fi) =>
+            let r = maGet(words, fi) in
+            let updated = maSet(r.array, fi, u64Or(r.result, bitMask)) in
+            { bitLen = bitLen, wordCount = wordCount, words = updated },
+          @None => { bitLen = bitLen, wordCount = wordCount, words = words }
+        }
+  }
+
+clearMut: (MutBitSet, Nat) -> MutBitSet
+clearMut = (bs, idx) =>
+  match (bs) {
+    @{ bitLen, wordCount, words } =>
+      let bi = natToInt(idx) in
+      let bl = natToInt(bitLen) in
+      if bi >= bl then
+        { bitLen = bitLen, wordCount = wordCount, words = words }
+      else
+        let wordIdx = intMeasure(bi / 64) in
+        let bitMask = u64Not(u64Shl(u64(1), u32(bi % 64))) in
+        match (natToFin(wordIdx, wordCount)) {
+          @Some(fi) =>
+            let r = maGet(words, fi) in
+            let updated = maSet(r.array, fi, u64And(r.result, bitMask)) in
+            { bitLen = bitLen, wordCount = wordCount, words = updated },
+          @None => { bitLen = bitLen, wordCount = wordCount, words = words }
+        }
+  }
+
+countWordsImm: (wordCount: Nat, Array(wordCount, UInt64), Int, Int, Int) -> Int
+countWordsImm <- (wordCount, words, idx, limit, acc) =>
+  if idx >= limit then
+    acc
+  else
+    match (natToFin(intMeasure(idx), wordCount)) {
+      @Some(fi) =>
+        let w = arrAt(words, fi) in
+        countWordsImm(
+          wordCount,
+          words,
+          idx + 1,
+          limit,
+          acc + u32ToInt(u64Popcount(w))
+        ),
+      @None => acc
+    }
+
+count: BitSet -> Nat
+count = bs =>
+  let limit = natToInt(bs.wordCount) in
+  intMeasure(countWordsImm(bs.wordCount, bs.words, 0, limit, 0))
+
+countWordsRead: <tag: erase Nat>(
+  wordCount: Nat,
+  ReadSlice(tag, wordCount, UInt64),
+  Int,
+  Int,
+  Int
+) -> Int
+countWordsRead <- <tag: erase Nat>(wordCount, view, idx, limit, acc) =>
+  if idx >= limit then
+    acc
+  else
+    match (natToFin(intMeasure(idx), wordCount)) {
+      @Some(fi) =>
+        let w = readAt(view, fi) in
+        countWordsRead<tag>(
+          wordCount,
+          view,
+          idx + 1,
+          limit,
+          acc + u32ToInt(u64Popcount(w))
+        ),
+      @None => acc
+    }
+
+countMut: MutBitSet -> { result: Nat, bitset: MutBitSet }
+countMut = bs =>
+  match (bs) {
+    @{ bitLen, wordCount, words } =>
+      let limit = natToInt(wordCount) in
+      let @{ cntBox = result, wordsBack = array } = withReadView(
+        words,
+        (_, view) =>
+          MkNatBox(intMeasure(countWordsRead(wordCount, view, 0, limit, 0)))
+      ) in
+      let @MkNatBox(cnt) = cntBox in
+      {
+        result = cnt,
+        bitset = { bitLen = bitLen, wordCount = wordCount, words = wordsBack }
+      }
+  }
+
+wordOrZero: (wordCount: Nat, Array(wordCount, UInt64), Int) -> UInt64
+wordOrZero = (wordCount, words, idx) =>
+  match (natToFin(intMeasure(idx), wordCount)) {
+    @Some(fi) => arrAt(words, fi),
+    @None => u64(0)
+  }
+
+combineWordsLoop: (
+  resWC: Nat,
+  affine MutArray(resWC, UInt64),
+  aWC: Nat,
+  Array(aWC, UInt64),
+  bWC: Nat,
+  Array(bWC, UInt64),
+  (UInt64, UInt64) -> UInt64,
+  Int,
+  Int
+) -> affine MutArray(resWC, UInt64)
+combineWordsLoop <- (resWC, out, aWC, aWords, bWC, bWords, op, idx, limit) =>
+  if idx >= limit then
+    out
+  else
+    match (natToFin(intMeasure(idx), resWC)) {
+      @Some(fi) =>
+        let wa = wordOrZero(aWC, aWords, idx) in
+        let wb = wordOrZero(bWC, bWords, idx) in
+        combineWordsLoop(
+          resWC,
+          maSet(out, fi, op(wa, wb)),
+          aWC,
+          aWords,
+          bWC,
+          bWords,
+          op,
+          idx + 1,
+          limit
+        ),
+      @None => out
+    }
+
+combineBitSets: (BitSet, BitSet, Nat, (UInt64, UInt64) -> UInt64) -> BitSet
+combineBitSets = (a, b, resBitLen, op) =>
+  let resWC = wordCountForBits(resBitLen) in
+  let out0 = maNew<UInt64>(resWC, u64(0)) in
+  let out1 = combineWordsLoop(
+    resWC,
+    out0,
+    a.wordCount,
+    a.words,
+    b.wordCount,
+    b.words,
+    op,
+    0,
+    natToInt(resWC)
+  ) in
+  { bitLen = resBitLen, wordCount = resWC, words = maFreeze(out1) }
+
+union: (BitSet, BitSet) -> BitSet
+union = (a, b) =>
+  let resBitLen = if natToInt(a.bitLen) >= natToInt(b.bitLen) then
+    a.bitLen
+  else
+    b.bitLen in
+  combineBitSets(a, b, resBitLen, u64Or)
+
+intersect: (BitSet, BitSet) -> BitSet
+intersect = (a, b) =>
+  let resBitLen = if natToInt(a.bitLen) <= natToInt(b.bitLen) then
+    a.bitLen
+  else
+    b.bitLen in
+  combineBitSets(a, b, resBitLen, u64And)
+
+diff: (BitSet, BitSet) -> BitSet
+diff = (a, b) =>
+  combineBitSets(a, b, a.bitLen, (wa, wb) => u64And(wa, u64Not(wb)))
+
+// Iterates set bits in a single 64-bit word using trailing-zero count and lowest-bit clearing.
+collectWordBits: (Int, UInt64, List(Nat)) -> List(Nat)
+collectWordBits <- (baseBit, w, acc) =>
+  if w == u64(0) then
+    acc
+  else
+    let tz = u32ToInt(u64Ctz(w)) in
+    let cleared = u64And(w, w - u64(1)) in
+    collectWordBits(baseBit, cleared, Cons(intMeasure(baseBit + tz), acc))
+
+collectAllBits: (
+  wordCount: Nat,
+  Array(wordCount, UInt64),
+  Int,
+  Int,
+  List(Nat)
+) -> List(Nat)
+collectAllBits <- (wordCount, words, idx, limit, acc) =>
+  if idx >= limit then
+    reverse<Nat>(acc)
+  else
+    match (natToFin(intMeasure(idx), wordCount)) {
+      @Some(fi) =>
+        let w = arrAt(words, fi) in
+        let nextAcc = collectWordBits(idx * 64, w, acc) in
+        collectAllBits(wordCount, words, idx + 1, limit, nextAcc),
+      @None => reverse<Nat>(acc)
+    }
+
+toList: BitSet -> List(Nat)
+toList = bs =>
+  collectAllBits(bs.wordCount, bs.words, 0, natToInt(bs.wordCount), Nil)
+
+export {
+  BitSet,
+  MutBitSet,
+  newMut,
+  empty,
+  thaw,
+  freeze,
+  dispose,
+  testMut,
+  test,
+  setMut,
+  clearMut,
+  count,
+  countMut,
+  union,
+  intersect,
+  diff,
+  toList
+}

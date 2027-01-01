@@ -1,0 +1,255 @@
+@{ natToFin } = import("std:bits")
+@{
+  MutArray,
+  ReadSlice,
+  maNew = new,
+  maFreeze = freeze,
+  maDispose = dispose,
+  maGet = get,
+  maSet = set,
+  copyFromArray,
+  withReadView,
+  readAt
+} = import("std:mut-array")
+
+// Growable mutable vector storing element slots in an affine MutArray.
+MutVec: (A: Type) -> Type
+MutVec = (A: Type) => {
+  cap: Nat,
+  len: Nat,
+  buf: affine MutArray(cap, Maybe(A))
+}
+
+ListBox = (A: Type) => choice { MkListBox(List(A)) }
+
+new: <A: Type | Unrestricted(A)>() -> MutVec(A)
+new = <A: Type | Unrestricted(A)>() => {
+  cap = 0 as Nat,
+  len = 0 as Nat,
+  buf = maNew<Maybe(A)>(0 as Nat, None)
+}
+
+withCapacity: <A: Type | Unrestricted(A)>(Nat) -> MutVec(A)
+withCapacity = <A: Type | Unrestricted(A)>(cap) =>
+  let buf = maNew<Maybe(A)>(cap, None) in
+  { cap = cap, len = 0 as Nat, buf = buf }
+
+len: <A: Type | Unrestricted(A)>(MutVec(A)) -> { result: Nat, vec: MutVec(A) }
+len = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } => {
+      result = len,
+      vec = { cap = cap, len = len, buf = buf }
+    }
+  }
+
+capacity: <A: Type | Unrestricted(A)>(MutVec(A)) -> {
+  result: Nat,
+  vec: MutVec(A)
+}
+capacity = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } => {
+      result = cap,
+      vec = { cap = cap, len = len, buf = buf }
+    }
+  }
+
+isEmpty: <A: Type | Unrestricted(A)>(MutVec(A)) -> {
+  result: Bool,
+  vec: MutVec(A)
+}
+isEmpty = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } => {
+      result = natToInt(len) == 0,
+      vec = { cap = cap, len = len, buf = buf }
+    }
+  }
+
+push: <A: Type | Unrestricted(A)>(MutVec(A), A) -> MutVec(A)
+push = <A: Type | Unrestricted(A)>(v, val) =>
+  match (v) {
+    @{ cap, len, buf } =>
+      let lenInt = natToInt(len) in
+      let capInt = natToInt(cap) in
+      if lenInt < capInt then
+        match (natToFin(len, cap)) {
+          @Some(fi) => {
+            cap = cap,
+            len = intMeasure(lenInt + 1),
+            buf = maSet(buf, fi, Some(val))
+          },
+          @None => { cap = cap, len = len, buf = buf }
+        }
+      else
+        let newCapInt = if capInt == 0 then 8 else capInt * 2 in
+        let newCap = intMeasure(newCapInt) in
+        let frozenOld = maFreeze(buf) in
+        let newBuf0 = maNew<Maybe(A)>(newCap, None) in
+        let copied = copyFromArray(
+          newBuf0,
+          0 as Nat,
+          frozenOld,
+          0 as Nat,
+          len
+        ) in
+        match (natToFin(len, newCap)) {
+          @Some(fi) => {
+            cap = newCap,
+            len = intMeasure(lenInt + 1),
+            buf = maSet(copied.array, fi, Some(val))
+          },
+          @None => { cap = newCap, len = len, buf = copied.array }
+        }
+  }
+
+pop: <A: Type | Unrestricted(A)>(MutVec(A)) -> {
+  result: Maybe(A),
+  vec: MutVec(A)
+}
+pop = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } =>
+      let lenInt = natToInt(len) in
+      if lenInt == 0 then
+        { result = None, vec = { cap = cap, len = len, buf = buf } }
+      else
+        let newLen = intMeasure(lenInt - 1) in
+        match (natToFin(newLen, cap)) {
+          @Some(fi) =>
+            let g = maGet(buf, fi) in
+            let cleared = maSet(g.array, fi, None) in
+            {
+              result = g.result,
+              vec = { cap = cap, len = newLen, buf = cleared }
+            },
+          @None => { result = None, vec = { cap = cap, len = len, buf = buf } }
+        }
+  }
+
+get: <A: Type | Unrestricted(A)>(MutVec(A), Nat) -> {
+  result: Maybe(A),
+  vec: MutVec(A)
+}
+get = <A: Type | Unrestricted(A)>(v, idx) =>
+  match (v) {
+    @{ cap, len, buf } =>
+      if natToInt(idx) >= natToInt(len) then
+        { result = None, vec = { cap = cap, len = len, buf = buf } }
+      else
+        match (natToFin(idx, cap)) {
+          @Some(fi) =>
+            let g = maGet(buf, fi) in
+            {
+              result = g.result,
+              vec = { cap = cap, len = len, buf = g.array }
+            },
+          @None => { result = None, vec = { cap = cap, len = len, buf = buf } }
+        }
+  }
+
+set: <A: Type | Unrestricted(A)>(MutVec(A), Nat, A) -> {
+  result: Bool,
+  vec: MutVec(A)
+}
+set = <A: Type | Unrestricted(A)>(v, idx, val) =>
+  match (v) {
+    @{ cap, len, buf } =>
+      if natToInt(idx) >= natToInt(len) then
+        { result = False, vec = { cap = cap, len = len, buf = buf } }
+      else
+        match (natToFin(idx, cap)) {
+          @Some(fi) => {
+            result = True,
+            vec = { cap = cap, len = len, buf = maSet(buf, fi, Some(val)) }
+          },
+          @None => { result = False, vec = { cap = cap, len = len, buf = buf } }
+        }
+  }
+
+clearSlots: <A: Type | Unrestricted(A)>(
+  cap: Nat,
+  affine MutArray(cap, Maybe(A)),
+  Int,
+  Int
+) -> affine MutArray(cap, Maybe(A))
+clearSlots <- <A: Type | Unrestricted(A)>(cap, buf, idx, limit) =>
+  if idx >= limit then
+    buf
+  else
+    match (natToFin(intMeasure(idx), cap)) {
+      @Some(fi) => clearSlots<A>(cap, maSet(buf, fi, None), idx + 1, limit),
+      @None => buf
+    }
+
+clear: <A: Type | Unrestricted(A)>(MutVec(A)) -> MutVec(A)
+clear = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } =>
+      let cleared = clearSlots<A>(cap, buf, 0, natToInt(len)) in
+      { cap = cap, len = 0 as Nat, buf = cleared }
+  }
+
+collectDesc: <tag: erase Nat, A: Type | Unrestricted(A)>(
+  cap: Nat,
+  ReadSlice(tag, cap, Maybe(A)),
+  Int,
+  List(A)
+) -> List(A)
+collectDesc <- <tag: erase Nat, A: Type | Unrestricted(A)>(
+  cap,
+  view,
+  idx,
+  acc
+) =>
+  if idx < 0 then
+    acc
+  else
+    match (natToFin(intMeasure(idx), cap)) {
+      @Some(fi) =>
+        let nextAcc = match (readAt(view, fi)) {
+          @Some(x) => Cons(x, acc),
+          @None => acc
+        } in
+        collectDesc<tag, A>(cap, view, idx - 1, nextAcc),
+      @None => acc
+    }
+
+toList: <A: Type | Unrestricted(A)>(MutVec(A)) -> {
+  result: List(A),
+  vec: MutVec(A)
+}
+toList = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } =>
+      let lastIdx = natToInt(len) - 1 in
+      let @{ listBox = result, bufBack = array } = withReadView(
+        buf,
+        (_, view) => MkListBox(collectDesc(cap, view, lastIdx, Nil))
+      ) in
+      let @MkListBox(xs) = listBox in
+      { result = xs, vec = { cap = cap, len = len, buf = bufBack } }
+  }
+
+dispose: <A: Type | Unrestricted(A)>(MutVec(A)) -> Unit
+dispose = <A: Type | Unrestricted(A)>(v) =>
+  match (v) {
+    @{ cap, len, buf } => maDispose(buf)
+  }
+
+export {
+  MutVec,
+  new,
+  withCapacity,
+  len,
+  capacity,
+  isEmpty,
+  push,
+  pop,
+  get,
+  set,
+  clear,
+  toList,
+  dispose
+}

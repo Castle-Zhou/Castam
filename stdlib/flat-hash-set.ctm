@@ -1,0 +1,92 @@
+@{
+  FlatHashMap,
+  mapNew = new,
+  mapWithCapacity = withCapacity,
+  mapLen = len,
+  mapIsEmpty = isEmpty,
+  mapInsert = insert,
+  mapContains = contains,
+  mapRemove = remove,
+  mapDispose = dispose
+} = import("std:flat-hash-map")
+
+// Flat open-addressing hash set backed by FlatHashMap(K, Unit).
+FlatHashSet: (K: Type) -> Type
+FlatHashSet = (K: Type) => { inner: FlatHashMap(K, Unit) }
+
+new: <K: Type | Unrestricted(K)>() -> FlatHashSet(K)
+new = <K: Type | Unrestricted(K)>() => { inner = mapNew<K, Unit>() }
+
+withCapacity: <K: Type | Unrestricted(K)>(Nat) -> FlatHashSet(K)
+withCapacity = <K: Type | Unrestricted(K)>(minCap) => {
+  inner = mapWithCapacity<K, Unit>(minCap)
+}
+
+len: <K: Type | Unrestricted(K)>(FlatHashSet(K)) -> {
+  result: Nat,
+  set: FlatHashSet(K)
+}
+len = <K: Type | Unrestricted(K)>(s) =>
+  match (s) {
+    @{ inner } =>
+      let r = mapLen<K, Unit>(inner) in
+      { result = r.result, set = { inner = r.map } }
+  }
+
+isEmpty: <K: Type | Unrestricted(K)>(FlatHashSet(K)) -> {
+  result: Bool,
+  set: FlatHashSet(K)
+}
+isEmpty = <K: Type | Unrestricted(K)>(s) =>
+  match (s) {
+    @{ inner } =>
+      let r = mapIsEmpty<K, Unit>(inner) in
+      { result = r.result, set = { inner = r.map } }
+  }
+
+insert: <K: Type | Eq(K) & Hash(K) & Unrestricted(K)>(FlatHashSet(K), K) ->
+  FlatHashSet(K)
+insert = <K: Type | Eq(K) & Hash(K) & Unrestricted(K)>(s, key) =>
+  match (s) {
+    @{ inner } => { inner = mapInsert<K, Unit>(inner, key, {}) }
+  }
+
+containsKey: <K: Type | Eq(K) & Hash(K) & Unrestricted(K)>(
+  FlatHashSet(K),
+  K
+) -> { result: Bool, set: FlatHashSet(K) }
+containsKey = <K: Type | Eq(K) & Hash(K) & Unrestricted(K)>(s, key) =>
+  match (s) {
+    @{ inner } =>
+      let r = mapContains<K, Unit>(inner, key) in
+      { result = r.result, set = { inner = r.map } }
+  }
+
+remove: <K: Type | Eq(K) & Hash(K) & Unrestricted(K)>(FlatHashSet(K), K) -> {
+  result: Bool,
+  set: FlatHashSet(K)
+}
+remove = <K: Type | Eq(K) & Hash(K) & Unrestricted(K)>(s, key) =>
+  match (s) {
+    @{ inner } =>
+      let r = mapRemove<K, Unit>(inner, key) in
+      { result = isSome(r.result), set = { inner = r.map } }
+  }
+
+dispose: <K: Type | Unrestricted(K)>(FlatHashSet(K)) -> Unit
+dispose = <K: Type | Unrestricted(K)>(s) =>
+  match (s) {
+    @{ inner } => mapDispose<K, Unit>(inner)
+  }
+
+export {
+  FlatHashSet,
+  new,
+  withCapacity,
+  len,
+  isEmpty,
+  insert,
+  contains = containsKey,
+  remove,
+  dispose
+}

@@ -1,0 +1,118 @@
+import("std:test")
+@{
+  MutVec,
+  new,
+  withCapacity,
+  len,
+  capacity,
+  isEmpty,
+  push,
+  pop,
+  get,
+  set,
+  clear,
+  toList,
+  dispose
+} = import("std:mut-vec")
+
+pushRange: (MutVec(Int), Int, Int) -> MutVec(Int)
+pushRange <- (v, cur, stop) =>
+  if cur >= stop then v else pushRange(push(v, cur), cur + 1, stop)
+
+tests: List(Test) = [
+  suite(
+    "std:mut-vec",
+    [
+      test(
+        "new, doubling growth 0 -> 8 -> 16 -> 32 -> 64, get, set, pop, and OOB safety",
+        () =>
+          let v0 = new<Int>() in
+          let e0 = isEmpty(v0) in
+          let c0 = capacity(e0.vec) in
+          let pEmpty = pop(c0.vec) in
+          let v1 = push(pEmpty.vec, 0) in
+          let c1 = capacity(v1) in
+          let v8 = pushRange(c1.vec, 1, 8) in
+          let c8 = capacity(v8) in
+          let v9 = push(c8.vec, 8) in
+          let c9 = capacity(v9) in
+          let v17 = pushRange(c9.vec, 9, 17) in
+          let c17 = capacity(v17) in
+          let v33 = pushRange(c17.vec, 17, 33) in
+          let c33 = capacity(v33) in
+          let l33 = len(c33.vec) in
+          let g0 = get(l33.vec, 0 as Nat) in
+          let g32 = get(g0.vec, 32 as Nat) in
+          let gOob = get(g32.vec, 33 as Nat) in
+          let sOk = set(gOob.vec, 5 as Nat, 500) in
+          let sOob = set(sOk.vec, 33 as Nat, 999) in
+          let g5 = get(sOob.vec, 5 as Nat) in
+          let pLast = pop(g5.vec) in
+          let l32 = len(pLast.vec) in
+          let _ = dispose(l32.vec) in
+          expectAll([
+            expectTrue(e0.result),
+            expectEq(natToInt(c0.result), 0),
+            expectEq(pEmpty.result, None),
+            expectEq(natToInt(c1.result), 8),
+            expectEq(natToInt(c8.result), 8),
+            expectEq(natToInt(c9.result), 16),
+            expectEq(natToInt(c17.result), 32),
+            expectEq(natToInt(c33.result), 64),
+            expectEq(natToInt(l33.result), 33),
+            expectEq(g0.result, Some(0)),
+            expectEq(g32.result, Some(32)),
+            expectEq(gOob.result, None),
+            expectTrue(sOk.result),
+            expectEq(sOob.result, False),
+            expectEq(g5.result, Some(500)),
+            expectEq(pLast.result, Some(32)),
+            expectEq(natToInt(l32.result), 32)
+          ])
+      ),
+      test(
+        "withCapacity, clear capacity reuse, toList, and heap String elements",
+        () =>
+          let s0 = withCapacity<String>(4 as Nat) in
+          let sc0 = capacity(s0) in
+          let s1 = push(sc0.vec, "alpha") in
+          let s2 = push(s1, "beta") in
+          let s3 = push(s2, "gamma") in
+          let s4 = push(s3, "delta") in
+          let s5 = push(s4, "epsilon") in
+          let scGrow = capacity(s5) in
+          let tl1 = toList(scGrow.vec) in
+          let cleared = clear(tl1.vec) in
+          let clEmpty = isEmpty(cleared) in
+          let clCap = capacity(clEmpty.vec) in
+          let clGet = get(clCap.vec, 0 as Nat) in
+          let reused1 = push(clGet.vec, "reused-1") in
+          let reused2 = push(reused1, "reused-2") in
+          let setRes = set(reused2, 1 as Nat, "reused-TWO") in
+          let tl2 = toList(setRes.vec) in
+          let pop1 = pop(tl2.vec) in
+          let pop2 = pop(pop1.vec) in
+          let pop3 = pop(pop2.vec) in
+          let _ = dispose(pop3.vec) in
+          expectAll([
+            expectEq(natToInt(sc0.result), 4),
+            expectEq(natToInt(scGrow.result), 8),
+            expectEq(
+              tl1.result,
+              ["alpha", "beta", "gamma", "delta", "epsilon"]
+            ),
+            expectTrue(clEmpty.result),
+            expectEq(natToInt(clCap.result), 8),
+            expectEq(clGet.result, None),
+            expectTrue(setRes.result),
+            expectEq(tl2.result, ["reused-1", "reused-TWO"]),
+            expectEq(pop1.result, Some("reused-TWO")),
+            expectEq(pop2.result, Some("reused-1")),
+            expectEq(pop3.result, None)
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

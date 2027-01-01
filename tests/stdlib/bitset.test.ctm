@@ -1,0 +1,139 @@
+import("std:test")
+@{
+  MutBitSet,
+  newMut,
+  empty,
+  thaw,
+  freeze,
+  dispose,
+  testMut,
+  testBit = test,
+  setMut,
+  clearMut,
+  count,
+  countMut,
+  union,
+  intersect,
+  diff,
+  toList
+} = import("std:bitset")
+
+setBits: (MutBitSet, List(Int)) -> MutBitSet
+setBits <- (bs, xs) =>
+  match (xs) {
+    @Nil => bs,
+    @Cons(i, rest) => setBits(setMut(bs, intMeasure(i)), rest)
+  }
+
+natsToInts: List(Nat) -> List(Int)
+natsToInts = xs => mapList<Nat, Int>(xs, n => natToInt(n))
+
+tests: List(Test) = [
+  suite(
+    "std:bitset",
+    [
+      test(
+        "empty, newMut, setMut, clearMut, testMut, test, and OOB safety across >128 bits",
+        () =>
+          let m0 = newMut(200 as Nat) in
+          let m1 = setMut(m0, 0 as Nat) in
+          let m2 = setMut(m1, 63 as Nat) in
+          let m3 = setMut(m2, 64 as Nat) in
+          let m4 = setMut(m3, 127 as Nat) in
+          let m5 = setMut(m4, 128 as Nat) in
+          let m6 = setMut(m5, 199 as Nat) in
+          let m7 = setMut(m6, 200 as Nat) in
+          let m8 = setMut(m7, 500 as Nat) in
+          let m9 = clearMut(m8, 63 as Nat) in
+          let m10 = clearMut(m9, 250 as Nat) in
+          let t0 = testMut(m10, 0 as Nat) in
+          let t63 = testMut(t0.bitset, 63 as Nat) in
+          let t64 = testMut(t63.bitset, 64 as Nat) in
+          let t199 = testMut(t64.bitset, 199 as Nat) in
+          let t200 = testMut(t199.bitset, 200 as Nat) in
+          let cm = countMut(t200.bitset) in
+          let frozen = freeze(cm.bitset) in
+          let z0 = empty(0 as Nat) in
+          let zm = newMut(0 as Nat) in
+          let zm1 = setMut(zm, 0 as Nat) in
+          let _ = dispose(zm1) in
+          expectAll([
+            expectTrue(t0.result),
+            expectEq(t63.result, False),
+            expectTrue(t64.result),
+            expectTrue(t199.result),
+            expectEq(t200.result, False),
+            expectEq(natToInt(cm.result), 5),
+            expectEq(natToInt(count(frozen)), 5),
+            expectTrue(testBit(frozen, 0 as Nat)),
+            expectEq(testBit(frozen, 63 as Nat), False),
+            expectTrue(testBit(frozen, 64 as Nat)),
+            expectTrue(testBit(frozen, 127 as Nat)),
+            expectTrue(testBit(frozen, 128 as Nat)),
+            expectTrue(testBit(frozen, 199 as Nat)),
+            expectEq(testBit(frozen, 200 as Nat), False),
+            expectEq(natsToInts(toList(frozen)), [0, 64, 127, 128, 199]),
+            expectEq(natToInt(count(z0)), 0),
+            expectEq(testBit(z0, 0 as Nat), False),
+            expectEq(natsToInts(toList(z0)), [])
+          ])
+      ),
+      test(
+        "union, intersect, diff, thaw, and dispose across multi-word sets",
+        () =>
+          let a = freeze(
+            setBits(newMut(192 as Nat), [1, 5, 64, 65, 130, 191])
+          ) in
+          let b = freeze(
+            setBits(newMut(192 as Nat), [5, 63, 64, 130, 131, 191])
+          ) in
+          let u = union(a, b) in
+          let inter = intersect(a, b) in
+          let d = diff(a, b) in
+          let thawed0 = thaw(a) in
+          let thawed1 = setMut(thawed0, 100 as Nat) in
+          let thawed2 = clearMut(thawed1, 1 as Nat) in
+          let thawedFrozen = freeze(thawed2) in
+          let toDispose = thaw(u) in
+          let _ = dispose(toDispose) in
+          let small = freeze(setBits(newMut(70 as Nat), [1, 65])) in
+          let big = freeze(setBits(newMut(140 as Nat), [65, 135])) in
+          let uMixed = union(small, big) in
+          let iMixed = intersect(small, big) in
+          let dMixed = diff(big, small) in
+          expectAll([
+            expectEq(natsToInts(toList(u)), [1, 5, 63, 64, 65, 130, 131, 191]),
+            expectEq(natToInt(count(u)), 8),
+            expectEq(natsToInts(toList(inter)), [5, 64, 130, 191]),
+            expectEq(natToInt(count(inter)), 4),
+            expectEq(natsToInts(toList(d)), [1, 65]),
+            expectEq(natToInt(count(d)), 2),
+            expectEq(natsToInts(toList(a)), [1, 5, 64, 65, 130, 191]),
+            expectEq(
+              natsToInts(toList(thawedFrozen)),
+              [5, 64, 65, 100, 130, 191]
+            ),
+            expectEq(natsToInts(toList(uMixed)), [1, 65, 135]),
+            expectEq(natsToInts(toList(iMixed)), [65]),
+            expectEq(natsToInts(toList(dMixed)), [135])
+          ])
+      ),
+      test(
+        "full 64-bit word popcount and sparse toList with MSB bit 63 set",
+        () =>
+          let fullWord = freeze(setBits(newMut(192 as Nat), range(64, 128))) in
+          let withEdges = freeze(setBits(thaw(fullWord), [0, 63, 191])) in
+          expectAll([
+            expectEq(natToInt(count(fullWord)), 64),
+            expectEq(natsToInts(toList(fullWord)), range(64, 128)),
+            expectEq(natToInt(count(withEdges)), 67),
+            expectTrue(testBit(withEdges, 63 as Nat)),
+            expectTrue(testBit(withEdges, 127 as Nat)),
+            expectTrue(testBit(withEdges, 191 as Nat))
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

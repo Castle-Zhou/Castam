@@ -1,0 +1,312 @@
+import("std:test")
+@{
+  FlatHashMap,
+  mixU64,
+  mapNew = new,
+  mapWithCapacity = withCapacity,
+  mapLen = len,
+  mapIsEmpty = isEmpty,
+  mapInsert = insert,
+  mapGet = get,
+  mapContains = contains,
+  mapRemove = remove,
+  mapDispose = dispose
+} = import("std:flat-hash-map")
+@{
+  FlatHashSet,
+  setNew = new,
+  setWithCapacity = withCapacity,
+  setLen = len,
+  setIsEmpty = isEmpty,
+  setInsert = insert,
+  setContains = contains,
+  setRemove = remove,
+  setDispose = dispose
+} = import("std:flat-hash-set")
+
+// Key type with a constant hash to force heavy multi-group collisions.
+ConstHashKey = choice { MkConstKey(Int) }
+
+impl Eq(ConstHashKey) = {
+  eq = (a, b) =>
+    match (a) {
+      @MkConstKey(x) =>
+        match (b) {
+          @MkConstKey(y) => x == y
+        }
+    }
+}
+
+impl Hash(ConstHashKey) = {
+  hash = _ => 42
+}
+
+insertIntRange: (FlatHashMap(Int, Int), Int, Int) -> FlatHashMap(Int, Int)
+insertIntRange <- (m, cur, stop) =>
+  if cur >= stop then
+    m
+  else
+    insertIntRange(mapInsert<Int, Int>(m, cur, cur * 10), cur + 1, stop)
+
+verifyIntRange: (FlatHashMap(Int, Int), Int, Int, Bool) -> {
+  ok: Bool,
+  map: FlatHashMap(Int, Int)
+}
+verifyIntRange <- (m, cur, stop, acc) =>
+  if cur >= stop then
+    { ok = acc, map = m }
+  else
+    let r = mapGet<Int, Int>(m, cur) in
+    let matches = r.result == Some(cur * 10) in
+    verifyIntRange(r.map, cur + 1, stop, acc && matches)
+
+removeEvenRange: (FlatHashMap(Int, Int), Int, Int) -> FlatHashMap(Int, Int)
+removeEvenRange <- (m, cur, stop) =>
+  if cur >= stop then
+    m
+  else
+    let nextMap = if cur % 2 == 0 then mapRemove<Int, Int>(m, cur).map else m in
+    removeEvenRange(nextMap, cur + 1, stop)
+
+verifyParityRange: (FlatHashMap(Int, Int), Int, Int, Bool) -> {
+  ok: Bool,
+  map: FlatHashMap(Int, Int)
+}
+verifyParityRange <- (m, cur, stop, acc) =>
+  if cur >= stop then
+    { ok = acc, map = m }
+  else
+    let r = mapGet<Int, Int>(m, cur) in
+    let expected = if cur % 2 == 0 then None else Some(cur * 10) in
+    verifyParityRange(r.map, cur + 1, stop, acc && r.result == expected)
+
+insertConstKeys: (FlatHashMap(ConstHashKey, Int), Int, Int) ->
+  FlatHashMap(ConstHashKey, Int)
+insertConstKeys <- (m, cur, stop) =>
+  if cur >= stop then
+    m
+  else
+    insertConstKeys(
+      mapInsert<ConstHashKey, Int>(m, MkConstKey(cur), cur + 100),
+      cur + 1,
+      stop
+    )
+
+verifyConstKeys: (FlatHashMap(ConstHashKey, Int), Int, Int, Bool) -> {
+  ok: Bool,
+  map: FlatHashMap(ConstHashKey, Int)
+}
+verifyConstKeys <- (m, cur, stop, acc) =>
+  if cur >= stop then
+    { ok = acc, map = m }
+  else
+    let r = mapGet<ConstHashKey, Int>(m, MkConstKey(cur)) in
+    verifyConstKeys(r.map, cur + 1, stop, acc && r.result == Some(cur + 100))
+
+insertStringPairs: (FlatHashMap(String, String), Int, Int) ->
+  FlatHashMap(String, String)
+insertStringPairs <- (m, cur, stop) =>
+  if cur >= stop then
+    m
+  else
+    let k = "key-" + show(cur) in
+    let v = "val-" + show(cur) in
+    insertStringPairs(mapInsert<String, String>(m, k, v), cur + 1, stop)
+
+churnTombstones: (FlatHashMap(Int, Int), Int, Int) -> FlatHashMap(Int, Int)
+churnTombstones <- (m, cur, stop) =>
+  if cur >= stop then
+    m
+  else
+    let k = -1000 - cur in
+    let m1 = mapInsert<Int, Int>(m, k, cur) in
+    let m2 = mapRemove<Int, Int>(m1, k).map in
+    churnTombstones(m2, cur + 1, stop)
+
+tests: List(Test) = [
+  suite(
+    "std:flat-hash-map & std:flat-hash-set",
+    [
+      test(
+        "mixU64 avalanche, basic insert, overwrite, delete tombstone, and tombstone reuse",
+        () =>
+          let h0 = mixU64(cast<Int, UInt64>(0)) in
+          let h1 = mixU64(cast<Int, UInt64>(1)) in
+          let h2 = mixU64(cast<Int, UInt64>(2)) in
+          let m0 = mapNew<Int, String>() in
+          let e0 = mapIsEmpty<Int, String>(m0) in
+          let m1 = mapInsert<Int, String>(e0.map, 1, "one") in
+          let m2 = mapInsert<Int, String>(m1, 2, "two") in
+          let m3 = mapInsert<Int, String>(m2, 3, "three") in
+          let m4 = mapInsert<Int, String>(m3, 2, "TWO") in
+          let l4 = mapLen<Int, String>(m4) in
+          let g2 = mapGet<Int, String>(l4.map, 2) in
+          let c3 = mapContains<Int, String>(g2.map, 3) in
+          let c9 = mapContains<Int, String>(c3.map, 9) in
+          let rem2 = mapRemove<Int, String>(c9.map, 2) in
+          let remMissing = mapRemove<Int, String>(rem2.map, 999) in
+          let g2After = mapGet<Int, String>(remMissing.map, 2) in
+          let lAfterRem = mapLen<Int, String>(g2After.map) in
+          let mReins = mapInsert<Int, String>(lAfterRem.map, 2, "two-again") in
+          let g2Reins = mapGet<Int, String>(mReins, 2) in
+          let lReins = mapLen<Int, String>(g2Reins.map) in
+          let _ = mapDispose<Int, String>(lReins.map) in
+          expectAll([
+            expectTrue(h0 != h1),
+            expectTrue(h1 != h2),
+            expectTrue(e0.result),
+            expectEq(natToInt(l4.result), 3),
+            expectEq(g2.result, Some("TWO")),
+            expectTrue(c3.result),
+            expectEq(c9.result, False),
+            expectEq(rem2.result, Some("TWO")),
+            expectEq(remMissing.result, None),
+            expectEq(g2After.result, None),
+            expectEq(natToInt(lAfterRem.result), 2),
+            expectEq(g2Reins.result, Some("two-again")),
+            expectEq(natToInt(lReins.result), 3)
+          ])
+      ),
+      test(
+        "growth and rehash across multiple 16-slot groups, delete half, and re-insert",
+        () =>
+          let m0 = mapNew<Int, Int>() in
+          let mFull = insertIntRange(m0, 0, 80) in
+          let lFull = mapLen<Int, Int>(mFull) in
+          let vFull = verifyIntRange(lFull.map, 0, 80, True) in
+          let mHalf = removeEvenRange(vFull.map, 0, 80) in
+          let lHalf = mapLen<Int, Int>(mHalf) in
+          let vHalf = verifyParityRange(lHalf.map, 0, 80, True) in
+          let mRefilled = insertIntRange(vHalf.map, 0, 80) in
+          let lRefilled = mapLen<Int, Int>(mRefilled) in
+          let vRefilled = verifyIntRange(lRefilled.map, 0, 80, True) in
+          let _ = mapDispose<Int, Int>(vRefilled.map) in
+          expectAll([
+            expectEq(natToInt(lFull.result), 80),
+            expectTrue(vFull.ok),
+            expectEq(natToInt(lHalf.result), 40),
+            expectTrue(vHalf.ok),
+            expectEq(natToInt(lRefilled.result), 80),
+            expectTrue(vRefilled.ok)
+          ])
+      ),
+      test(
+        "heavy hash collisions across multiple 16-slot groups with constant Hash",
+        () =>
+          let m0 = mapNew<ConstHashKey, Int>() in
+          let m1 = insertConstKeys(m0, 0, 40) in
+          let l1 = mapLen<ConstHashKey, Int>(m1) in
+          let v1 = verifyConstKeys(l1.map, 0, 40, True) in
+          let rem5 = mapRemove<ConstHashKey, Int>(v1.map, MkConstKey(5)) in
+          let rem20 = mapRemove<ConstHashKey, Int>(rem5.map, MkConstKey(20)) in
+          let mUpd = mapInsert<ConstHashKey, Int>(
+            rem20.map,
+            MkConstKey(35),
+            9999
+          ) in
+          let g35 = mapGet<ConstHashKey, Int>(mUpd, MkConstKey(35)) in
+          let g5 = mapGet<ConstHashKey, Int>(g35.map, MkConstKey(5)) in
+          let g20 = mapGet<ConstHashKey, Int>(g5.map, MkConstKey(20)) in
+          let mReins = mapInsert<ConstHashKey, Int>(
+            g20.map,
+            MkConstKey(5),
+            555
+          ) in
+          let g5New = mapGet<ConstHashKey, Int>(mReins, MkConstKey(5)) in
+          let lEnd = mapLen<ConstHashKey, Int>(g5New.map) in
+          let _ = mapDispose<ConstHashKey, Int>(lEnd.map) in
+          expectAll([
+            expectEq(natToInt(l1.result), 40),
+            expectTrue(v1.ok),
+            expectEq(rem5.result, Some(105)),
+            expectEq(rem20.result, Some(120)),
+            expectEq(g35.result, Some(9999)),
+            expectEq(g5.result, None),
+            expectEq(g20.result, None),
+            expectEq(g5New.result, Some(555)),
+            expectEq(natToInt(lEnd.result), 39)
+          ])
+      ),
+      test(
+        "heap String keys and values with withCapacity, overwrite, remove, and dispose",
+        () =>
+          let m0 = mapWithCapacity<String, String>(32 as Nat) in
+          let m1 = insertStringPairs(m0, 0, 35) in
+          let g0 = mapGet<String, String>(m1, "key-0") in
+          let g34 = mapGet<String, String>(g0.map, "key-34") in
+          let mUpd = mapInsert<String, String>(
+            g34.map,
+            "key-17",
+            "updated-17"
+          ) in
+          let g17 = mapGet<String, String>(mUpd, "key-17") in
+          let r17 = mapRemove<String, String>(g17.map, "key-17") in
+          let g17Gone = mapGet<String, String>(r17.map, "key-17") in
+          let lEnd = mapLen<String, String>(g17Gone.map) in
+          let _ = mapDispose<String, String>(lEnd.map) in
+          expectAll([
+            expectEq(g0.result, Some("val-0")),
+            expectEq(g34.result, Some("val-34")),
+            expectEq(g17.result, Some("updated-17")),
+            expectEq(r17.result, Some("updated-17")),
+            expectEq(g17Gone.result, None),
+            expectEq(natToInt(lEnd.result), 34)
+          ])
+      ),
+      test(
+        "FlatHashSet new, withCapacity, insert, contains, remove, and dispose",
+        () =>
+          let s0 = setNew<String>() in
+          let e0 = setIsEmpty<String>(s0) in
+          let s1 = setInsert<String>(e0.set, "red") in
+          let s2 = setInsert<String>(s1, "green") in
+          let s3 = setInsert<String>(s2, "blue") in
+          let s4 = setInsert<String>(s3, "green") in
+          let l4 = setLen<String>(s4) in
+          let cGreen = setContains<String>(l4.set, "green") in
+          let cYellow = setContains<String>(cGreen.set, "yellow") in
+          let rGreen = setRemove<String>(cYellow.set, "green") in
+          let rGreenAgain = setRemove<String>(rGreen.set, "green") in
+          let cGreenAfter = setContains<String>(rGreenAgain.set, "green") in
+          let lAfter = setLen<String>(cGreenAfter.set) in
+          let _ = setDispose<String>(lAfter.set) in
+          let sCap = setWithCapacity<Int>(20 as Nat) in
+          let sCap1 = setInsert<Int>(sCap, 7) in
+          let c7 = setContains<Int>(sCap1, 7) in
+          let _ = setDispose<Int>(c7.set) in
+          expectAll([
+            expectTrue(e0.result),
+            expectEq(natToInt(l4.result), 3),
+            expectTrue(cGreen.result),
+            expectEq(cYellow.result, False),
+            expectTrue(rGreen.result),
+            expectEq(rGreenAgain.result, False),
+            expectEq(cGreenAfter.result, False),
+            expectEq(natToInt(lAfter.result), 2),
+            expectTrue(c7.result)
+          ])
+      ),
+      test(
+        "negative keys and tombstone-purge rehash under insert/delete churn",
+        () =>
+          let m0 = mapNew<Int, Int>() in
+          let m1 = mapInsert<Int, Int>(m0, -1, 11) in
+          let m2 = mapInsert<Int, Int>(m1, -42, 420) in
+          let mChurned = churnTombstones(m2, 0, 30) in
+          let gNeg1 = mapGet<Int, Int>(mChurned, -1) in
+          let gNeg42 = mapGet<Int, Int>(gNeg1.map, -42) in
+          let gDeleted = mapGet<Int, Int>(gNeg42.map, -1015) in
+          let lFinal = mapLen<Int, Int>(gDeleted.map) in
+          let _ = mapDispose<Int, Int>(lFinal.map) in
+          expectAll([
+            expectEq(gNeg1.result, Some(11)),
+            expectEq(gNeg42.result, Some(420)),
+            expectEq(gDeleted.result, None),
+            expectEq(natToInt(lFinal.result), 2)
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }
