@@ -1,0 +1,1051 @@
+Strings = import("std:string")
+Chars = import("std:char")
+Floats = import("std:float")
+@{ Span, Diagnostic } = import("frontend/span")
+import impl "frontend/span"
+@{ SurfaceLitVal, SurfaceExpr, exprSpan } = import("frontend/ast")
+@{ LiteralValue, ConstructorSpec, CoreTerm, listLenInt } = import("core/ast")
+import impl "core/ast"
+@{
+  NumericKind,
+  NumericTypeDesc,
+  builtinNumericTypeById
+} = import("core/builtins")
+import impl "core/builtins"
+@{
+  SemNeutralHead,
+  SemSpineFrame,
+  SemVal,
+  EvalCtx,
+  semChoiceSourceGlobalId,
+  semChoiceSourceArgs
+} = import("core/value")
+import impl "core/value"
+@{
+  semChoiceConstructorSpecs,
+  forceSem,
+  evalChoicePayloadTypes,
+  semPrimitiveTypeId,
+  readbackValue
+} = import("core/nbe")
+import impl "core/nbe"
+@{ kernelEvaluateType, kernelPrimitiveType } = import("core/context")
+@{
+  ElabCtx,
+  ConstraintOrigin,
+  Constraint,
+  ElabState,
+  ElabResult,
+  InferOut,
+  ElabHooks,
+  elabErr,
+  elabFail,
+  stateWithEvalCtx,
+  lookupSurfaceGlobal,
+  addElabConstraint
+} = import("elaborate/state")
+@{
+  freshMeta,
+  semanticHasUnsolvedMeta,
+  neutralGlobalApplicationArguments,
+  unifyElabTypes
+} = import("elaborate/meta")
+@{
+  natChoiceTypeP,
+  finChoiceTypeP,
+  buildNatLiteralCore,
+  buildFinLiteralCore,
+  fixedIntegerRange,
+  resolveNumLiteralCore,
+  resolveIntegerLiteralCore
+} = import("elaborate/solver")
+
+parseUintCharsLoop: (List(Char), Int) -> Maybe(Int)
+parseUintCharsLoop <- (chars, acc) =>
+  match (chars) {
+    @[] => Some(acc),
+    @[c, ...rest] =>
+      let code = Chars.toInt(c) in
+      if code >= 48 && code <= 57 then
+        parseUintCharsLoop(rest, acc * 10 + (code - 48))
+      else if c == '_' then
+        parseUintCharsLoop(rest, acc)
+      else
+        None
+  }
+
+parseIntLexeme: (String, Maybe(Span)) -> Result(Int, Diagnostic)
+parseIntLexeme = (lexeme, span) =>
+  match (Strings.toChars(lexeme)) {
+    @[] => Err(elabErr("invalid-literal", "empty integer literal", span, None)),
+    @['-', ...rest] =>
+      match (rest) {
+        @[] =>
+          Err(
+            elabErr(
+              "invalid-literal",
+              "malformed integer literal " + lexeme,
+              span,
+              None
+            )
+          ),
+        _ =>
+          match (parseUintCharsLoop(rest, 0)) {
+            @Some(n) => Ok(0 - n),
+            @None =>
+              Err(
+                elabErr(
+                  "invalid-literal",
+                  "malformed integer literal " + lexeme,
+                  span,
+                  None
+                )
+              )
+          }
+      },
+    chars =>
+      match (parseUintCharsLoop(chars, 0)) {
+        @Some(n) => Ok(n),
+        @None =>
+          Err(
+            elabErr(
+              "invalid-literal",
+              "malformed integer literal " + lexeme,
+              span,
+              None
+            )
+          )
+      }
+  }
+
+parseFloatLexeme: (String, Maybe(Span)) -> Result(Float, Diagnostic)
+parseFloatLexeme = (lexeme, span) =>
+  match (Floats.parse(lexeme)) {
+    @Some(v) => Ok(v),
+    @None =>
+      Err(
+        elabErr(
+          "invalid-literal",
+          "malformed float literal " + lexeme,
+          span,
+          None
+        )
+      )
+  }
+
+elaborateParseLiteralValue: (SurfaceLitVal, Maybe(Span)) ->
+  Result(LiteralValue, Diagnostic)
+elaborateParseLiteralValue = (lit, span) =>
+  match (lit) {
+    @LitValInt(lexeme) =>
+      let @Ok(n) = parseIntLexeme(lexeme, span) else! @Err(e) => Err(e) in
+      Ok(IntVal(n)),
+    @LitValFloat(lexeme) =>
+      let @Ok(f) = parseFloatLexeme(lexeme, span) else! @Err(e) => Err(e) in
+      Ok(FloatVal(f)),
+    @LitValString(_, value) => Ok(StringVal(value)),
+    @LitValChar(_, value) => Ok(CharVal(value))
+  }
+
+fixedIntegerTypeDescriptor: (EvalCtx, SemVal) -> {
+  desc: Maybe(NumericTypeDesc),
+  ctx: EvalCtx
+}
+fixedIntegerTypeDescriptor = (ctx, expectedType) =>
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (
+    forceSem(ctx, expectedType)
+  ) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = expectedType, ctx = ctx }
+  } in
+  let idRes = semPrimitiveTypeId(fRes.ctx, fRes.val) in
+  let desc = match (idRes.id) {
+    @Some(id) =>
+      match (builtinNumericTypeById(id)) {
+        @Some(d) =>
+          match (d.kind) {
+            @NumInteger =>
+              match (d.bits) {
+                @Some(_) => Some(d),
+                @None => None
+              },
+            _ => None
+          },
+        @None => None
+      },
+    @None => None
+  } in
+  { desc = desc, ctx = idRes.ctx }
+
+fixedFloatTypeDescriptor: (EvalCtx, SemVal) -> {
+  desc: Maybe(NumericTypeDesc),
+  ctx: EvalCtx
+}
+fixedFloatTypeDescriptor = (ctx, expectedType) =>
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (
+    forceSem(ctx, expectedType)
+  ) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = expectedType, ctx = ctx }
+  } in
+  let idRes = semPrimitiveTypeId(fRes.ctx, fRes.val) in
+  let desc = match (idRes.id) {
+    @Some(id) =>
+      match (builtinNumericTypeById(id)) {
+        @Some(d) =>
+          match (d.kind) {
+            @NumFloat =>
+              match (d.bits) {
+                @Some(b) => if b == 32 then Some(d) else None,
+                @None => None
+              },
+            _ => None
+          },
+        @None => None
+      },
+    @None => None
+  } in
+  { desc = desc, ctx = idRes.ctx }
+
+wrapFloat32LiteralCore: (Float, Maybe(Span)) -> CoreTerm
+wrapFloat32LiteralCore = (value, span) =>
+  AppGroup(
+    Global("std:floatToFloat32", span),
+    [Literal(FloatVal(value), span)],
+    span
+  )
+
+elaborateFloat32LiteralCheck: (String, Maybe(Span)) ->
+  Result(CoreTerm, Diagnostic)
+elaborateFloat32LiteralCheck = (lexeme, span) =>
+  let @Ok(f) = parseFloatLexeme(lexeme, span) else! @Err(e) => Err(e) in
+  Ok(wrapFloat32LiteralCore(f, span))
+
+elaborateNegativeFloat32LiteralCheck: (String, Maybe(Span)) ->
+  Result(CoreTerm, Diagnostic)
+elaborateNegativeFloat32LiteralCheck = (lexeme, span) =>
+  let @Ok(f) = parseFloatLexeme(lexeme, span) else! @Err(e) => Err(e) in
+  Ok(wrapFloat32LiteralCore(-f, span))
+
+elaborateIntegerLiteralCheck: (
+  ElabState,
+  ElabCtx,
+  String,
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateIntegerLiteralCheck = (state, ctx, lexeme, expectedType, span) =>
+  let @Ok(value) = parseIntLexeme(lexeme, span) else! @Err(e) => Err(e) in
+  let hm = semanticHasUnsolvedMeta(state.evalCtx, expectedType) in
+  let st1 = stateWithEvalCtx(state, hm.ctx) in
+  if hm.hasMeta then
+    let @Ok(fm) = freshMeta(
+      st1,
+      expectedType,
+      ctx,
+      span,
+      Some("integer-literal")
+    )
+      else! @Err(e) => Err(e) in
+    let constraint = DefaultNumericConstraint(
+      expectedType,
+      value,
+      ctx,
+      ctx.depth,
+      fm.id,
+      span,
+      OriginIntegerLiteral
+    ) in
+    Ok({ value = fm.core, state = addElabConstraint(fm.state, constraint) })
+  else
+    resolveIntegerLiteralCore(st1, ctx, value, expectedType, ctx.depth, span)
+
+elaborateNegativeIntegerLiteralCheck: (
+  ElabState,
+  ElabCtx,
+  String,
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateNegativeIntegerLiteralCheck = (
+  state,
+  ctx,
+  lexeme,
+  expectedType,
+  span
+) =>
+  let @Ok(rawVal) = parseIntLexeme(lexeme, span) else! @Err(e) => Err(e) in
+  let value = 0 - rawVal in
+  resolveIntegerLiteralCore(state, ctx, value, expectedType, ctx.depth, span)
+
+elaborateLiteralInfer: (ElabState, ElabCtx, SurfaceLitVal, Maybe(Span)) ->
+  ElabResult(InferOut)
+elaborateLiteralInfer = (state, _, lit, span) =>
+  let @Ok(val) = elaborateParseLiteralValue(lit, span)
+    else! @Err(e) => Err(e) in
+  let typeId = match (val) {
+    @IntVal(_) => "std:Int",
+    @FloatVal(_) => "std:Float",
+    @StringVal(_) => "std:String",
+    @CharVal(_) => "std:Char"
+  } in
+  let @Ok(tyRes) = kernelPrimitiveType(state.evalCtx, typeId)
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = { core = Literal(val, span), type = tyRes.value },
+    state = stateWithEvalCtx(state, tyRes.ctx)
+  })
+
+elaborateLiteralCheck: (
+  ElabState,
+  ElabCtx,
+  SurfaceLitVal,
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateLiteralCheck = (state, ctx, lit, expectedType, span) =>
+  match (lit) {
+    @LitValInt(lexeme) =>
+      elaborateIntegerLiteralCheck(state, ctx, lexeme, expectedType, span),
+    @LitValFloat(lexeme) =>
+      let f32 = fixedFloatTypeDescriptor(state.evalCtx, expectedType) in
+      let st1 = stateWithEvalCtx(state, f32.ctx) in
+      match (f32.desc) {
+        @Some(_) =>
+          let @Ok(c) = elaborateFloat32LiteralCheck(lexeme, span)
+            else! @Err(e) => Err(e) in
+          Ok({ value = c, state = st1 }),
+        @None =>
+          let @Ok(inf) = elaborateLiteralInfer(st1, ctx, lit, span)
+            else! @Err(e) => Err(e) in
+          let u = unifyElabTypes(
+            inf.state,
+            inf.value.type,
+            expectedType,
+            ctx,
+            ctx.depth,
+            span
+          ) in
+          if u.ok then
+            Ok({ value = inf.value.core, state = u.state })
+          else
+            elabFail<CoreTerm>(
+              u.state,
+              "type-mismatch",
+              "float literal does not match expected type",
+              span
+            )
+      },
+    _ =>
+      let @Ok(inf) = elaborateLiteralInfer(state, ctx, lit, span)
+        else! @Err(e) => Err(e) in
+      let u = unifyElabTypes(
+        inf.state,
+        inf.value.type,
+        expectedType,
+        ctx,
+        ctx.depth,
+        span
+      ) in
+      if u.ok then
+        Ok({ value = inf.value.core, state = u.state })
+      else
+        elabFail<CoreTerm>(
+          u.state,
+          "type-mismatch",
+          "literal does not match expected type",
+          span
+        )
+  }
+
+listGlobalId: ElabState -> String
+listGlobalId = state =>
+  match (lookupSurfaceGlobal(state, "List")) {
+    @Some(id) => id,
+    @None => "std:List"
+  }
+
+buildListConstructorCore: (
+  CoreTerm,
+  List(CoreTerm),
+  Maybe(Span),
+  Maybe(CoreTerm)
+) -> CoreTerm
+buildListConstructorCore = (owner, elements, span, tailOpt) =>
+  let baseTail = match (tailOpt) {
+    @Some(t) => t,
+    @None => Constructor(owner, "Nil", None, [], span)
+  } in
+  foldr<CoreTerm, CoreTerm>(
+    elements,
+    baseTail,
+    (el, acc) => Constructor(owner, "Cons", None, [el, acc], span)
+  )
+
+findCtorSpecName: (List(ConstructorSpec), String) -> Maybe(ConstructorSpec)
+findCtorSpecName <- (specs, name) =>
+  match (specs) {
+    @[] => None,
+    @[s, ...rest] =>
+      if s.name == name then Some(s) else findCtorSpecName(rest, name)
+  }
+
+elaborateSequenceCheckInto: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  SemVal,
+  Int,
+  Maybe(Span),
+  Maybe(SurfaceExpr)
+) -> ElabResult(CoreTerm)
+elaborateSequenceCheckInto <- (
+  hooks,
+  state,
+  ctx,
+  elements,
+  expectedType,
+  depth,
+  span,
+  tailOpt
+) =>
+  match (elements) {
+    @[] =>
+      match (tailOpt) {
+        @Some(tailExpr) =>
+          hooks.elaborateCheck(state, ctx, tailExpr, expectedType),
+        @None =>
+          let @Ok(f) = forceSem(state.evalCtx, expectedType)
+            else! @Err(e) => Err(e) in
+          let st1 = stateWithEvalCtx(state, f.ctx) in
+          match (f.value) {
+            @SemChoiceType(_, _, _, _, _, _) =>
+              let specs = semChoiceConstructorSpecs(f.value) in
+              match (findCtorSpecName(specs, "Nil")) {
+                @None =>
+                  elabFail<CoreTerm>(
+                    st1,
+                    "type-mismatch",
+                    "sequence literal length does not match expected type",
+                    span
+                  ),
+                @Some(nilSpec) =>
+                  let @Ok(ownerRb) = readbackValue(st1.evalCtx, f.value, depth)
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = Constructor(
+                      ownerRb.value,
+                      "Nil",
+                      nilSpec.uniqueId,
+                      [],
+                      span
+                    ),
+                    state = stateWithEvalCtx(st1, ownerRb.ctx)
+                  })
+              },
+            _ =>
+              elabFail<CoreTerm>(
+                st1,
+                "type-mismatch",
+                "sequence literal requires a List or Vect expected type",
+                span
+              )
+          }
+      },
+    @[firstEl, ...restEls] =>
+      let @Ok(f) = forceSem(state.evalCtx, expectedType)
+        else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(state, f.ctx) in
+      match (f.value) {
+        @SemChoiceType(_, _, _, _, _, _) =>
+          let specs = semChoiceConstructorSpecs(f.value) in
+          match (findCtorSpecName(specs, "Cons")) {
+            @None =>
+              elabFail<CoreTerm>(
+                st1,
+                "type-mismatch",
+                "sequence literal length does not match expected type",
+                span
+              ),
+            @Some(consSpec) =>
+              let @Ok(ownerRb) = readbackValue(st1.evalCtx, f.value, depth)
+                else! @Err(e) => Err(e) in
+              let @Ok(pt) = evalChoicePayloadTypes(
+                ownerRb.ctx,
+                f.value,
+                consSpec
+              )
+                else! @Err(e) => Err(e) in
+              let st2 = stateWithEvalCtx(st1, pt.ctx) in
+              match (pt.value) {
+                @[elemTy, tailTy] =>
+                  let @Ok(elRes) = hooks.elaborateCheck(
+                    st2,
+                    ctx,
+                    firstEl,
+                    elemTy
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(tailRes) = elaborateSequenceCheckInto(
+                    hooks,
+                    elRes.state,
+                    ctx,
+                    restEls,
+                    tailTy,
+                    depth,
+                    span,
+                    tailOpt
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = Constructor(
+                      ownerRb.value,
+                      "Cons",
+                      consSpec.uniqueId,
+                      [elRes.value, tailRes.value],
+                      span
+                    ),
+                    state = tailRes.state
+                  }),
+                _ =>
+                  elabFail<CoreTerm>(
+                    st2,
+                    "type-mismatch",
+                    "sequence choice constructor Cons has invalid payload",
+                    span
+                  )
+              }
+          },
+        _ =>
+          elabFail<CoreTerm>(
+            st1,
+            "type-mismatch",
+            "sequence literal requires a List or Vect expected type",
+            span
+          )
+      }
+  }
+
+elaborateArrayLiteralCheck: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  SemVal,
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateArrayLiteralCheck = (
+  hooks,
+  state,
+  ctx,
+  elements,
+  nVal,
+  elemType,
+  span
+) =>
+  let depth = ctx.depth in
+  let @Ok(nRb) = readbackValue(state.evalCtx, nVal, depth)
+    else! @Err(e) => Err(e) in
+  let @Ok(elRb) = readbackValue(nRb.ctx, elemType, depth)
+    else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(state, elRb.ctx) in
+  let vectId = match (lookupSurfaceGlobal(st1, "Vect")) {
+    @Some(id) => id,
+    @None => "std:Vect"
+  } in
+  let fromVectId = match (lookupSurfaceGlobal(st1, "arrayFromVect")) {
+    @Some(id) => id,
+    @None => "std:arrayFromVect"
+  } in
+  let vectTypeTerm = AppGroup(
+    Global(vectId, span),
+    [nRb.value, elRb.value],
+    span
+  ) in
+  let @Ok(vtEv) = kernelEvaluateType(st1.evalCtx, ctx, vectTypeTerm)
+    else! @Err(e) => Err(e) in
+  let st2 = stateWithEvalCtx(st1, vtEv.ctx) in
+  let @Ok(vectCore) = elaborateSequenceCheckInto(
+    hooks,
+    st2,
+    ctx,
+    elements,
+    vtEv.value,
+    depth,
+    span,
+    None
+  )
+    else! @Err(e) => Err(e) in
+  let implApp = AppGroup(
+    Global(fromVectId, span),
+    [elRb.value, nRb.value],
+    span
+  ) in
+  Ok({
+    value = AppGroup(implApp, [vectCore.value], span),
+    state = vectCore.state
+  })
+
+wrapNatSuccTimes: (CoreTerm, CoreTerm, Int, Maybe(Span)) -> CoreTerm
+wrapNatSuccTimes <- (natOwner, baseCore, count, span) =>
+  if count <= 0 then
+    baseCore
+  else
+    wrapNatSuccTimes(
+      natOwner,
+      Constructor(natOwner, "S", Some("std:Nat:ctor:S"), [baseCore], span),
+      count - 1,
+      span
+    )
+
+checkElementsSameTypeLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  SemVal,
+  Int,
+  List(CoreTerm)
+) -> ElabResult(List(CoreTerm))
+checkElementsSameTypeLoop <- (
+  hooks,
+  state,
+  ctx,
+  elems,
+  elemTy,
+  depth,
+  revAcc
+) =>
+  match (elems) {
+    @[] => Ok({ value = reverse<CoreTerm>(revAcc), state = state }),
+    @[el, ...rest] =>
+      let @Ok(inf) = hooks.elaborateInfer(state, ctx, el)
+        else! @Err(e) => Err(e) in
+      let sp = Some(exprSpan(el)) in
+      let u = unifyElabTypes(
+        inf.state,
+        inf.value.type,
+        elemTy,
+        ctx,
+        depth,
+        sp
+      ) in
+      if !u.ok then
+        elabFail<List(CoreTerm)>(
+          u.state,
+          "type-mismatch",
+          "sequence elements have different types (" + u.reason + ")",
+          sp
+        )
+      else
+        checkElementsSameTypeLoop(
+          hooks,
+          u.state,
+          ctx,
+          rest,
+          elemTy,
+          depth,
+          [inf.value.core, ...revAcc]
+        )
+  }
+
+checkListElemsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  SemVal,
+  List(CoreTerm)
+) -> ElabResult(List(CoreTerm))
+checkListElemsLoop <- (hooks, state, ctx, elems, elemTy, revAcc) =>
+  match (elems) {
+    @[] => Ok({ value = reverse<CoreTerm>(revAcc), state = state }),
+    @[el, ...rest] =>
+      let @Ok(c) = hooks.elaborateCheck(state, ctx, el, elemTy)
+        else! @Err(e) => Err(e) in
+      checkListElemsLoop(
+        hooks,
+        c.state,
+        ctx,
+        rest,
+        elemTy,
+        [c.value, ...revAcc]
+      )
+  }
+
+elaborateSequenceInfer: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  Maybe(SurfaceExpr),
+  Maybe(Span)
+) -> ElabResult(InferOut)
+elaborateSequenceInfer = (hooks, state, ctx, elements, tailOpt, span) =>
+  let depth = ctx.depth in
+  match (tailOpt) {
+    @Some(tailExpr) =>
+      let @Ok(tInf) = hooks.elaborateInfer(state, ctx, tailExpr)
+        else! @Err(e) => Err(e) in
+      let @Ok(ft) = forceSem(tInf.state.evalCtx, tInf.value.type)
+        else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(tInf.state, ft.ctx) in
+      let forcedTail = ft.value in
+      let srcInfo: Maybe({
+        id: String,
+        args: List(SemVal)
+      }) = match (forcedTail) {
+        @SemChoiceType(_, _, _, _, _, _) =>
+          match (semChoiceSourceGlobalId(forcedTail)) {
+            @Some(sid) =>
+              Some({ id = sid, args = semChoiceSourceArgs(forcedTail) }),
+            @None => None
+          },
+        @SemNeutral(_, _, _, _) =>
+          neutralGlobalApplicationArguments(forcedTail),
+        _ => None
+      } in
+      let isVect = match (srcInfo) {
+        @Some(si) => si.id == "std:Vect" && listLenInt<SemVal>(si.args) == 2,
+        @None => False
+      } in
+      if isVect then
+        match (srcInfo) {
+          @Some(si) =>
+            match (si.args) {
+              @[nVal, elemVal] =>
+                let @Ok(natTy) = kernelPrimitiveType(st1.evalCtx, "std:Nat")
+                  else! @Err(e) => Err(e) in
+                let @Ok(natOwnerRb) = readbackValue(
+                  natTy.ctx,
+                  natTy.value,
+                  depth
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(nCoreRb) = readbackValue(natOwnerRb.ctx, nVal, depth)
+                  else! @Err(e) => Err(e) in
+                let @Ok(elCoreRb) = readbackValue(nCoreRb.ctx, elemVal, depth)
+                  else! @Err(e) => Err(e) in
+                let st2 = stateWithEvalCtx(st1, elCoreRb.ctx) in
+                let totalN = wrapNatSuccTimes(
+                  natOwnerRb.value,
+                  nCoreRb.value,
+                  listLenInt<SurfaceExpr>(elements),
+                  span
+                ) in
+                let vectId = match (lookupSurfaceGlobal(st2, "Vect")) {
+                  @Some(id) => id,
+                  @None => "std:Vect"
+                } in
+                let vtTerm = AppGroup(
+                  Global(vectId, span),
+                  [totalN, elCoreRb.value],
+                  span
+                ) in
+                let @Ok(vtEv) = kernelEvaluateType(st2.evalCtx, ctx, vtTerm)
+                  else! @Err(e) => Err(e) in
+                let st3 = stateWithEvalCtx(st2, vtEv.ctx) in
+                let @Ok(seqCore) = elaborateSequenceCheckInto(
+                  hooks,
+                  st3,
+                  ctx,
+                  elements,
+                  vtEv.value,
+                  depth,
+                  span,
+                  tailOpt
+                )
+                  else! @Err(e) => Err(e) in
+                Ok({
+                  value = { core = seqCore.value, type = vtEv.value },
+                  state = seqCore.state
+                }),
+              _ =>
+                elabFail<InferOut>(
+                  st1,
+                  "type-mismatch",
+                  "sequence spread tail must have a List or Vect type",
+                  Some(exprSpan(tailExpr))
+                )
+            },
+          @None =>
+            elabFail<InferOut>(
+              st1,
+              "type-mismatch",
+              "sequence spread tail must have a List or Vect type",
+              Some(exprSpan(tailExpr))
+            )
+        }
+      else
+        match (forcedTail) {
+          @SemChoiceType(_, _, _, _, _, _) =>
+            match (
+              findCtorSpecName(semChoiceConstructorSpecs(forcedTail), "Cons")
+            ) {
+              @Some(consSpec) =>
+                let @Ok(pt) = evalChoicePayloadTypes(
+                  st1.evalCtx,
+                  forcedTail,
+                  consSpec
+                )
+                  else! @Err(e) => Err(e) in
+                let st2 = stateWithEvalCtx(st1, pt.ctx) in
+                match (pt.value) {
+                  @[elemTy, _] =>
+                    let @Ok(elCores) = checkListElemsLoop(
+                      hooks,
+                      st2,
+                      ctx,
+                      elements,
+                      elemTy,
+                      []
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(ownerRb) = readbackValue(
+                      elCores.state.evalCtx,
+                      forcedTail,
+                      depth
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({
+                      value = {
+                        core = buildListConstructorCore(
+                          ownerRb.value,
+                          elCores.value,
+                          span,
+                          Some(tInf.value.core)
+                        ),
+                        type = forcedTail
+                      },
+                      state = stateWithEvalCtx(elCores.state, ownerRb.ctx)
+                    }),
+                  _ =>
+                    elabFail<InferOut>(
+                      st2,
+                      "type-mismatch",
+                      "sequence spread tail must have a List or Vect type",
+                      Some(exprSpan(tailExpr))
+                    )
+                },
+              @None =>
+                elabFail<InferOut>(
+                  st1,
+                  "type-mismatch",
+                  "sequence spread tail must have a List or Vect type",
+                  Some(exprSpan(tailExpr))
+                )
+            },
+          _ =>
+            elabFail<InferOut>(
+              st1,
+              "type-mismatch",
+              "sequence spread tail must have a List or Vect type",
+              Some(exprSpan(tailExpr))
+            )
+        },
+    @None =>
+      match (elements) {
+        @[] =>
+          elabFail<InferOut>(
+            state,
+            "cannot-infer-empty-sequence",
+            "empty sequence literal requires an expected List type",
+            span
+          ),
+        @[firstEl, ...restEls] =>
+          let @Ok(fInf) = hooks.elaborateInfer(state, ctx, firstEl)
+            else! @Err(e) => Err(e) in
+          let elemTy = fInf.value.type in
+          let @Ok(restCores) = checkElementsSameTypeLoop(
+            hooks,
+            fInf.state,
+            ctx,
+            restEls,
+            elemTy,
+            depth,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let allCores = [fInf.value.core, ...restCores.value] in
+          let listId = listGlobalId(restCores.state) in
+          let @Ok(elRb) = readbackValue(restCores.state.evalCtx, elemTy, depth)
+            else! @Err(e) => Err(e) in
+          let listTypeTerm = AppGroup(
+            Global(listId, span),
+            [elRb.value],
+            span
+          ) in
+          let @Ok(ltEv) = kernelEvaluateType(elRb.ctx, ctx, listTypeTerm)
+            else! @Err(e) => Err(e) in
+          let @Ok(ownerRb) = readbackValue(ltEv.ctx, ltEv.value, depth)
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = {
+              core = buildListConstructorCore(
+                ownerRb.value,
+                allCores,
+                span,
+                None
+              ),
+              type = ltEv.value
+            },
+            state = stateWithEvalCtx(restCores.state, ownerRb.ctx)
+          })
+      }
+  }
+
+elaborateSequenceCheck: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  Maybe(SurfaceExpr),
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateSequenceCheck = (
+  hooks,
+  state,
+  ctx,
+  elements,
+  tailOpt,
+  expectedType,
+  span
+) =>
+  let @Ok(f) = forceSem(state.evalCtx, expectedType) else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(state, f.ctx) in
+  let forcedExp = f.value in
+  let nonEmpty = match (elements) {
+    @[] => isSome(tailOpt),
+    _ => True
+  } in
+  match (forcedExp) {
+    @SemMeta(_, _, _, _) =>
+      if nonEmpty then
+        let @Ok(inf) = elaborateSequenceInfer(
+          hooks,
+          st1,
+          ctx,
+          elements,
+          tailOpt,
+          span
+        )
+          else! @Err(e) => Err(e) in
+        let u = unifyElabTypes(
+          inf.state,
+          inf.value.type,
+          forcedExp,
+          ctx,
+          ctx.depth,
+          span
+        ) in
+        if u.ok then
+          Ok({ value = inf.value.core, state = u.state })
+        else
+          elabFail<CoreTerm>(
+            u.state,
+            "type-mismatch",
+            "sequence literal cannot match the expected type ("
+              + u.reason
+              + ")",
+            span
+          )
+      else
+        elaborateSequenceCheckInto(
+          hooks,
+          st1,
+          ctx,
+          elements,
+          forcedExp,
+          ctx.depth,
+          span,
+          tailOpt
+        ),
+    _ =>
+      match (neutralGlobalApplicationArguments(forcedExp)) {
+        @Some(ng) =>
+          if ng.id == "std:Array" && listLenInt<SemVal>(ng.args) == 2 then
+            if isSome(tailOpt) then
+              elabFail<CoreTerm>(
+                st1,
+                "unsupported-sequence-spread",
+                "sequence spread '[..., ...tail]' is only supported for List and Vect, not Array",
+                span
+              )
+            else
+              match (ng.args) {
+                @[nVal, elemTy] =>
+                  elaborateArrayLiteralCheck(
+                    hooks,
+                    st1,
+                    ctx,
+                    elements,
+                    nVal,
+                    elemTy,
+                    span
+                  ),
+                _ =>
+                  elaborateSequenceCheckInto(
+                    hooks,
+                    st1,
+                    ctx,
+                    elements,
+                    forcedExp,
+                    ctx.depth,
+                    span,
+                    tailOpt
+                  )
+              }
+          else
+            elaborateSequenceCheckInto(
+              hooks,
+              st1,
+              ctx,
+              elements,
+              forcedExp,
+              ctx.depth,
+              span,
+              tailOpt
+            ),
+        @None =>
+          elaborateSequenceCheckInto(
+            hooks,
+            st1,
+            ctx,
+            elements,
+            forcedExp,
+            ctx.depth,
+            span,
+            tailOpt
+          )
+      }
+  }
+
+export {
+  parseIntLexeme,
+  parseFloatLexeme,
+  elaborateParseLiteralValue,
+  fixedIntegerTypeDescriptor,
+  fixedFloatTypeDescriptor,
+  wrapFloat32LiteralCore,
+  elaborateFloat32LiteralCheck,
+  elaborateNegativeFloat32LiteralCheck,
+  elaborateIntegerLiteralCheck,
+  elaborateNegativeIntegerLiteralCheck,
+  elaborateLiteralInfer,
+  elaborateLiteralCheck,
+  natChoiceTypeP,
+  finChoiceTypeP,
+  buildNatLiteralCore,
+  buildFinLiteralCore,
+  fixedIntegerRange,
+  resolveNumLiteralCore,
+  resolveIntegerLiteralCore,
+  listGlobalId,
+  buildListConstructorCore,
+  elaborateSequenceCheckInto,
+  elaborateSequenceInfer,
+  elaborateSequenceCheck
+}

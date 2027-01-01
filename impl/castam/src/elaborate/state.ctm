@@ -1,0 +1,1053 @@
+M = import("std:map")
+Strings = import("std:string")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
+import impl "frontend/span"
+@{
+  SurfacePattern,
+  SurfaceExpr,
+  SurfaceItem,
+  RecordPatEntry,
+  exprSpan,
+  patSpan,
+  itemSpan
+} = import("frontend/ast")
+@{
+  boolTypeId,
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  reflCtorName,
+  accIntroCtorName,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listLenInt,
+  listGetInt,
+  lookupCoreDef,
+  registerCoreDef,
+  emptyGlobalEnv
+} = import("core/ast")
+import impl "core/ast"
+@{
+  builtinPrimitiveTypeNameAlist,
+  builtinReservedNumericNames,
+  standardCoreEnv
+} = import("core/builtins")
+@{
+  MetaStatus,
+  SemVal,
+  SemEnv,
+  MetaEntry,
+  MetaStore,
+  EvalCtx,
+  makeEvalCtx,
+  evalCtxWithGlobals,
+  evalCtxRegisterDef,
+  evalCtxLookupMeta,
+  evalCtxInsertMeta,
+  evalCtxSolveMeta,
+  allocateMetaId
+} = import("core/value")
+import impl "core/value"
+@{
+  KernelBinding,
+  KernelContext,
+  emptyKernelContext,
+  kernelExtendDict,
+  kernelExtendLocal,
+  kernelLookup,
+  kernelEnvForDepth,
+  kernelEnvForContext
+} = import("core/context")
+@{ unrestrictedInterfaceId } = import("core/multiplicity")
+
+ElabCtx = KernelContext
+
+LocalBinding = KernelBinding
+
+unrestrictedInterfaceName: String = "Unrestricted"
+
+ConstructorSourceKind = choice {
+  CtorSourceLocal,
+  CtorSourceImport,
+  CtorSourcePrelude
+}
+
+impl Eq(ConstructorSourceKind) = {
+  eq = (a, b) =>
+    match (a) {
+      @CtorSourceLocal =>
+        match (b) {
+          @CtorSourceLocal => True,
+          _ => False
+        },
+      @CtorSourceImport =>
+        match (b) {
+          @CtorSourceImport => True,
+          _ => False
+        },
+      @CtorSourcePrelude =>
+        match (b) {
+          @CtorSourcePrelude => True,
+          _ => False
+        }
+    }
+}
+
+UniqueConstructorEntry = { name: String, choiceId: String, uniqueId: String }
+
+LexicalConstructorEntry = {
+  name: String,
+  choiceId: String,
+  sourceKind: ConstructorSourceKind
+}
+
+ConstructorEntry = choice {
+  CtorUnique(UniqueConstructorEntry),
+  CtorLexical(LexicalConstructorEntry)
+}
+
+InterfaceParam = { name: String, typeCore: CoreTerm, binder: Binder }
+
+InterfaceConstraintSpec = {
+  interfaceId: String,
+  interfaceName: String,
+  fieldName: String,
+  argCores: List(CoreTerm),
+  span: Maybe(Span)
+}
+
+InterfaceMethod = { name: String, typeCore: CoreTerm, span: Maybe(Span) }
+
+InterfaceInfo = {
+  id: String,
+  name: String,
+  parameters: List(InterfaceParam),
+  superconstraints: List(InterfaceConstraintSpec),
+  methods: List(InterfaceMethod),
+  signatureCore: CoreTerm,
+  span: Maybe(Span)
+}
+
+InstanceSubgoal = { interfaceId: String, args: List(SemVal) }
+
+InstanceInfo = {
+  id: String,
+  interfaceId: String,
+  interfaceName: String,
+  headArgs: List(SemVal),
+  varLevelMap: List(Pair(Int, Int)),
+  typeParamCount: Int,
+  subgoals: List(InstanceSubgoal),
+  binderCount: Int,
+  span: Maybe(Span),
+  path: Maybe(String)
+}
+
+EnsuresContract = {
+  targetId: String,
+  companionId: String,
+  groupArities: List(Int),
+  span: Maybe(Span)
+}
+
+ThreadedToken = {
+  name: String,
+  type: SemVal,
+  multiplicity: Multiplicity,
+  span: Maybe(Span)
+}
+
+VerificationEvidenceEntry = {
+  depth: Int,
+  companionCall: CoreTerm,
+  span: Maybe(Span)
+}
+
+ActiveNominalKey = choice {
+  ActiveNominalId(String),
+  ActiveNominalEnv(String),
+  ActiveStructural(CoreTerm, CoreTerm),
+  ActiveStructuralEnv(CoreTerm, CoreTerm)
+}
+
+ElabHole = {
+  metaId: Int,
+  expectedType: Maybe(SemVal),
+  requiredMultiplicity: Multiplicity,
+  context: ElabCtx,
+  span: Maybe(Span),
+  name: Maybe(String)
+}
+
+ConstraintOrigin = choice {
+  OriginImplicitArg,
+  OriginIntegerLiteral,
+  OriginProofGoal,
+  OriginDefault,
+  OriginOther(String)
+}
+
+Constraint = choice {
+  DictConstraint(
+    interfaceId: String,
+    args: List(SemVal),
+    context: ElabCtx,
+    depth: Int,
+    metaId: Int,
+    span: Maybe(Span),
+    origin: ConstraintOrigin
+  ),
+  UnrestrictedConstraint(
+    targetType: SemVal,
+    context: ElabCtx,
+    depth: Int,
+    metaId: Int,
+    span: Maybe(Span),
+    origin: ConstraintOrigin
+  ),
+  ProofConstraint(
+    target: SemVal,
+    context: ElabCtx,
+    depth: Int,
+    metaId: Int,
+    evidence: List(CoreTerm),
+    ctorName: Maybe(String),
+    ensuresTarget: Maybe(String),
+    decreasesTarget: Maybe(String),
+    span: Maybe(Span),
+    origin: ConstraintOrigin
+  ),
+  DefaultNumericConstraint(
+    typeValue: SemVal,
+    literalValue: Int,
+    context: ElabCtx,
+    depth: Int,
+    metaId: Int,
+    span: Maybe(Span),
+    origin: ConstraintOrigin
+  ),
+  EqConstraint(
+    left: SemVal,
+    right: SemVal,
+    context: ElabCtx,
+    depth: Int,
+    span: Maybe(Span),
+    origin: ConstraintOrigin
+  )
+}
+
+ModuleInterface = {
+  name: String,
+  path: String,
+  exportCore: Maybe(CoreTerm),
+  exportType: Maybe(SemVal),
+  exports: M.Map(String, String),
+  interfaces: List(InterfaceInfo),
+  instances: List(InstanceInfo),
+  uniqueConstructors: List(UniqueConstructorEntry),
+  lexicalConstructors: List(LexicalConstructorEntry),
+  ensuresContracts: List(EnsuresContract)
+}
+
+ElabState = {
+  evalCtx: EvalCtx,
+  moduleName: String,
+  allowOracles: Bool,
+  names: M.Map(String, String),
+  definitions: List(CoreDef),
+  localDefs: M.Map(String, CoreDef),
+  metaContexts: M.Map(Int, ElabCtx),
+  metavariables: List(Int),
+  constraints: List(Constraint),
+  constraintCounter: Int,
+  interfaces: M.Map(String, InterfaceInfo),
+  interfacesByName: M.Map(String, InterfaceInfo),
+  interfaceOrder: List(String),
+  instances: List(InstanceInfo),
+  implImports: M.Map(String, List(InstanceInfo)),
+  instanceCounter: Int,
+  constructors: M.Map(String, ConstructorEntry),
+  uniqueConstructors: M.Map(String, UniqueConstructorEntry),
+  lexicalConstructors: List(LexicalConstructorEntry),
+  explicitSignatureIds: M.Map(String, Bool),
+  ensuresContracts: List(EnsuresContract),
+  moduleEffectfulOracleNames: M.Map(String, Bool),
+  moduleUnrestrictedOracleNames: M.Map(String, Bool),
+  moduleTotalOracleFunctionsP: Bool,
+  activeNominalChoices: List(ActiveNominalKey),
+  solvingMetaStack: List(Int),
+  threadedTokenScope: List(ThreadedToken),
+  poisonedNames: M.Map(String, Bool),
+  holes: List(ElabHole),
+  importedModules: M.Map(String, ModuleInterface),
+  moduleSpecMap: M.Map(String, String),
+  currentDefinitionId: Maybe(String),
+  currentChoiceNominalId: Maybe(String),
+  definitionCoverageCompleteP: Bool,
+  expectedMultiplicity: Multiplicity,
+  verificationEvidence: List(VerificationEvidenceEntry),
+  patternCounter: Int,
+  choiceCounter: Int,
+  fallbackCounter: Int,
+  proofCounter: Int,
+  diagnosticPath: Maybe(String)
+}
+
+ElabSnapshot = ElabState
+
+ElabResult = (A: Type) => Result({ value: A, state: ElabState }, Diagnostic)
+
+InferOut = { core: CoreTerm, type: SemVal }
+
+TypeOut = { core: CoreTerm, semantic: SemVal }
+
+ElabHooks = {
+  elaborateInfer: (ElabState, ElabCtx, SurfaceExpr) -> ElabResult(InferOut),
+  elaborateCheck: (ElabState, ElabCtx, SurfaceExpr, SemVal) ->
+    ElabResult(CoreTerm),
+  elaborateType: (ElabState, ElabCtx, SurfaceExpr) -> ElabResult(TypeOut),
+  elaboratePattern: (ElabState, ElabCtx, SurfacePattern, SemVal) ->
+    ElabResult(ElabCtx),
+  elaborateLiteral: (ElabState, ElabCtx, SurfaceExpr, Maybe(SemVal)) ->
+    ElabResult(InferOut),
+  finalizeTotality: (ElabState, CoreDef) -> ElabResult(CoreDef)
+}
+
+elabErr: (String, String, Maybe(Span), Maybe(String)) -> Diagnostic
+elabErr = (code, msg, span, path) => makeDiag(PhaseElab, code, msg, span, path)
+
+elabFail: <A: Type>(ElabState, String, String, Maybe(Span)) -> ElabResult(A)
+elabFail = <A: Type>(state, code, msg, span) =>
+  Err(elabErr(code, msg, span, state.diagnosticPath))
+
+moduleErr: (ElabState, String, String, Maybe(Span)) -> Diagnostic
+moduleErr = (state, code, msg, span) =>
+  makeDiag(PhaseModule, code, msg, span, state.diagnosticPath)
+
+emptyElabHooks: () -> ElabHooks
+emptyElabHooks = () => {
+  elaborateInfer = (st, _, expr) =>
+    elabFail<InferOut>(
+      st,
+      "uninitialized-hook",
+      "elaborateInfer hook is not configured",
+      Some(exprSpan(expr))
+    ),
+  elaborateCheck = (st, _, expr, _) =>
+    elabFail<CoreTerm>(
+      st,
+      "uninitialized-hook",
+      "elaborateCheck hook is not configured",
+      Some(exprSpan(expr))
+    ),
+  elaborateType = (st, _, expr) =>
+    elabFail<TypeOut>(
+      st,
+      "uninitialized-hook",
+      "elaborateType hook is not configured",
+      Some(exprSpan(expr))
+    ),
+  elaboratePattern = (st, _, pat, _) =>
+    elabFail<ElabCtx>(
+      st,
+      "uninitialized-hook",
+      "elaboratePattern hook is not configured",
+      Some(patSpan(pat))
+    ),
+  elaborateLiteral = (st, _, expr, _) =>
+    elabFail<InferOut>(
+      st,
+      "uninitialized-hook",
+      "elaborateLiteral hook is not configured",
+      Some(exprSpan(expr))
+    ),
+  finalizeTotality = (st, def) => Ok({ value = def, state = st })
+}
+
+initialUniqueConstructorList: List(UniqueConstructorEntry) = [
+  { name = trueCtorName, choiceId = boolTypeId, uniqueId = trueCtorUid },
+  { name = falseCtorName, choiceId = boolTypeId, uniqueId = falseCtorUid },
+  { name = "Z", choiceId = "std:Nat", uniqueId = "std:Nat:ctor:Z" },
+  { name = "S", choiceId = "std:Nat", uniqueId = "std:Nat:ctor:S" }
+]
+
+buildInitialUniqueMap: List(UniqueConstructorEntry) ->
+  M.Map(String, UniqueConstructorEntry)
+buildInitialUniqueMap = entries =>
+  foldl<UniqueConstructorEntry, M.Map(String, UniqueConstructorEntry)>(
+    entries,
+    M.empty<String, UniqueConstructorEntry>(),
+    (acc, entry) =>
+      M.insert<String, UniqueConstructorEntry>(acc, entry.name, entry)
+  )
+
+buildInitialCtorMap: List(UniqueConstructorEntry) ->
+  M.Map(String, ConstructorEntry)
+buildInitialCtorMap = entries =>
+  foldl<UniqueConstructorEntry, M.Map(String, ConstructorEntry)>(
+    entries,
+    M.empty<String, ConstructorEntry>(),
+    (acc, entry) =>
+      M.insert<String, ConstructorEntry>(acc, entry.name, CtorUnique(entry))
+  )
+
+makeElabState: (String, GlobalEnv, Bool) -> ElabState
+makeElabState = (moduleName, globalEnv, allowOracles) => {
+  evalCtx = makeEvalCtx(globalEnv),
+  moduleName = moduleName,
+  allowOracles = allowOracles,
+  names = M.empty<String, String>(),
+  definitions = [],
+  localDefs = M.empty<String, CoreDef>(),
+  metaContexts = M.empty<Int, ElabCtx>(),
+  metavariables = [],
+  constraints = [],
+  constraintCounter = 0,
+  interfaces = M.empty<String, InterfaceInfo>(),
+  interfacesByName = M.empty<String, InterfaceInfo>(),
+  interfaceOrder = [],
+  instances = [],
+  implImports = M.empty<String, List(InstanceInfo)>(),
+  instanceCounter = 0,
+  constructors = buildInitialCtorMap(initialUniqueConstructorList),
+  uniqueConstructors = buildInitialUniqueMap(initialUniqueConstructorList),
+  lexicalConstructors = [],
+  explicitSignatureIds = M.empty<String, Bool>(),
+  ensuresContracts = [],
+  moduleEffectfulOracleNames = M.empty<String, Bool>(),
+  moduleUnrestrictedOracleNames = M.empty<String, Bool>(),
+  moduleTotalOracleFunctionsP = False,
+  activeNominalChoices = [],
+  solvingMetaStack = [],
+  threadedTokenScope = [],
+  poisonedNames = M.empty<String, Bool>(),
+  holes = [],
+  importedModules = M.empty<String, ModuleInterface>(),
+  moduleSpecMap = M.empty<String, String>(),
+  currentDefinitionId = None,
+  currentChoiceNominalId = None,
+  definitionCoverageCompleteP = True,
+  expectedMultiplicity = Default,
+  verificationEvidence = [],
+  patternCounter = 0,
+  choiceCounter = 0,
+  fallbackCounter = 0,
+  proofCounter = 0,
+  diagnosticPath = None
+}
+
+captureElabState: ElabState -> ElabSnapshot
+captureElabState = state => state
+
+restoreElabState: (ElabState, ElabSnapshot) -> ElabState
+restoreElabState = (_, snapshot) => snapshot
+
+stateWithEvalCtx: (ElabState, EvalCtx) -> ElabState
+stateWithEvalCtx = (state, evalCtx) => { ...state, evalCtx = evalCtx }
+
+stateWithGlobals: (ElabState, GlobalEnv) -> ElabState
+stateWithGlobals = (state, globals) => {
+  ...state,
+  evalCtx = evalCtxWithGlobals(state.evalCtx, globals)
+}
+
+stateRegisterDef: (ElabState, CoreDef) -> ElabState
+stateRegisterDef = (state, def) => {
+  ...state,
+  evalCtx = evalCtxRegisterDef(state.evalCtx, def),
+  definitions = [def, ...state.definitions],
+  localDefs = M.insert<String, CoreDef>(state.localDefs, def.id, def)
+}
+
+stateRegisterName: (ElabState, String, String) -> ElabState
+stateRegisterName = (state, name, id) => {
+  ...state,
+  names = M.insert<String, String>(state.names, name, id)
+}
+
+lookupSurfaceGlobal: (ElabState, String) -> Maybe(String)
+lookupSurfaceGlobal = (state, name) =>
+  M.lookup<String, String>(state.names, name)
+
+builtinTypeNameLookupLoop: (List(Pair(String, String)), String) -> Maybe(String)
+builtinTypeNameLookupLoop <- (pairs, target) =>
+  match (pairs) {
+    @[] => None,
+    @[p, ...rest] =>
+      if p.first == target then
+        Some(p.second)
+      else
+        builtinTypeNameLookupLoop(rest, target)
+  }
+
+lookupBuiltinTypeName: String -> Maybe(String)
+lookupBuiltinTypeName = name =>
+  builtinTypeNameLookupLoop(builtinPrimitiveTypeNameAlist(), name)
+
+elabCtxLookupLoop: (List(LocalBinding), String, Int) ->
+  Maybe({ index: Int, binding: LocalBinding })
+elabCtxLookupLoop <- (bindings, name, idx) =>
+  match (bindings) {
+    @[] => None,
+    @[b, ...rest] =>
+      match (b.name) {
+        @Some(bname) =>
+          if bname == name then
+            Some({ index = idx, binding = b })
+          else
+            elabCtxLookupLoop(rest, name, idx + 1),
+        @None => elabCtxLookupLoop(rest, name, idx + 1)
+      }
+  }
+
+elabCtxLookup: (ElabCtx, String) -> Maybe({ index: Int, binding: LocalBinding })
+elabCtxLookup = (ctx, name) => elabCtxLookupLoop(ctx.bindings, name, 0)
+
+lookupInterfaceById: (ElabState, String) -> Maybe(InterfaceInfo)
+lookupInterfaceById = (state, id) =>
+  M.lookup<String, InterfaceInfo>(state.interfaces, id)
+
+lookupInterfaceByName: (ElabState, String) -> Maybe(InterfaceInfo)
+lookupInterfaceByName = (state, name) =>
+  M.lookup<String, InterfaceInfo>(state.interfacesByName, name)
+
+registerInterfaceInfo: (ElabState, InterfaceInfo) -> ElabState
+registerInterfaceInfo = (state, info) =>
+  let already = M.member<String, InterfaceInfo>(state.interfaces, info.id) in
+  let nextOrder = if already then
+    state.interfaceOrder
+  else
+    appendList<String>(state.interfaceOrder, [info.id]) in
+  {
+    ...state,
+    interfaces = M.insert<String, InterfaceInfo>(
+      state.interfaces,
+      info.id,
+      info
+    ),
+    interfacesByName = M.insert<String, InterfaceInfo>(
+      state.interfacesByName,
+      info.name,
+      info
+    ),
+    interfaceOrder = nextOrder
+  }
+
+stateInterfaceList: ElabState -> List(InterfaceInfo)
+stateInterfaceList = state =>
+  foldr<String, List(InterfaceInfo)>(
+    state.interfaceOrder,
+    [],
+    (id, acc) =>
+      match (M.lookup<String, InterfaceInfo>(state.interfaces, id)) {
+        @Some(info) => [info, ...acc],
+        @None => acc
+      }
+  )
+
+registerInstanceInfo: (ElabState, InstanceInfo) -> ElabState
+registerInstanceInfo = (state, info) => {
+  ...state,
+  instances = appendList<InstanceInfo>(state.instances, [info])
+}
+
+lookupUniqueConstructor: (ElabState, String) -> Maybe(UniqueConstructorEntry)
+lookupUniqueConstructor = (state, name) =>
+  M.lookup<String, UniqueConstructorEntry>(state.uniqueConstructors, name)
+
+registerUniqueConstructor: (ElabState, String, String, String, Maybe(Span)) ->
+  ElabResult(UniqueConstructorEntry)
+registerUniqueConstructor = (state, name, choiceId, uniqueId, span) =>
+  match (
+    M.lookup<String, UniqueConstructorEntry>(state.uniqueConstructors, name)
+  ) {
+    @Some(existing) =>
+      if existing.choiceId == choiceId && existing.uniqueId == uniqueId then
+        Ok({ value = existing, state = state })
+      else
+        elabFail<UniqueConstructorEntry>(
+          state,
+          "duplicate-constructor",
+          "duplicate global unique constructor " + name,
+          span
+        ),
+    @None =>
+      let entry: UniqueConstructorEntry = {
+        name = name,
+        choiceId = choiceId,
+        uniqueId = uniqueId
+      } in
+      let nextState = {
+        ...state,
+        uniqueConstructors = M.insert<String, UniqueConstructorEntry>(
+          state.uniqueConstructors,
+          name,
+          entry
+        ),
+        constructors = M.insert<String, ConstructorEntry>(
+          state.constructors,
+          name,
+          CtorUnique(entry)
+        )
+      } in
+      Ok({ value = entry, state = nextState })
+  }
+
+lexicalCtorPriority: ConstructorSourceKind -> Int
+lexicalCtorPriority =
+  @CtorSourceLocal => 2
+  <| @CtorSourceImport => 1
+  <| @CtorSourcePrelude => 0
+
+hasLexicalCtorEntry: (
+  List(LexicalConstructorEntry),
+  String,
+  String,
+  ConstructorSourceKind
+) -> Bool
+hasLexicalCtorEntry <- (entries, name, choiceId, kind) =>
+  match (entries) {
+    @[] => False,
+    @[e, ...rest] =>
+      if e.name == name && e.choiceId == choiceId && e.sourceKind == kind then
+        True
+      else
+        hasLexicalCtorEntry(rest, name, choiceId, kind)
+  }
+
+registerLexicalConstructor: (
+  ElabState,
+  String,
+  String,
+  ConstructorSourceKind
+) -> ElabState
+registerLexicalConstructor = (state, name, choiceId, kind) =>
+  if hasLexicalCtorEntry(state.lexicalConstructors, name, choiceId, kind) then
+    state
+  else
+    let entry: LexicalConstructorEntry = {
+      name = name,
+      choiceId = choiceId,
+      sourceKind = kind
+    } in
+    let nextCtors = if M.member<String, UniqueConstructorEntry>(
+      state.uniqueConstructors,
+      name
+    ) then
+      state.constructors
+    else
+      M.insert<String, ConstructorEntry>(
+        state.constructors,
+        name,
+        CtorLexical(entry)
+      ) in
+    {
+      ...state,
+      lexicalConstructors = [entry, ...state.lexicalConstructors],
+      constructors = nextCtors
+    }
+
+stripLeadingLams: CoreTerm -> CoreTerm
+stripLeadingLams <- term =>
+  match (term) {
+    @LamGroup(_, body, _) => stripLeadingLams(body),
+    _ => term
+  }
+
+registerChoiceSpecsLexicalLoop: (
+  ElabState,
+  String,
+  List(ConstructorSpec),
+  ConstructorSourceKind
+) -> ElabState
+registerChoiceSpecsLexicalLoop <- (state, choiceId, specs, kind) =>
+  match (specs) {
+    @[] => state,
+    @[spec, ...rest] =>
+      let next = match (spec.uniqueId) {
+        @None => registerLexicalConstructor(state, spec.name, choiceId, kind),
+        @Some(_) => state
+      } in
+      registerChoiceSpecsLexicalLoop(next, choiceId, rest, kind)
+  }
+
+registerDefinitionLexicalConstructors: (
+  ElabState,
+  CoreDef,
+  ConstructorSourceKind
+) -> ElabState
+registerDefinitionLexicalConstructors = (state, def, kind) =>
+  if def.kind == DefOracle then
+    state
+  else
+    match (def.body) {
+      @None => state,
+      @Some(body) =>
+        match (stripLeadingLams(body)) {
+          @Choice(_, specs, _) =>
+            registerChoiceSpecsLexicalLoop(state, def.id, specs, kind),
+          _ => state
+        }
+    }
+
+LexicalLookupResult = choice {
+  LexicalNotFound,
+  LexicalFound(LexicalConstructorEntry),
+  LexicalAmbiguous(List(String))
+}
+
+hasChoiceIdInLexical: (List(LexicalConstructorEntry), String) -> Bool
+hasChoiceIdInLexical <- (entries, choiceId) =>
+  match (entries) {
+    @[] => False,
+    @[e, ...rest] =>
+      if e.choiceId == choiceId then
+        True
+      else
+        hasChoiceIdInLexical(rest, choiceId)
+  }
+
+insertSortedStr: (String, List(String)) -> List(String)
+insertSortedStr <- (s, xs) =>
+  match (xs) {
+    @[] => [s],
+    @[h, ...t] => if s <= h then [s, h, ...t] else [h, ...insertSortedStr(s, t)]
+  }
+
+sortStrings: List(String) -> List(String)
+sortStrings = xs =>
+  foldl<String, List(String)>(xs, [], (acc, s) => insertSortedStr(s, acc))
+
+lookupLexicalLoop: (
+  List(LexicalConstructorEntry),
+  String,
+  Int,
+  List(LexicalConstructorEntry)
+) -> LexicalLookupResult
+lookupLexicalLoop <- (entries, name, bestPrio, cands) =>
+  match (entries) {
+    @[] =>
+      match (cands) {
+        @[] => LexicalNotFound,
+        @[only] => LexicalFound(only),
+        _ =>
+          LexicalAmbiguous(
+            sortStrings(
+              mapList<LexicalConstructorEntry, String>(cands, c => c.choiceId)
+            )
+          )
+      },
+    @[e, ...rest] =>
+      if e.name != name then
+        lookupLexicalLoop(rest, name, bestPrio, cands)
+      else
+        let prio = lexicalCtorPriority(e.sourceKind) in
+        if prio > bestPrio then
+          lookupLexicalLoop(rest, name, prio, [e])
+        else if prio == bestPrio then
+          let nextCands = if hasChoiceIdInLexical(cands, e.choiceId) then
+            cands
+          else
+            [e, ...cands] in
+          lookupLexicalLoop(rest, name, bestPrio, nextCands)
+        else
+          lookupLexicalLoop(rest, name, bestPrio, cands)
+  }
+
+lookupLexicalConstructor: (ElabState, String) -> LexicalLookupResult
+lookupLexicalConstructor = (state, name) =>
+  lookupLexicalLoop(state.lexicalConstructors, name, -1, [])
+
+lastColonIndexLoop: (List(Char), Int, Int) -> Int
+lastColonIndexLoop <- (chars, idx, found) =>
+  match (chars) {
+    @[] => found,
+    @[c, ...rest] =>
+      let nextFound = if c == ':' then idx else found in
+      lastColonIndexLoop(rest, idx + 1, nextFound)
+  }
+
+dropCharsInt: (List(Char), Int) -> List(Char)
+dropCharsInt <- (chars, n) =>
+  if n <= 0 then
+    chars
+  else
+    match (chars) {
+      @[] => [],
+      @[_, ...rest] => dropCharsInt(rest, n - 1)
+    }
+
+formatChoiceTypeDisplayName: String -> String
+formatChoiceTypeDisplayName = choiceId =>
+  let chars = Strings.toChars(choiceId) in
+  let pos = lastColonIndexLoop(chars, 0, -1) in
+  if pos < 0 then choiceId else Strings.fromChars(dropCharsInt(chars, pos + 1))
+
+poisonedNameP: (ElabState, String) -> Bool
+poisonedNameP = (state, name) =>
+  M.member<String, Bool>(state.poisonedNames, name)
+
+markNamesPoisoned: (ElabState, List(String)) -> ElabState
+markNamesPoisoned = (state, names) => {
+  ...state,
+  poisonedNames = foldl<String, M.Map(String, Bool)>(
+    names,
+    state.poisonedNames,
+    (m, n) => M.insert<String, Bool>(m, n, True)
+  )
+}
+
+unmarkNamesPoisoned: (ElabState, List(String)) -> ElabState
+unmarkNamesPoisoned = (state, names) => {
+  ...state,
+  poisonedNames = foldl<String, M.Map(String, Bool)>(
+    names,
+    state.poisonedNames,
+    (m, n) => M.delete<String, Bool>(m, n)
+  )
+}
+
+addElabConstraint: (ElabState, Constraint) -> ElabState
+addElabConstraint = (state, constraint) => {
+  ...state,
+  constraints = appendList<Constraint>(state.constraints, [constraint]),
+  constraintCounter = state.constraintCounter + 1
+}
+
+addElabHole: (ElabState, ElabHole) -> ElabState
+addElabHole = (state, hole) => { ...state, holes = [hole, ...state.holes] }
+
+intMember: (Int, List(Int)) -> Bool
+intMember <- (target, xs) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else intMember(target, rest)
+  }
+
+strMember: (String, List(String)) -> Bool
+strMember <- (target, xs) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else strMember(target, rest)
+  }
+
+isSolvingMeta: (ElabState, Int) -> Bool
+isSolvingMeta = (state, metaId) => intMember(metaId, state.solvingMetaStack)
+
+pushSolvingMeta: (ElabState, Int) -> ElabState
+pushSolvingMeta = (state, metaId) => {
+  ...state,
+  solvingMetaStack = [metaId, ...state.solvingMetaStack]
+}
+
+popSolvingMeta: ElabState -> ElabState
+popSolvingMeta = state =>
+  match (state.solvingMetaStack) {
+    @[] => state,
+    @[_, ...rest] => { ...state, solvingMetaStack = rest }
+  }
+
+resolveModuleSpecId: (ElabState, String) -> String
+resolveModuleSpecId = (state, rawPath) =>
+  match (M.lookup<String, String>(state.moduleSpecMap, rawPath)) {
+    @Some(resolved) => resolved,
+    @None => rawPath
+  }
+
+reservedSurfaceNames: List(String) = appendList<String>(
+  builtinReservedNumericNames(),
+  [
+    "String",
+    "Char",
+    "Bool",
+    "Nat",
+    "Unit",
+    "IO",
+    "World",
+    "Type",
+    "TypeUniverse",
+    trueCtorName,
+    falseCtorName,
+    "Z",
+    "S",
+    "Equal",
+    reflCtorName,
+    "rewrite",
+    "Acc",
+    accIntroCtorName,
+    "wfRec",
+    "wfRecAcc"
+  ]
+)
+
+surfaceKeywordNames: List(String) = [
+  "let",
+  "in",
+  "if",
+  "then",
+  "else",
+  "match",
+  "choice",
+  "newtype",
+  "interface",
+  "impl",
+  "mutual",
+  "import",
+  "export",
+  "oracle",
+  "total",
+  "erase",
+  "linear",
+  "affine",
+  "as",
+  "where",
+  "do",
+  "proof",
+  "ensures",
+  "decreases",
+  "impossible",
+  "unique",
+  "rewrite"
+]
+
+reservedSurfaceNameP: String -> Bool
+reservedSurfaceNameP = name =>
+  strMember(name, reservedSurfaceNames) || strMember(name, surfaceKeywordNames)
+
+mutual {
+  surfacePatternBoundNamesList: List(SurfacePattern) -> List(String)
+  surfacePatternBoundNamesList <- pats =>
+    match (pats) {
+      @[] => [],
+      @[p, ...rest] =>
+        appendList<String>(
+          surfacePatternBoundNames(p),
+          surfacePatternBoundNamesList(rest)
+        )
+    }
+
+  surfacePatternBoundNamesEntries: List(RecordPatEntry) -> List(String)
+  surfacePatternBoundNamesEntries <- entries =>
+    match (entries) {
+      @[] => [],
+      @[e, ...rest] =>
+        appendList<String>(
+          surfacePatternBoundNames(e.pattern),
+          surfacePatternBoundNamesEntries(rest)
+        )
+    }
+
+  surfacePatternBoundNames: SurfacePattern -> List(String)
+  surfacePatternBoundNames <- pat =>
+    match (pat) {
+      @PVar(name, _) => [name],
+      @PWild(_) => [],
+      @PLit(_, _, _) => [],
+      @PRange(_, _, _, _) => [],
+      @POr(alts, _) =>
+        match (alts) {
+          @[] => [],
+          @[first, ..._] => surfacePatternBoundNames(first)
+        },
+      @PList(elems, tailOpt, _) =>
+        let tailNames = match (tailOpt) {
+          @Some(t) => surfacePatternBoundNames(t),
+          @None => []
+        } in
+        appendList<String>(surfacePatternBoundNamesList(elems), tailNames),
+      @PCtor(_, args, proofArgs, _) =>
+        appendList<String>(
+          surfacePatternBoundNamesList(args),
+          surfacePatternBoundNamesList(proofArgs)
+        ),
+      @PNamed(name, inner, _) => [name, ...surfacePatternBoundNames(inner)],
+      @PRecord(entries, _) => surfacePatternBoundNamesEntries(entries),
+      @POpen(nameOpt, _) =>
+        match (nameOpt) {
+          @Some(n) => [n],
+          @None => []
+        }
+    }
+}
+
+export {
+  ElabCtx,
+  LocalBinding,
+  unrestrictedInterfaceName,
+  ConstructorSourceKind,
+  UniqueConstructorEntry,
+  LexicalConstructorEntry,
+  ConstructorEntry,
+  InterfaceParam,
+  InterfaceConstraintSpec,
+  InterfaceMethod,
+  InterfaceInfo,
+  InstanceSubgoal,
+  InstanceInfo,
+  EnsuresContract,
+  ThreadedToken,
+  VerificationEvidenceEntry,
+  ActiveNominalKey,
+  ElabHole,
+  ConstraintOrigin,
+  Constraint,
+  ModuleInterface,
+  ElabState,
+  ElabSnapshot,
+  ElabResult,
+  InferOut,
+  TypeOut,
+  ElabHooks,
+  LexicalLookupResult,
+  elabErr,
+  elabFail,
+  moduleErr,
+  emptyElabHooks,
+  initialUniqueConstructorList,
+  makeElabState,
+  captureElabState,
+  restoreElabState,
+  stateWithEvalCtx,
+  stateWithGlobals,
+  stateRegisterDef,
+  stateRegisterName,
+  lookupSurfaceGlobal,
+  lookupBuiltinTypeName,
+  elabCtxLookup,
+  lookupInterfaceById,
+  lookupInterfaceByName,
+  registerInterfaceInfo,
+  stateInterfaceList,
+  registerInstanceInfo,
+  lookupUniqueConstructor,
+  registerUniqueConstructor,
+  registerLexicalConstructor,
+  registerDefinitionLexicalConstructors,
+  lookupLexicalConstructor,
+  formatChoiceTypeDisplayName,
+  poisonedNameP,
+  markNamesPoisoned,
+  unmarkNamesPoisoned,
+  addElabConstraint,
+  addElabHole,
+  intMember,
+  strMember,
+  isSolvingMeta,
+  pushSolvingMeta,
+  popSolvingMeta,
+  resolveModuleSpecId,
+  reservedSurfaceNameP,
+  surfacePatternBoundNames
+}

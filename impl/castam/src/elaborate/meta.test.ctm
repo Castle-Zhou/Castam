@@ -1,0 +1,567 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+M = import("std:map")
+@{ Span, Diagnostic, pointSpan } = import("frontend/span")
+import impl "frontend/span"
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  makeBinder,
+  makeEqualTypeApplication,
+  registerCoreDef
+} = import("core/ast")
+import impl "core/ast"
+@{ standardCoreEnv } = import("core/builtins")
+@{
+  MetaStatus,
+  SemVal,
+  EvalCtx,
+  evalCtxLookupMeta,
+  metaEntrySolved,
+  makeSemNeutralVar
+} = import("core/value")
+import impl "core/value"
+@{ evalCore, forceSem, readbackValue, convertCanonical } = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  emptyKernelContext,
+  kernelExtendLocal,
+  kernelPrimitiveType
+} = import("core/context")
+@{
+  ElabState,
+  ConstraintOrigin,
+  Constraint,
+  makeElabState,
+  captureElabState,
+  restoreElabState,
+  stateWithEvalCtx,
+  addElabConstraint
+} = import("elaborate/state")
+@{
+  freshMeta,
+  freshMetaWithRigidLevels,
+  metaSemanticValue,
+  solveMeta,
+  trySolveMetaPattern,
+  unifyElabTypes,
+  unifyElabValues,
+  zonkCoreTerm,
+  zonkCoreDef,
+  instantiateImplicitBinders
+} = import("elaborate/meta")
+@{ solveConstraints } = import("elaborate/solver")
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+strTy: CoreTerm = Global("std:String", None)
+
+boolTy: CoreTerm = Global("std:Bool", None)
+
+mkB: (String, CoreTerm) -> Binder
+mkB = (name, ty) =>
+  makeBinder(Some(name), ty, Default, Explicit, NoneRole, None)
+
+evalInState: (ElabState, CoreTerm) ->
+  Result({ val: SemVal, state: ElabState }, String)
+evalInState = (st, term) =>
+  match (evalCore(st.evalCtx, term, [])) {
+    @Err(e) => Err(e.message),
+    @Ok(r) => Ok({ val = r.value, state = stateWithEvalCtx(st, r.ctx) })
+  }
+
+evalInCtx: (ElabState, List(SemVal), CoreTerm) ->
+  Result({ val: SemVal, state: ElabState }, String)
+evalInCtx = (st, env, term) =>
+  match (evalCore(st.evalCtx, term, env)) {
+    @Err(e) => Err(e.message),
+    @Ok(r) => Ok({ val = r.value, state = stateWithEvalCtx(st, r.ctx) })
+  }
+
+testPersistentBacktracking: () -> TestResult
+testPersistentBacktracking = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(t0) = evalInState(st0, typeZero) else! @Err(m) => fail(m) in
+  let @Ok(intRes) = evalInState(t0.state, intTy) else! @Err(m) => fail(m) in
+  let ctx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(intRes.state, t0.val, ctx, None, Some("bt"))
+    else! @Err(e) => fail(e.message) in
+  let snap = captureElabState(fm.state) in
+  let solved = solveMeta(fm.state, fm.id, intRes.val, ctx, 0, None, None) in
+  let afterSolve = match (evalCtxLookupMeta(solved.state.evalCtx, fm.id)) {
+    @Some(entry) => metaEntrySolved(entry),
+    @None => False
+  } in
+  let restored = restoreElabState(solved.state, snap) in
+  let afterRestore = match (evalCtxLookupMeta(restored.evalCtx, fm.id)) {
+    @Some(entry) => metaEntrySolved(entry),
+    @None => True
+  } in
+  expectAll([
+    expectTrue(solved.ok),
+    expectTrue(afterSolve),
+    expectFalse(afterRestore)
+  ])
+
+testMillerPatternUnification: () -> TestResult
+testMillerPatternUnification = () =>
+  let pairFnType = PiGroup(
+    [mkB("a", intTy), mkB("b", intTy)],
+    intTy,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let fDef: CoreDef = {
+    id = "test:pairFn",
+    kind = DefOracle,
+    signature = pairFnType,
+    body = None,
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = False,
+    runtimeRepresentation = ReprValue,
+    mutualGroupId = None,
+    span = None
+  } in
+  let @Ok(env1) = registerCoreDef(standardCoreEnv(), fDef)
+    else! @Err(e) => fail(e.message) in
+  let st0 = makeElabState("test", env1, False) in
+  let @Ok(fnTyRes) = evalInState(st0, pairFnType) else! @Err(m) => fail(m) in
+  let @Ok(intRes) = evalInState(fnTyRes.state, intTy)
+    else! @Err(m) => fail(m) in
+  let emptyCtx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(
+    intRes.state,
+    fnTyRes.val,
+    emptyCtx,
+    None,
+    Some("miller")
+  )
+    else! @Err(e) => fail(e.message) in
+  let ctxXY = kernelExtendLocal(
+    kernelExtendLocal(
+      emptyCtx,
+      Some("x"),
+      intRes.val,
+      Default,
+      Explicit,
+      None,
+      None
+    ),
+    Some("y"),
+    intRes.val,
+    Default,
+    Explicit,
+    None,
+    None
+  ) in
+  let xVar = makeSemNeutralVar(0) in
+  let yVar = makeSemNeutralVar(1) in
+  let rhsTerm = AppGroup(
+    Global("test:pairFn", None),
+    [Var(0, None), Var(1, None)],
+    None
+  ) in
+  let @Ok(rhsRes) = evalInCtx(fm.state, [yVar, xVar], rhsTerm)
+    else! @Err(m) => fail(m) in
+  let u = trySolveMetaPattern(
+    rhsRes.state,
+    fm.id,
+    [xVar, yVar],
+    rhsRes.val,
+    ctxXY,
+    2,
+    None
+  ) in
+  let solCoreOpt = match (evalCtxLookupMeta(u.state.evalCtx, fm.id)) {
+    @Some(entry) => entry.solutionCore,
+    @None => None
+  } in
+  let appliedCheck = match (solCoreOpt) {
+    @Some(solCore) =>
+      let callTerm = AppGroup(
+        solCore,
+        [Literal(IntVal(10), None), Literal(IntVal(20), None)],
+        None
+      ) in
+      let expectedTerm = AppGroup(
+        Global("test:pairFn", None),
+        [Literal(IntVal(20), None), Literal(IntVal(10), None)],
+        None
+      ) in
+      match (evalInState(u.state, callTerm)) {
+        @Err(_) => False,
+        @Ok(cRes) =>
+          match (evalInState(cRes.state, expectedTerm)) {
+            @Err(_) => False,
+            @Ok(eRes) =>
+              convertCanonical(eRes.state.evalCtx, cRes.val, eRes.val, []).ok
+          }
+      },
+    @None => False
+  } in
+  expectAll([expectTrue(u.ok), expectTrue(appliedCheck)])
+
+testOccursCheckReject: () -> TestResult
+testOccursCheckReject = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(t0) = evalInState(st0, typeZero) else! @Err(m) => fail(m) in
+  let ctx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(t0.state, t0.val, ctx, None, Some("occ"))
+    else! @Err(e) => fail(e.message) in
+  let piWithMeta = PiGroup(
+    [mkB("x", fm.core)],
+    intTy,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let @Ok(piSem) = evalInState(fm.state, piWithMeta) else! @Err(m) => fail(m) in
+  let res = solveMeta(piSem.state, fm.id, piSem.val, ctx, 0, None, None) in
+  expectAll([expectFalse(res.ok), expectEq<String>(res.reason, "occurs-check")])
+
+testRigidScopeViolationDepth: () -> TestResult
+testRigidScopeViolationDepth = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(t0) = evalInState(st0, typeZero) else! @Err(m) => fail(m) in
+  let @Ok(natRes) = evalInState(t0.state, Global("std:Nat", None))
+    else! @Err(m) => fail(m) in
+  let outerCtx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(natRes.state, natRes.val, outerCtx, None, Some("ret"))
+    else! @Err(e) => fail(e.message) in
+  let innerCtx = kernelExtendLocal(
+    outerCtx,
+    Some("s"),
+    natRes.val,
+    Erased,
+    Implicit,
+    None,
+    None
+  ) in
+  let rigidScopeToken = makeSemNeutralVar(0) in
+  let res = solveMeta(
+    fm.state,
+    fm.id,
+    rigidScopeToken,
+    innerCtx,
+    1,
+    None,
+    None
+  ) in
+  expectAll([
+    expectFalse(res.ok),
+    expectEq<String>(res.reason, "meta-scope-violation")
+  ])
+
+testRigidScopeViolationExplicitLevel: () -> TestResult
+testRigidScopeViolationExplicitLevel = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(natRes) = evalInState(st0, Global("std:Nat", None))
+    else! @Err(m) => fail(m) in
+  let ctx = kernelExtendLocal(
+    emptyKernelContext(),
+    Some("s"),
+    natRes.val,
+    Erased,
+    Implicit,
+    None,
+    None
+  ) in
+  let @Ok(fm) = freshMetaWithRigidLevels(
+    natRes.state,
+    natRes.val,
+    ctx,
+    [0],
+    None,
+    Some("rigid-scope")
+  )
+    else! @Err(e) => fail(e.message) in
+  let badRes = solveMeta(
+    fm.state,
+    fm.id,
+    makeSemNeutralVar(0),
+    ctx,
+    1,
+    None,
+    None
+  ) in
+  let @Ok(zVal) = evalInState(badRes.state, Global("std:Z", None))
+    else! @Err(m) => fail(m) in
+  let okRes = solveMeta(zVal.state, fm.id, zVal.val, ctx, 1, None, None) in
+  expectAll([
+    expectFalse(badRes.ok),
+    expectEq<String>(badRes.reason, "meta-scope-violation"),
+    expectTrue(okRes.ok)
+  ])
+
+testMillerPatternScopeViolation: () -> TestResult
+testMillerPatternScopeViolation = () =>
+  let fnTy = PiGroup([mkB("a", intTy)], intTy, False, Default, Default, None) in
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(fnTyRes) = evalInState(st0, fnTy) else! @Err(m) => fail(m) in
+  let @Ok(intRes) = evalInState(fnTyRes.state, intTy)
+    else! @Err(m) => fail(m) in
+  let emptyCtx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(intRes.state, fnTyRes.val, emptyCtx, None, Some("m"))
+    else! @Err(e) => fail(e.message) in
+  let ctxXY = kernelExtendLocal(
+    kernelExtendLocal(
+      emptyCtx,
+      Some("x"),
+      intRes.val,
+      Default,
+      Explicit,
+      None,
+      None
+    ),
+    Some("y"),
+    intRes.val,
+    Default,
+    Explicit,
+    None,
+    None
+  ) in
+  let res = trySolveMetaPattern(
+    fm.state,
+    fm.id,
+    [makeSemNeutralVar(0)],
+    makeSemNeutralVar(1),
+    ctxXY,
+    2,
+    None
+  ) in
+  expectAll([
+    expectFalse(res.ok),
+    expectEq<String>(res.reason, "meta-scope-violation")
+  ])
+
+testZonkingAndUnsolvedDetection: () -> TestResult
+testZonkingAndUnsolvedDetection = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(t0) = evalInState(st0, typeZero) else! @Err(m) => fail(m) in
+  let @Ok(intRes) = evalInState(t0.state, intTy) else! @Err(m) => fail(m) in
+  let ctx = emptyKernelContext() in
+  let @Ok(fm1) = freshMeta(intRes.state, t0.val, ctx, None, Some("z1"))
+    else! @Err(e) => fail(e.message) in
+  let @Ok(fm2) = freshMeta(fm1.state, t0.val, ctx, None, Some("z2"))
+    else! @Err(e) => fail(e.message) in
+  let u1 = solveMeta(fm2.state, fm1.id, intRes.val, ctx, 0, None, None) in
+  let termSolved = PiGroup(
+    [mkB("x", fm1.core)],
+    fm1.core,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let zOk = match (zonkCoreTerm(termSolved, u1.state, 0)) {
+    @Ok(@PiGroup(@[b], @Global("std:Int", _), _, _, _, _)) =>
+      match (b.type) {
+        @Global("std:Int", _) => True,
+        _ => False
+      },
+    _ => False
+  } in
+  let zFailCode = match (zonkCoreTerm(fm2.core, u1.state, 0)) {
+    @Err(e) => e.code,
+    @Ok(_) => "unexpected-ok"
+  } in
+  expectAll([
+    expectTrue(u1.ok),
+    expectTrue(zOk),
+    expectEq<String>(zFailCode, "unsolved-metavariable")
+  ])
+
+testInstantiateImplicitAndDefaultNumeric: () -> TestResult
+testInstantiateImplicitAndDefaultNumeric = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(t0) = evalInState(st0, typeZero) else! @Err(m) => fail(m) in
+  let polyPi = PiGroup(
+    [
+      makeBinder(Some("A"), typeZero, Erased, Implicit, NoneRole, None),
+      makeBinder(
+        Some("$pUnrestricted1"),
+        RecordType([], None),
+        Erased,
+        Implicit,
+        Dictionary("std:Unrestricted", [Var(0, None)]),
+        None
+      )
+    ],
+    PiGroup(
+      [mkB("x", Var(1, None))],
+      Var(2, None),
+      False,
+      Default,
+      Default,
+      None
+    ),
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let @Ok(piSem) = evalInState(t0.state, polyPi) else! @Err(m) => fail(m) in
+  let ctx = emptyKernelContext() in
+  let @Ok(inst) = instantiateImplicitBinders(
+    piSem.state,
+    ctx,
+    Global("test:dup", None),
+    piSem.val,
+    None
+  )
+    else! @Err(e) => fail(e.message) in
+  let @Ok(fmNum) = freshMeta(inst.state, t0.val, ctx, None, Some("numTy"))
+    else! @Err(e) => fail(e.message) in
+  let @Ok(fmLit) = freshMeta(
+    fmNum.state,
+    fmNum.value,
+    ctx,
+    None,
+    Some("numLit")
+  )
+    else! @Err(e) => fail(e.message) in
+  let stWithNum = addElabConstraint(
+    fmLit.state,
+    DefaultNumericConstraint(
+      fmNum.value,
+      42,
+      ctx,
+      0,
+      fmLit.id,
+      None,
+      OriginIntegerLiteral
+    )
+  ) in
+  let stOnlyNum = {
+    ...stWithNum,
+    constraints = [
+      DefaultNumericConstraint(
+        fmNum.value,
+        42,
+        ctx,
+        0,
+        fmLit.id,
+        None,
+        OriginIntegerLiteral
+      )
+    ]
+  } in
+  let @Ok(solved) = solveConstraints(stOnlyNum)
+    else! @Err(e) => fail(e.message) in
+  let defaultedToInt = match (zonkCoreTerm(fmNum.core, solved.state, 0)) {
+    @Ok(@Global("std:Int", _)) => True,
+    _ => False
+  } in
+  let litSolved = match (zonkCoreTerm(fmLit.core, solved.state, 0)) {
+    @Ok(@Literal(@IntVal(42), _)) => True,
+    _ => False
+  } in
+  expectAll([
+    expectEq<Int>(natToInt(lengthList(inst.dictMetas)), 1),
+    expectTrue(defaultedToInt),
+    expectTrue(litSolved)
+  ])
+
+testProofGoalSolvedByRefl: () -> TestResult
+testProofGoalSolvedByRefl = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let eqTerm = makeEqualTypeApplication(
+    intTy,
+    Literal(IntVal(7), None),
+    Literal(IntVal(7), None),
+    None
+  ) in
+  let @Ok(eqSem) = evalInState(st0, eqTerm) else! @Err(m) => fail(m) in
+  let ctx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(eqSem.state, eqSem.val, ctx, None, Some("prf"))
+    else! @Err(e) => fail(e.message) in
+  let st1 = addElabConstraint(
+    fm.state,
+    ProofConstraint(
+      eqSem.val,
+      ctx,
+      0,
+      fm.id,
+      [],
+      None,
+      None,
+      None,
+      None,
+      OriginProofGoal
+    )
+  ) in
+  let @Ok(solved) = solveConstraints(st1) else! @Err(e) => fail(e.message) in
+  let isRefl = match (zonkCoreTerm(fm.core, solved.state, 0)) {
+    @Ok(@CoreRefl(@Global("std:Int", _), @Literal(@IntVal(7), _), _)) => True,
+    _ => False
+  } in
+  expectTrue(isRefl)
+
+tests: List(Test) = [
+  suite(
+    "elaborate/meta",
+    [
+      test(
+        "persistent ElabState capture/restore backtracks meta solutions",
+        testPersistentBacktracking
+      ),
+      test(
+        "Miller-pattern unification solves ?m(x, y) = f(y, x)",
+        testMillerPatternUnification
+      ),
+      test("occurs check rejects cyclic meta solution", testOccursCheckReject),
+      test(
+        "rigid scope check rejects meta solved to inner scoped variable",
+        testRigidScopeViolationDepth
+      ),
+      test(
+        "explicit rigidLevels rejects forbidden level and accepts valid value",
+        testRigidScopeViolationExplicitLevel
+      ),
+      test(
+        "Miller-pattern rejects out-of-scope variable not in pattern args",
+        testMillerPatternScopeViolation
+      ),
+      test(
+        "zonking substitutes solved metas and rejects unsolved metas",
+        testZonkingAndUnsolvedDetection
+      ),
+      test(
+        "instantiateImplicitBinders and numeric defaulting to Int",
+        testInstantiateImplicitAndDefaultNumeric
+      ),
+      test(
+        "proof goal Equal(Int, 7, 7) solved by Refl",
+        testProofGoalSolvedByRefl
+      )
+    ]
+  )
+]
+
+export { tests }

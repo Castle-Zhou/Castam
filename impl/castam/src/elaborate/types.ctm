@@ -1,0 +1,2085 @@
+M = import("std:map")
+@{ Span, Diagnostic } = import("frontend/span")
+import impl "frontend/span"
+@{
+  MultKind,
+  Param,
+  PatParam,
+  CtorDecl,
+  SurfacePattern,
+  SurfaceItem,
+  SurfaceExpr,
+  exprSpan,
+  itemSpan
+} = import("frontend/ast")
+@{
+  boolTypeId,
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  Binder,
+  Key,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  makeBinder,
+  makeKey,
+  listLenInt,
+  listGetInt,
+  coreConstructorPayloadMultiplicity,
+  lookupCoreDef,
+  coreShift
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemVal,
+  EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
+  makeSemNeutralVar,
+  semEnvExtend
+} = import("core/value")
+import impl "core/value"
+@{
+  semChoiceConstructorSpecs,
+  findChoiceConstructorSpecByKey,
+  forceSem,
+  evalCore,
+  evalChoicePayloadTypes,
+  instantiatePiDomain,
+  instantiatePiResult,
+  readbackValue
+} = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  kernelExtendLocal,
+  kernelEvaluateType,
+  kernelPrimitiveType,
+  kernelCheckTypeTermGlobals,
+  kernelResolveChoiceValue
+} = import("core/context")
+@{ inferCore } = import("core/check")
+@{ McLeaf, mcJoinAll, mcCombine, mcTypeLeaves } = import("core/multiplicity")
+@{
+  ElabCtx,
+  UniqueConstructorEntry,
+  LexicalConstructorEntry,
+  EnsuresContract,
+  VerificationEvidenceEntry,
+  ConstraintOrigin,
+  Constraint,
+  ElabState,
+  ElabResult,
+  InferOut,
+  TypeOut,
+  ElabHooks,
+  elabErr,
+  elabFail,
+  stateWithEvalCtx,
+  lookupSurfaceGlobal,
+  lookupBuiltinTypeName,
+  elabCtxLookup,
+  lookupUniqueConstructor,
+  registerUniqueConstructor,
+  addElabConstraint,
+  strMember
+} = import("elaborate/state")
+@{ freshMeta, metaSemanticValue, safeEvaluateCore } = import("elaborate/meta")
+@{
+  coreCallHeadCanonicalId,
+  coreAppSpineParts,
+  buildCoreAppSpine,
+  defaultPendingConstraint,
+  resolveReadyConstraints
+} = import("elaborate/solver")
+@{
+  BinderAnnotOut,
+  ImplicitBindersOut,
+  multKindToCore,
+  annotationMultiplicityCore,
+  elaborateTypeAnnotWithHooks,
+  elaborateBinderAnnotWithHooks,
+  elaborateImplicitConstraintBinders
+} = import("elaborate/interface")
+
+elaboratePrimitiveType: (ElabState, String) -> ElabResult(SemVal)
+elaboratePrimitiveType = (state, name) =>
+  let @Ok(r) = kernelPrimitiveType(state.evalCtx, name)
+    else! @Err(e) => Err(e) in
+  Ok({ value = r.value, state = stateWithEvalCtx(state, r.ctx) })
+
+elaborateBoolType: ElabState -> ElabResult(SemVal)
+elaborateBoolType = state => elaboratePrimitiveType(state, boolTypeId)
+
+elaborateBoolConstructor: (Bool, Maybe(Span)) -> CoreTerm
+elaborateBoolConstructor = (value, span) =>
+  Constructor(
+    Global(boolTypeId, span),
+    if value then trueCtorName else falseCtorName,
+    Some(if value then trueCtorUid else falseCtorUid),
+    [],
+    span
+  )
+
+freshChoiceId: ElabState -> { id: String, state: ElabState }
+freshChoiceId = state =>
+  let next = state.choiceCounter + 1 in
+  { id = "$choice" + show(next), state = { ...state, choiceCounter = next } }
+
+wrapAnnotationTypeCore: (CoreTerm, Multiplicity, Maybe(Span)) -> CoreTerm
+wrapAnnotationTypeCore = (core, mult, span) =>
+  if mult == Default then
+    core
+  else
+    match (core) {
+      @PiGroup(_, _, _, _, _, _) => annotationMultiplicityCore(core, mult),
+      _ => MultiplicityType(mult, core, span)
+    }
+
+tryDefaultAnyTypeLitLoop: (ElabState, List(Constraint)) -> {
+  defaulted: Bool,
+  state: ElabState
+}
+tryDefaultAnyTypeLitLoop <- (state, cs) =>
+  match (cs) {
+    @[] => { defaulted = False, state = state },
+    @[c, ...rest] =>
+      let r = defaultPendingConstraint(state, c) in
+      if r.defaulted then r else tryDefaultAnyTypeLitLoop(r.state, rest)
+  }
+
+resolveSurfaceTypeLitLoop: (ElabState, Int) -> ElabState
+resolveSurfaceTypeLitLoop <- (state, fuel) =>
+  let st1 = resolveReadyConstraints(state) in
+  if fuel <= 0 then
+    st1
+  else
+    let defRes = tryDefaultAnyTypeLitLoop(st1, st1.constraints) in
+    if defRes.defaulted then
+      resolveSurfaceTypeLitLoop(defRes.state, fuel - 1)
+    else
+      resolveReadyConstraints(defRes.state)
+
+elaborateSurfaceType: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+  ElabResult(TypeOut)
+elaborateSurfaceType = (hooks, state, ctx, surface) =>
+  let @Ok(inf) = hooks.elaborateInfer(state, ctx, surface)
+    else! @Err(e) => Err(e) in
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (
+    forceSem(inf.state.evalCtx, inf.value.type)
+  ) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = inf.value.type, ctx = inf.state.evalCtx }
+  } in
+  let st1 = stateWithEvalCtx(inf.state, fRes.ctx) in
+  let isTypeOrMeta = match (fRes.val) {
+    @SemUniverse(_, _, _, _) => True,
+    @SemMeta(_, _, _, _) => True,
+    _ => False
+  } in
+  if !isTypeOrMeta then
+    elabFail<TypeOut>(
+      st1,
+      "not-a-type",
+      "expression is not a type",
+      Some(exprSpan(surface))
+    )
+  else
+    let st2 = resolveSurfaceTypeLitLoop(st1, 32) in
+    let allowedIds: List(String) = match (st2.currentDefinitionId) {
+      @Some(id) => [id],
+      @None => []
+    } in
+    let @Ok(_) = kernelCheckTypeTermGlobals(
+      st2.evalCtx,
+      inf.value.core,
+      Some(st2.evalCtx.globals),
+      allowedIds
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(ev) = kernelEvaluateType(st2.evalCtx, ctx, inf.value.core)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = { core = inf.value.core, semantic = ev.value },
+      state = stateWithEvalCtx(st2, ev.ctx)
+    })
+
+elaborateSurfaceTypeAnnotation: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+  ElabResult(BinderAnnotOut)
+elaborateSurfaceTypeAnnotation = (hooks, state, ctx, annotation) =>
+  elaborateTypeAnnotWithHooks(hooks, state, ctx, annotation)
+
+elaborateBinderAnnotation: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+  ElabResult(BinderAnnotOut)
+elaborateBinderAnnotation = (hooks, state, ctx, annotation) =>
+  elaborateBinderAnnotWithHooks(hooks, state, ctx, annotation)
+
+elaborateSurfaceTotal: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SurfaceExpr,
+  Maybe(Span)
+) -> ElabResult(InferOut)
+elaborateSurfaceTotal = (hooks, state, ctx, inner, span) =>
+  let @Ok(tyRes) = elaborateSurfaceType(hooks, state, ctx, inner)
+    else! @Err(e) => Err(e) in
+  match (tyRes.value.core) {
+    @PiGroup(bs, res, _, resMult, mult, sp) =>
+      let totCore = PiGroup(bs, res, True, resMult, mult, sp) in
+      let @Ok(inf) = inferCore(tyRes.state.evalCtx, ctx, totCore)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { core = totCore, type = inf.value },
+        state = stateWithEvalCtx(tyRes.state, inf.ctx)
+      }),
+    _ =>
+      elabFail<InferOut>(
+        tyRes.state,
+        "not-a-total-type",
+        "total annotation requires a function type",
+        span
+      )
+  }
+
+elaborateImplicitTypeParamsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(PatParam),
+  List(String),
+  List(Binder)
+) -> ElabResult(ImplicitBindersOut)
+elaborateImplicitTypeParamsLoop <- (
+  hooks,
+  state,
+  curCtx,
+  params,
+  seen,
+  revBinders
+) =>
+  match (params) {
+    @[] =>
+      Ok({
+        value = { binders = reverse<Binder>(revBinders), context = curCtx },
+        state = state
+      }),
+    @[p, ...rest] =>
+      let sp = Some(p.span) in
+      match (p.pattern) {
+        @PVar(name, _) =>
+          if strMember(name, seen) then
+            elabFail<ImplicitBindersOut>(
+              state,
+              "duplicate-binding",
+              "duplicate implicit parameter " + name,
+              sp
+            )
+          else
+            match (p.annotation) {
+              @None =>
+                elabFail<ImplicitBindersOut>(
+                  state,
+                  "missing-annotation",
+                  "implicit parameter requires a type annotation",
+                  sp
+                ),
+              @Some(annExpr) =>
+                let @Ok(ann) = elaborateBinderAnnotation(
+                  hooks,
+                  state,
+                  curCtx,
+                  annExpr
+                )
+                  else! @Err(e) => Err(e) in
+                let effMult = if ann.value.erased then
+                  Erased
+                else
+                  ann.value.multiplicity in
+                let binder = makeBinder(
+                  Some(name),
+                  ann.value.core,
+                  effMult,
+                  Implicit,
+                  NoneRole,
+                  sp
+                ) in
+                let nextCtx = kernelExtendLocal(
+                  curCtx,
+                  Some(name),
+                  ann.value.semantic,
+                  effMult,
+                  Implicit,
+                  None,
+                  sp
+                ) in
+                elaborateImplicitTypeParamsLoop(
+                  hooks,
+                  ann.state,
+                  nextCtx,
+                  rest,
+                  [name, ...seen],
+                  [binder, ...revBinders]
+                )
+            },
+        _ =>
+          elabFail<ImplicitBindersOut>(
+            state,
+            "unsupported-pattern",
+            "implicit parameter patterns are not supported here",
+            sp
+          )
+      }
+  }
+
+elaborateSurfaceImplicitBinders: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(PatParam),
+  List(SurfaceExpr)
+) -> ElabResult(ImplicitBindersOut)
+elaborateSurfaceImplicitBinders = (
+  hooks,
+  state,
+  ctx,
+  implParams,
+  implConstraints
+) =>
+  let @Ok(pRes) = elaborateImplicitTypeParamsLoop(
+    hooks,
+    state,
+    ctx,
+    implParams,
+    [],
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(cRes) = elaborateImplicitConstraintBinders(
+    hooks,
+    pRes.state,
+    pRes.value.context,
+    implConstraints
+  )
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = {
+      binders = appendList<Binder>(pRes.value.binders, cRes.value.binders),
+      context = cRes.value.context
+    },
+    state = cRes.state
+  })
+
+elaborateExplicitParamsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(Param),
+  List(String),
+  List(Binder)
+) -> ElabResult(ImplicitBindersOut)
+elaborateExplicitParamsLoop <- (
+  hooks,
+  state,
+  curCtx,
+  params,
+  seen,
+  revBinders
+) =>
+  match (params) {
+    @[] =>
+      Ok({
+        value = { binders = reverse<Binder>(revBinders), context = curCtx },
+        state = state
+      }),
+    @[p, ...rest] =>
+      let sp = Some(p.span) in
+      let dup = match (p.name) {
+        @Some(n) => strMember(n, seen),
+        @None => False
+      } in
+      if dup then
+        let nStr = match (p.name) {
+          @Some(n) => n,
+          @None => ""
+        } in
+        elabFail<ImplicitBindersOut>(
+          state,
+          "duplicate-binding",
+          "duplicate parameter name " + nStr,
+          sp
+        )
+      else
+        let @Ok(ann) = elaborateBinderAnnotation(
+          hooks,
+          state,
+          curCtx,
+          p.annotation
+        )
+          else! @Err(e) => Err(e) in
+        let effMult = if ann.value.erased then
+          Erased
+        else
+          ann.value.multiplicity in
+        let binder = makeBinder(
+          p.name,
+          ann.value.core,
+          effMult,
+          Explicit,
+          NoneRole,
+          sp
+        ) in
+        let nextCtx = kernelExtendLocal(
+          curCtx,
+          p.name,
+          ann.value.semantic,
+          effMult,
+          Explicit,
+          None,
+          sp
+        ) in
+        let nextSeen = match (p.name) {
+          @Some(n) => [n, ...seen],
+          @None => seen
+        } in
+        elaborateExplicitParamsLoop(
+          hooks,
+          ann.state,
+          nextCtx,
+          rest,
+          nextSeen,
+          [binder, ...revBinders]
+        )
+  }
+
+elaborateExplicitFunctionTypeCore: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(Param),
+  SurfaceExpr,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateExplicitFunctionTypeCore = (
+  hooks,
+  state,
+  ctx,
+  params,
+  resultExpr,
+  span
+) =>
+  let @Ok(pRes) = elaborateExplicitParamsLoop(hooks, state, ctx, params, [], [])
+    else! @Err(e) => Err(e) in
+  let @Ok(resAnn) = elaborateSurfaceTypeAnnotation(
+    hooks,
+    pRes.state,
+    pRes.value.context,
+    resultExpr
+  )
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = PiGroup(
+      pRes.value.binders,
+      annotationMultiplicityCore(resAnn.value.core, resAnn.value.multiplicity),
+      False,
+      resAnn.value.multiplicity,
+      Default,
+      span
+    ),
+    state = resAnn.state
+  })
+
+elaborateFunctionTypeCore: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(PatParam),
+  List(SurfaceExpr),
+  List(Param),
+  SurfaceExpr,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateFunctionTypeCore = (
+  hooks,
+  state,
+  ctx,
+  implParams,
+  implConstraints,
+  params,
+  resultExpr,
+  span
+) =>
+  let hasImplicit = match (implParams) {
+    @[] =>
+      match (implConstraints) {
+        @[] => False,
+        _ => True
+      },
+    _ => True
+  } in
+  if !hasImplicit then
+    elaborateExplicitFunctionTypeCore(
+      hooks,
+      state,
+      ctx,
+      params,
+      resultExpr,
+      span
+    )
+  else
+    let @Ok(impRes) = elaborateSurfaceImplicitBinders(
+      hooks,
+      state,
+      ctx,
+      implParams,
+      implConstraints
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(expRes) = elaborateExplicitFunctionTypeCore(
+      hooks,
+      impRes.state,
+      impRes.value.context,
+      params,
+      resultExpr,
+      span
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = PiGroup(
+        impRes.value.binders,
+        expRes.value,
+        False,
+        Default,
+        Default,
+        span
+      ),
+      state = expRes.state
+    })
+
+elaborateRecTypeKeysLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceItem),
+  List(String),
+  List(Key),
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateRecTypeKeysLoop <- (
+  hooks,
+  state,
+  curCtx,
+  keys,
+  seen,
+  revFields,
+  span
+) =>
+  match (keys) {
+    @[] =>
+      Ok({ value = RecordType(reverse<Key>(revFields), span), state = state }),
+    @[item, ...rest] =>
+      let sp = Some(itemSpan(item)) in
+      match (item) {
+        @ItemSignature(name, annExpr, _) =>
+          if strMember(name, seen) then
+            elabFail<CoreTerm>(
+              state,
+              "duplicate-field",
+              "duplicate record field " + name,
+              sp
+            )
+          else
+            let @Ok(ann) = elaborateBinderAnnotation(
+              hooks,
+              state,
+              curCtx,
+              annExpr
+            )
+              else! @Err(e) => Err(e) in
+            let effMult = if ann.value.erased then
+              Erased
+            else
+              ann.value.multiplicity in
+            let field = makeKey(name, ann.value.core, effMult, sp) in
+            let nextCtx = kernelExtendLocal(
+              curCtx,
+              Some(name),
+              ann.value.semantic,
+              effMult,
+              Explicit,
+              None,
+              sp
+            ) in
+            elaborateRecTypeKeysLoop(
+              hooks,
+              ann.state,
+              nextCtx,
+              rest,
+              [name, ...seen],
+              [field, ...revFields],
+              span
+            ),
+        _ =>
+          elabFail<CoreTerm>(
+            state,
+            "unsupported-syntax",
+            "record type fields must be signatures",
+            sp
+          )
+      }
+  }
+
+elaborateCombinationTypeCore: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceItem),
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateCombinationTypeCore = (hooks, state, ctx, keys, span) =>
+  elaborateRecTypeKeysLoop(hooks, state, ctx, keys, [], [], span)
+
+PayloadElabEntry = {
+  core: CoreTerm,
+  multiplicity: Multiplicity,
+  semantic: SemVal
+}
+
+elaboratePayloadTypesLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  List(PayloadElabEntry)
+) -> ElabResult(List(PayloadElabEntry))
+elaboratePayloadTypesLoop <- (hooks, state, ctx, payloads, revAcc) =>
+  match (payloads) {
+    @[] => Ok({ value = reverse<PayloadElabEntry>(revAcc), state = state }),
+    @[p, ...rest] =>
+      let @Ok(ann) = elaborateSurfaceTypeAnnotation(hooks, state, ctx, p)
+        else! @Err(e) => Err(e) in
+      let entry: PayloadElabEntry = {
+        core = annotationMultiplicityCore(
+          ann.value.core,
+          ann.value.multiplicity
+        ),
+        multiplicity = ann.value.multiplicity,
+        semantic = ann.value.semantic
+      } in
+      elaboratePayloadTypesLoop(hooks, ann.state, ctx, rest, [entry, ...revAcc])
+  }
+
+checkDupPayloadNamesLoop: (
+  ElabState,
+  List(Maybe(String)),
+  List(String),
+  Maybe(Span)
+) -> Result(Unit, Diagnostic)
+checkDupPayloadNamesLoop <- (state, names, seen, span) =>
+  match (names) {
+    @[] => Ok({}),
+    @[opt, ...rest] =>
+      match (opt) {
+        @Some(n) =>
+          if n == "" then
+            checkDupPayloadNamesLoop(state, rest, seen, span)
+          else if strMember(n, seen) then
+            Err(
+              elabErr(
+                "duplicate-binding",
+                "duplicate constructor parameter name " + n,
+                span,
+                state.diagnosticPath
+              )
+            )
+          else
+            checkDupPayloadNamesLoop(state, rest, [n, ...seen], span),
+        @None => checkDupPayloadNamesLoop(state, rest, seen, span)
+      }
+  }
+
+extendProofCtxPayloadsLoop: (
+  ElabCtx,
+  List(PayloadElabEntry),
+  List(Maybe(String)),
+  Int,
+  Maybe(Span)
+) -> ElabCtx
+extendProofCtxPayloadsLoop <- (ctx, entries, names, idx, span) =>
+  match (entries) {
+    @[] => ctx,
+    @[e, ...rest] =>
+      let pName = match (listGetInt<Maybe(String)>(names, idx)) {
+        @Some(@Some(n)) => if n != "" then n else "$payload" + show(idx),
+        _ => "$payload" + show(idx)
+      } in
+      let isUniv = match (e.semantic) {
+        @SemUniverse(_, _, _, _) => True,
+        _ => False
+      } in
+      let effMult = if e.multiplicity == Erased || isUniv then
+        Erased
+      else
+        e.multiplicity in
+      let nextCtx = kernelExtendLocal(
+        ctx,
+        Some(pName),
+        e.semantic,
+        effMult,
+        Explicit,
+        None,
+        span
+      ) in
+      extendProofCtxPayloadsLoop(nextCtx, rest, names, idx + 1, span)
+  }
+
+elaborateProofBindersLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  Int,
+  List(Binder)
+) -> ElabResult(List(Binder))
+elaborateProofBindersLoop <- (hooks, state, proofCtx, proofExprs, j, revAcc) =>
+  match (proofExprs) {
+    @[] => Ok({ value = reverse<Binder>(revAcc), state = state }),
+    @[pSurf, ...rest] =>
+      let sp = Some(exprSpan(pSurf)) in
+      let @Ok(ann) = elaborateSurfaceTypeAnnotation(
+        hooks,
+        state,
+        proofCtx,
+        pSurf
+      )
+        else! @Err(e) => Err(e) in
+      let bName = "$proof" + show(j) in
+      let binder = makeBinder(
+        Some(bName),
+        ann.value.core,
+        Erased,
+        Implicit,
+        NoneRole,
+        sp
+      ) in
+      let nextCtx = kernelExtendLocal(
+        proofCtx,
+        Some(bName),
+        ann.value.semantic,
+        Erased,
+        Implicit,
+        None,
+        sp
+      ) in
+      elaborateProofBindersLoop(
+        hooks,
+        ann.state,
+        nextCtx,
+        rest,
+        j + 1,
+        [binder, ...revAcc]
+      )
+  }
+
+PendingUniqueCtor = { name: String, uniqueId: String, span: Maybe(Span) }
+
+registerPendingUniqueCtorsLoop: (ElabState, String, List(PendingUniqueCtor)) ->
+  Result(ElabState, Diagnostic)
+registerPendingUniqueCtorsLoop <- (state, defId, entries) =>
+  match (entries) {
+    @[] => Ok(state),
+    @[e, ...rest] =>
+      let @Ok(r) = registerUniqueConstructor(
+        state,
+        e.name,
+        defId,
+        e.uniqueId,
+        e.span
+      )
+        else! @Err(err) => Err(err) in
+      registerPendingUniqueCtorsLoop(r.state, defId, rest)
+  }
+
+elaborateChoiceCtorsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  String,
+  List(CtorDecl),
+  List(String),
+  List(ConstructorSpec),
+  List(PendingUniqueCtor)
+) -> ElabResult({
+    specs: List(ConstructorSpec),
+    uniques: List(PendingUniqueCtor)
+  })
+elaborateChoiceCtorsLoop <- (
+  hooks,
+  state,
+  ctx,
+  ownerId,
+  ctors,
+  seen,
+  revSpecs,
+  revUniques
+) =>
+  match (ctors) {
+    @[] =>
+      Ok({
+        value = {
+          specs = reverse<ConstructorSpec>(revSpecs),
+          uniques = reverse<PendingUniqueCtor>(revUniques)
+        },
+        state = state
+      }),
+    @[ctor, ...rest] =>
+      let sp = Some(ctor.span) in
+      if strMember(ctor.name, seen) then
+        elabFail<
+          { specs: List(ConstructorSpec), uniques: List(PendingUniqueCtor) }
+        >(
+          state,
+          "duplicate-constructor",
+          "duplicate constructor name " + ctor.name,
+          sp
+        )
+      else
+        let @Ok(_) = checkDupPayloadNamesLoop(state, ctor.payloadNames, [], sp)
+          else! @Err(e) => Err(e) in
+        let @Ok(payRes) = elaboratePayloadTypesLoop(
+          hooks,
+          state,
+          ctx,
+          ctor.payloadTypes,
+          []
+        )
+          else! @Err(e) => Err(e) in
+        let proofMatch: ElabResult(List(Binder)) = match (ctor.proofTypes) {
+          @[] => Ok({ value = [], state = payRes.state }),
+          proofExprs =>
+            let proofCtx = extendProofCtxPayloadsLoop(
+              ctx,
+              payRes.value,
+              ctor.payloadNames,
+              0,
+              sp
+            ) in
+            elaborateProofBindersLoop(
+              hooks,
+              payRes.state,
+              proofCtx,
+              proofExprs,
+              0,
+              []
+            )
+        } in
+        let @Ok(proofRes) = proofMatch else! @Err(e) => Err(e) in
+        let uidOpt = if ctor.unique then
+          Some(ownerId + ":ctor:" + ctor.name)
+        else
+          None in
+        let spec: ConstructorSpec = {
+          name = ctor.name,
+          uniqueId = uidOpt,
+          payloadTypes = mapList<PayloadElabEntry, CoreTerm>(
+            payRes.value,
+            e => e.core
+          ),
+          payloadMultiplicities = mapList<PayloadElabEntry, Multiplicity>(
+            payRes.value,
+            e => e.multiplicity
+          ),
+          payloadNames = ctor.payloadNames,
+          proofBinders = proofRes.value,
+          span = sp
+        } in
+        let nextUniques = match (uidOpt) {
+          @Some(uid) => [
+            { name = ctor.name, uniqueId = uid, span = sp },
+            ...revUniques
+          ],
+          @None => revUniques
+        } in
+        elaborateChoiceCtorsLoop(
+          hooks,
+          proofRes.state,
+          ctx,
+          ownerId,
+          rest,
+          [ctor.name, ...seen],
+          [spec, ...revSpecs],
+          nextUniques
+        )
+  }
+
+elaborateChoiceType: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(CtorDecl),
+  Maybe(String),
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateChoiceType = (hooks, state, ctx, ctors, nominalId, span) =>
+  let ownerRes: {
+    id: String,
+    state: ElabState
+  } = match (state.currentDefinitionId) {
+    @Some(did) => { id = did, state = state },
+    @None =>
+      match (nominalId) {
+        @Some(nid) => { id = nid, state = state },
+        @None => freshChoiceId(state)
+      }
+  } in
+  let @Ok(cRes) = elaborateChoiceCtorsLoop(
+    hooks,
+    ownerRes.state,
+    ctx,
+    ownerRes.id,
+    ctors,
+    [],
+    [],
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let core = Choice(nominalId, cRes.value.specs, span) in
+  let @Ok(finalState) = match (cRes.state.currentDefinitionId) {
+    @Some(defId) =>
+      registerPendingUniqueCtorsLoop(cRes.state, defId, cRes.value.uniques),
+    @None => Ok(cRes.state)
+  }
+    else! @Err(e) => Err(e) in
+  Ok({ value = core, state = finalState })
+
+elaborateNewtypeType: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SurfaceExpr,
+  Maybe(String),
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateNewtypeType = (hooks, state, ctx, inner, nominalId, span) =>
+  match (inner) {
+    @EChoice(ctors, chSpan) =>
+      let nomId = match (nominalId) {
+        @Some(_) => nominalId,
+        @None => state.currentDefinitionId
+      } in
+      let @Ok(chRes) = elaborateChoiceType(
+        hooks,
+        state,
+        ctx,
+        ctors,
+        nomId,
+        Some(chSpan)
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = Newtype(nomId, chRes.value, span), state = chRes.state }),
+    _ =>
+      let @Ok(tyRes) = elaborateSurfaceType(hooks, state, ctx, inner)
+        else! @Err(e) => Err(e) in
+      let nomId = match (nominalId) {
+        @Some(_) => nominalId,
+        @None => tyRes.state.currentDefinitionId
+      } in
+      Ok({
+        value = Newtype(nomId, tyRes.value.core, span),
+        state = tyRes.state
+      })
+  }
+
+surfaceNewtypeChoiceP: SurfaceExpr -> Bool
+surfaceNewtypeChoiceP <- expr =>
+  match (expr) {
+    @ENewtype(inner, _) =>
+      match (inner) {
+        @EChoice(_, _) => True,
+        _ => surfaceNewtypeChoiceP(inner)
+      },
+    _ => False
+  }
+
+surfaceNewtypeChoiceExpressionP: SurfaceExpr -> Bool
+surfaceNewtypeChoiceExpressionP <- expr =>
+  if surfaceNewtypeChoiceP(expr) then
+    True
+  else
+    match (expr) {
+      @ELam(_, _, _, _, body, _, _) => surfaceNewtypeChoiceExpressionP(body),
+      _ => False
+    }
+
+surfaceChoiceTypeExpressionP: SurfaceExpr -> Bool
+surfaceChoiceTypeExpressionP <- expr =>
+  match (expr) {
+    @EChoice(_, _) => True,
+    @ENewtype(_, _) => surfaceNewtypeChoiceP(expr),
+    @ELam(@[], @[], _, _, body, _, _) => surfaceChoiceTypeExpressionP(body),
+    _ => False
+  }
+
+surfaceNominalExpressionP: SurfaceExpr -> Bool
+surfaceNominalExpressionP <- expr =>
+  match (expr) {
+    @ENewtype(_, _) => True,
+    @ELam(@[], @[], _, _, body, _, _) => surfaceNominalExpressionP(body),
+    _ => False
+  }
+
+coreChoiceTypeExpressionP: CoreTerm -> Bool
+coreChoiceTypeExpressionP <- term =>
+  match (term) {
+    @Choice(_, _, _) => True,
+    @LamGroup(_, body, _) => coreChoiceTypeExpressionP(body),
+    _ => False
+  }
+
+setCoreChoiceExpressionNominalId: (CoreTerm, String) -> CoreTerm
+setCoreChoiceExpressionNominalId <- (term, id) =>
+  match (term) {
+    @Choice(_, specs, sp) => Choice(Some(id), specs, sp),
+    @LamGroup(bs, body, sp) =>
+      LamGroup(bs, setCoreChoiceExpressionNominalId(body, id), sp),
+    _ => term
+  }
+
+elaborateRecChoiceParamsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(PatParam),
+  List(String),
+  List(Binder)
+) -> ElabResult(ImplicitBindersOut)
+elaborateRecChoiceParamsLoop <- (
+  hooks,
+  state,
+  curCtx,
+  params,
+  seen,
+  revBinders
+) =>
+  match (params) {
+    @[] =>
+      Ok({
+        value = { binders = reverse<Binder>(revBinders), context = curCtx },
+        state = state
+      }),
+    @[p, ...rest] =>
+      let sp = Some(p.span) in
+      match (p.pattern) {
+        @PVar(name, _) =>
+          if strMember(name, seen) then
+            elabFail<ImplicitBindersOut>(
+              state,
+              "duplicate-binding",
+              "duplicate type parameter " + name,
+              sp
+            )
+          else
+            match (p.annotation) {
+              @None =>
+                elabFail<ImplicitBindersOut>(
+                  state,
+                  "missing-annotation",
+                  "recursive type parameter requires an annotation",
+                  sp
+                ),
+              @Some(annExpr) =>
+                let @Ok(ann) = elaborateBinderAnnotation(
+                  hooks,
+                  state,
+                  curCtx,
+                  annExpr
+                )
+                  else! @Err(e) => Err(e) in
+                let effMult = if ann.value.erased then
+                  Erased
+                else
+                  ann.value.multiplicity in
+                let binder = makeBinder(
+                  Some(name),
+                  ann.value.core,
+                  effMult,
+                  Explicit,
+                  NoneRole,
+                  sp
+                ) in
+                let nextCtx = kernelExtendLocal(
+                  curCtx,
+                  Some(name),
+                  ann.value.semantic,
+                  effMult,
+                  Explicit,
+                  None,
+                  sp
+                ) in
+                elaborateRecChoiceParamsLoop(
+                  hooks,
+                  ann.state,
+                  nextCtx,
+                  rest,
+                  [name, ...seen],
+                  [binder, ...revBinders]
+                )
+            },
+        _ =>
+          elabFail<ImplicitBindersOut>(
+            state,
+            "unsupported-pattern",
+            "recursive type parameters must be variables",
+            sp
+          )
+      }
+  }
+
+elaborateRecursiveChoiceSignature: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SurfaceExpr
+) -> ElabResult(CoreTerm)
+elaborateRecursiveChoiceSignature <- (hooks, state, ctx, surface) =>
+  if surfaceNewtypeChoiceP(surface) then
+    Ok({ value = Universe(Global("std:Z", None), None), state = state })
+  else
+    match (surface) {
+      @EChoice(_, _) =>
+        Ok({ value = Universe(Global("std:Z", None), None), state = state }),
+      @ELam(_, _, params, _, body, _, sp) =>
+        let @Ok(pRes) = elaborateRecChoiceParamsLoop(
+          hooks,
+          state,
+          ctx,
+          params,
+          [],
+          []
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(resRes) = elaborateRecursiveChoiceSignature(
+          hooks,
+          pRes.state,
+          pRes.value.context,
+          body
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = PiGroup(
+            pRes.value.binders,
+            resRes.value,
+            False,
+            Default,
+            Default,
+            Some(sp)
+          ),
+          state = resRes.state
+        }),
+      _ =>
+        elabFail<CoreTerm>(
+          state,
+          "invalid-choice-definition",
+          "recursive choice definition must return a choice",
+          Some(exprSpan(surface))
+        )
+    }
+
+eqIntListLocal: (List(Int), List(Int)) -> Bool
+eqIntListLocal <- (ls, rs) =>
+  match (ls) {
+    @[] =>
+      match (rs) {
+        @[] => True,
+        _ => False
+      },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => False,
+        @[r, ...rrest] => if l == r then eqIntListLocal(lrest, rrest) else False
+      }
+  }
+
+recordVerificationEvidenceForAppCore: (
+  ElabState,
+  ElabCtx,
+  CoreTerm,
+  Maybe(Span)
+) -> ElabState
+recordVerificationEvidenceForAppCore = (state, ctx, appCore, span) =>
+  match (state.ensuresContracts) {
+    @[] => state,
+    contracts =>
+      let parts = coreAppSpineParts(appCore) in
+      match (coreCallHeadCanonicalId(state.evalCtx.globals, parts.head)) {
+        @None => state,
+        @Some(canonId) =>
+          let arities = mapList<List(CoreTerm), Int>(
+            parts.groups,
+            g => listLenInt<CoreTerm>(g)
+          ) in
+          let depth = ctx.depth in
+          let added = foldr<EnsuresContract, List(VerificationEvidenceEntry)>(
+            contracts,
+            state.verificationEvidence,
+            (c, acc) =>
+              if c.targetId == canonId
+                && eqIntListLocal(c.groupArities, arities) then
+                let call = buildCoreAppSpine(
+                  Global(c.companionId, span),
+                  parts.groups,
+                  span
+                ) in
+                [{ depth = depth, companionCall = call, span = span }, ...acc]
+              else
+                acc
+          ) in
+          { ...state, verificationEvidence = added }
+      }
+  }
+
+snapshotVerificationEvidence: (ElabState, Int) -> List(CoreTerm)
+snapshotVerificationEvidence = (state, targetDepth) =>
+  foldr<VerificationEvidenceEntry, List(CoreTerm)>(
+    state.verificationEvidence,
+    [],
+    (entry, acc) =>
+      if entry.depth <= targetDepth then
+        let shift = targetDepth - entry.depth in
+        let shifted = if shift > 0 then
+          coreShift(entry.companionCall, shift, 0)
+        else
+          entry.companionCall in
+        [shifted, ...acc]
+      else
+        acc
+  )
+
+evalRuntimeCoresSafeLoop: (ElabState, ElabCtx, List(CoreTerm)) -> {
+  values: List(SemVal),
+  state: ElabState
+}
+evalRuntimeCoresSafeLoop <- (state, ctx, cores) =>
+  match (cores) {
+    @[] => { values = [], state = state },
+    @[c, ...rest] =>
+      let r1 = safeEvaluateCore(state, c, ctx) in
+      let r2 = evalRuntimeCoresSafeLoop(r1.state, ctx, rest) in
+      { values = [r1.value, ...r2.values], state = r2.state }
+  }
+
+elaborateCtorProofBindersLoop: (
+  ElabState,
+  ElabCtx,
+  List(Binder),
+  List(SemVal),
+  List(CoreTerm),
+  String,
+  Maybe(Span)
+) -> ElabResult(List(CoreTerm))
+elaborateCtorProofBindersLoop <- (
+  state,
+  ctx,
+  pbs,
+  proofEnv,
+  evidence,
+  ctorName,
+  span
+) =>
+  match (pbs) {
+    @[] => Ok({ value = [], state = state }),
+    @[pb, ...rest] =>
+      let @Ok(ev) = evalCore(state.evalCtx, pb.type, proofEnv)
+        else! @Err(e) => Err(e) in
+      let @Ok(f) = forceSem(ev.ctx, ev.value) else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(state, f.ctx) in
+      let @Ok(fm) = freshMeta(st1, f.value, ctx, span, Some("proof-goal"))
+        else! @Err(e) => Err(e) in
+      let constraint = ProofConstraint(
+        f.value,
+        ctx,
+        ctx.depth,
+        fm.id,
+        evidence,
+        Some(ctorName),
+        None,
+        None,
+        span,
+        OriginProofGoal
+      ) in
+      let st2 = addElabConstraint(fm.state, constraint) in
+      let nextEnv = semEnvExtend(proofEnv, [metaSemanticValue(fm.id, span)]) in
+      let @Ok(tail) = elaborateCtorProofBindersLoop(
+        st2,
+        ctx,
+        rest,
+        nextEnv,
+        evidence,
+        ctorName,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = [fm.core, ...tail.value], state = tail.state })
+  }
+
+elaborateConstructorProofArguments: (
+  ElabState,
+  ElabCtx,
+  SemVal,
+  ConstructorSpec,
+  List(CoreTerm),
+  Maybe(Span)
+) -> ElabResult(List(CoreTerm))
+elaborateConstructorProofArguments = (
+  state,
+  ctx,
+  choiceType,
+  spec,
+  runtimeCores,
+  span
+) =>
+  match (spec.proofBinders) {
+    @[] => Ok({ value = [], state = state }),
+    pbs =>
+      match (choiceType) {
+        @SemChoiceType(_, cEnv, cGlobals, _, _, _) =>
+          let evidence = snapshotVerificationEvidence(state, ctx.depth) in
+          let rtEv = evalRuntimeCoresSafeLoop(state, ctx, runtimeCores) in
+          let proofEnv = semEnvExtend(cEnv, rtEv.values) in
+          let innerEval = enterCapturedGlobals(rtEv.state.evalCtx, cGlobals) in
+          let stIn = stateWithEvalCtx(rtEv.state, innerEval) in
+          let @Ok(pRes) = elaborateCtorProofBindersLoop(
+            stIn,
+            ctx,
+            pbs,
+            proofEnv,
+            evidence,
+            spec.name,
+            span
+          )
+            else! @Err(e) => Err(e) in
+          let stOut = stateWithEvalCtx(
+            pRes.state,
+            exitCapturedGlobals(rtEv.state.evalCtx, pRes.state.evalCtx)
+          ) in
+          let stSolved = resolveReadyConstraints(stOut) in
+          Ok({ value = pRes.value, state = stSolved }),
+        _ => Ok({ value = [], state = state })
+      }
+  }
+
+instantiateChoiceOwnerBindersLoop: (
+  ElabState,
+  ElabCtx,
+  List(Binder),
+  List(SemVal),
+  List(CoreTerm),
+  List(SemVal),
+  Maybe(Span)
+) -> ElabResult({ cores: List(CoreTerm), values: List(SemVal) })
+instantiateChoiceOwnerBindersLoop <- (
+  state,
+  ctx,
+  binders,
+  paramEnv,
+  revCores,
+  revVals,
+  span
+) =>
+  match (binders) {
+    @[] =>
+      Ok({
+        value = {
+          cores = reverse<CoreTerm>(revCores),
+          values = reverse<SemVal>(revVals)
+        },
+        state = state
+      }),
+    @[b, ...rest] =>
+      let @Ok(domEv) = evalCore(state.evalCtx, b.type, paramEnv)
+        else! @Err(e) => Err(e) in
+      let @Ok(domF) = forceSem(domEv.ctx, domEv.value)
+        else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(state, domF.ctx) in
+      let @Ok(fm) = freshMeta(
+        st1,
+        domF.value,
+        ctx,
+        span,
+        Some("constructor-type-param")
+      )
+        else! @Err(e) => Err(e) in
+      let nextEnv = semEnvExtend(paramEnv, [fm.value]) in
+      instantiateChoiceOwnerBindersLoop(
+        fm.state,
+        ctx,
+        rest,
+        nextEnv,
+        [fm.core, ...revCores],
+        [fm.value, ...revVals],
+        span
+      )
+  }
+
+instantiateChoiceOwnerLoop: (
+  ElabState,
+  ElabCtx,
+  CoreTerm,
+  SemVal,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+instantiateChoiceOwnerLoop <- (state, ctx, appliedCore, sigVal, span) =>
+  let @Ok(f) = forceSem(state.evalCtx, sigVal) else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(state, f.ctx) in
+  match (f.value) {
+    @SemPiGroup(@PiGroup(bs, _, _, _, _, _), piEnv, _, _, _) =>
+      let @Ok(bRes) = instantiateChoiceOwnerBindersLoop(
+        st1,
+        ctx,
+        bs,
+        piEnv,
+        [],
+        [],
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let nextCore = AppGroup(appliedCore, bRes.value.cores, span) in
+      let @Ok(nextSig) = instantiatePiResult(
+        bRes.state.evalCtx,
+        f.value,
+        bRes.value.values
+      )
+        else! @Err(e) => Err(e) in
+      instantiateChoiceOwnerLoop(
+        stateWithEvalCtx(bRes.state, nextSig.ctx),
+        ctx,
+        nextCore,
+        nextSig.value,
+        span
+      ),
+    _ => Ok({ value = appliedCore, state = st1 })
+  }
+
+instantiateChoiceOwnerCore: (ElabState, ElabCtx, String, Maybe(Span)) ->
+  ElabResult({ ownerCore: CoreTerm, choiceType: SemVal })
+instantiateChoiceOwnerCore = (state, ctx, choiceId, span) =>
+  let baseOwner = Global(choiceId, span) in
+  let @Ok(curEv) = kernelEvaluateType(state.evalCtx, ctx, baseOwner)
+    else! @Err(e) => Err(e) in
+  let res0 = kernelResolveChoiceValue(curEv.ctx, curEv.value) in
+  let st1 = stateWithEvalCtx(state, res0.ctx) in
+  match (res0.choice) {
+    @Some(ch) =>
+      Ok({ value = { ownerCore = baseOwner, choiceType = ch }, state = st1 }),
+    @None =>
+      match (lookupCoreDef(st1.evalCtx.globals, choiceId)) {
+        @None =>
+          elabFail<{ ownerCore: CoreTerm, choiceType: SemVal }>(
+            st1,
+            "not-a-choice",
+            "constructor owner is not a choice",
+            span
+          ),
+        @Some(baseDef) =>
+          let @Ok(sigEv) = evalCore(st1.evalCtx, baseDef.signature, [])
+            else! @Err(e) => Err(e) in
+          let @Ok(appRes) = instantiateChoiceOwnerLoop(
+            stateWithEvalCtx(st1, sigEv.ctx),
+            ctx,
+            baseOwner,
+            sigEv.value,
+            span
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(ev2) = kernelEvaluateType(
+            appRes.state.evalCtx,
+            ctx,
+            appRes.value
+          )
+            else! @Err(e) => Err(e) in
+          let res2 = kernelResolveChoiceValue(ev2.ctx, ev2.value) in
+          let st2 = stateWithEvalCtx(appRes.state, res2.ctx) in
+          match (res2.choice) {
+            @Some(ch) =>
+              Ok({
+                value = { ownerCore = appRes.value, choiceType = ch },
+                state = st2
+              }),
+            @None =>
+              elabFail<{ ownerCore: CoreTerm, choiceType: SemVal }>(
+                st2,
+                "not-a-choice",
+                "constructor owner is not a choice",
+                span
+              )
+          }
+      }
+  }
+
+constructorPayloadBinderName: (ConstructorSpec, Int) -> String
+constructorPayloadBinderName = (spec, idx) =>
+  match (listGetInt<Maybe(String)>(spec.payloadNames, idx)) {
+    @Some(@Some(n)) => if n != "" then n else "$constructor-arg" + show(idx),
+    _ => "$constructor-arg" + show(idx)
+  }
+
+buildUnappliedCtorBindersLoop: (
+  EvalCtx,
+  ConstructorSpec,
+  List(SemVal),
+  Int,
+  Int,
+  Maybe(Span)
+) -> Result({ binders: List(Binder), ctx: EvalCtx }, Diagnostic)
+buildUnappliedCtorBindersLoop <- (ctx, spec, payloadTypes, depth, idx, span) =>
+  match (payloadTypes) {
+    @[] => Ok({ binders = [], ctx = ctx }),
+    @[pt, ...rest] =>
+      let @Ok(rb) = readbackValue(ctx, pt, depth + idx)
+        else! @Err(e) => Err(e) in
+      let isUniv = match (pt) {
+        @SemUniverse(_, _, _, _) => True,
+        _ => False
+      } in
+      let mult = if isUniv then Erased else Default in
+      let b = makeBinder(
+        Some(constructorPayloadBinderName(spec, idx)),
+        rb.value,
+        mult,
+        Explicit,
+        NoneRole,
+        span
+      ) in
+      let @Ok(tail) = buildUnappliedCtorBindersLoop(
+        rb.ctx,
+        spec,
+        rest,
+        depth,
+        idx + 1,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ binders = [b, ...tail.binders], ctx = tail.ctx })
+  }
+
+extendUnappliedCtorCtxLoop: (
+  ElabCtx,
+  List(Binder),
+  List(SemVal),
+  Maybe(Span)
+) -> ElabCtx
+extendUnappliedCtorCtxLoop <- (ctx, binders, payloadTypes, span) =>
+  match (binders) {
+    @[] => ctx,
+    @[b, ...brest] =>
+      match (payloadTypes) {
+        @[] => ctx,
+        @[pt, ...prest] =>
+          let next = kernelExtendLocal(
+            ctx,
+            b.name,
+            pt,
+            b.multiplicity,
+            Explicit,
+            None,
+            span
+          ) in
+          extendUnappliedCtorCtxLoop(next, brest, prest, span)
+      }
+  }
+
+makeReverseVarsLoop: (Int, Int, Maybe(Span)) -> List(CoreTerm)
+makeReverseVarsLoop <- (idx, count, span) =>
+  if idx >= count then
+    []
+  else
+    [Var(count - 1 - idx, span), ...makeReverseVarsLoop(idx + 1, count, span)]
+
+checkCtorPayloadsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  ConstructorSpec,
+  List(SurfaceExpr),
+  List(SemVal),
+  Int,
+  List(CoreTerm)
+) -> ElabResult(List(CoreTerm))
+checkCtorPayloadsLoop <- (
+  hooks,
+  state,
+  ctx,
+  spec,
+  args,
+  payloadTypes,
+  idx,
+  revAcc
+) =>
+  match (args) {
+    @[] => Ok({ value = reverse<CoreTerm>(revAcc), state = state }),
+    @[arg, ...arest] =>
+      match (payloadTypes) {
+        @[] => Ok({ value = reverse<CoreTerm>(revAcc), state = state }),
+        @[pt, ...prest] =>
+          let savedMult = state.expectedMultiplicity in
+          let reqMult = coreConstructorPayloadMultiplicity(spec, idx) in
+          let @Ok(cRes) = hooks.elaborateCheck(
+            { ...state, expectedMultiplicity = reqMult },
+            ctx,
+            arg,
+            pt
+          )
+            else! @Err(e) => Err(e) in
+          checkCtorPayloadsLoop(
+            hooks,
+            { ...cRes.state, expectedMultiplicity = savedMult },
+            ctx,
+            spec,
+            arest,
+            prest,
+            idx + 1,
+            [cRes.value, ...revAcc]
+          )
+      }
+  }
+
+elaborateInferredConstructorTerm: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  String,
+  String,
+  Maybe(String),
+  List(SurfaceExpr),
+  Maybe(Span)
+) -> ElabResult(InferOut)
+elaborateInferredConstructorTerm = (
+  hooks,
+  state,
+  ctx,
+  name,
+  choiceId,
+  uniqueId,
+  arguments,
+  span
+) =>
+  let @Ok(ownerRes) = instantiateChoiceOwnerCore(state, ctx, choiceId, span)
+    else! @Err(e) => Err(e) in
+  let owner = ownerRes.value.ownerCore in
+  let ownerType = ownerRes.value.choiceType in
+  let st1 = ownerRes.state in
+  match (findChoiceConstructorSpecByKey(ownerType, name, uniqueId)) {
+    @None =>
+      elabFail<InferOut>(
+        st1,
+        "unknown-constructor",
+        "unknown constructor " + name,
+        span
+      ),
+    @Some(spec) =>
+      let @Ok(ptRes) = evalChoicePayloadTypes(st1.evalCtx, ownerType, spec)
+        else! @Err(e) => Err(e) in
+      let st2 = stateWithEvalCtx(st1, ptRes.ctx) in
+      let payloadTypes = ptRes.value in
+      let payloadCount = listLenInt<SemVal>(payloadTypes) in
+      let argCount = listLenInt<SurfaceExpr>(arguments) in
+      let hasProofs = match (spec.proofBinders) {
+        @[] => False,
+        _ => True
+      } in
+      if argCount == 0 && (payloadCount > 0 || hasProofs) then
+        let depth = ctx.depth in
+        let @Ok(bRes) = buildUnappliedCtorBindersLoop(
+          st2.evalCtx,
+          spec,
+          payloadTypes,
+          depth,
+          0,
+          span
+        )
+          else! @Err(e) => Err(e) in
+        let st3 = stateWithEvalCtx(st2, bRes.ctx) in
+        let bodyCtx = extendUnappliedCtorCtxLoop(
+          ctx,
+          bRes.binders,
+          payloadTypes,
+          span
+        ) in
+        let runtimeVars = makeReverseVarsLoop(0, payloadCount, span) in
+        let @Ok(proofRes) = elaborateConstructorProofArguments(
+          st3,
+          bodyCtx,
+          ownerType,
+          spec,
+          runtimeVars,
+          span
+        )
+          else! @Err(e) => Err(e) in
+        let shiftedOwner = if payloadCount == 0 then
+          owner
+        else
+          coreShift(owner, payloadCount, 0) in
+        let ctorCore = Constructor(
+          shiftedOwner,
+          name,
+          uniqueId,
+          appendList<CoreTerm>(runtimeVars, proofRes.value),
+          span
+        ) in
+        if payloadCount == 0 then
+          Ok({
+            value = { core = ctorCore, type = ownerType },
+            state = proofRes.state
+          })
+        else
+          let lamCore = LamGroup(bRes.binders, ctorCore, span) in
+          let @Ok(otRb) = readbackValue(
+            proofRes.state.evalCtx,
+            ownerType,
+            depth + payloadCount
+          )
+            else! @Err(e) => Err(e) in
+          let piTerm = PiGroup(
+            bRes.binders,
+            otRb.value,
+            False,
+            Default,
+            Default,
+            span
+          ) in
+          let @Ok(piEv) = kernelEvaluateType(otRb.ctx, ctx, piTerm)
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = lamCore, type = piEv.value },
+            state = stateWithEvalCtx(proofRes.state, piEv.ctx)
+          })
+      else if payloadCount != argCount then
+        elabFail<InferOut>(
+          st2,
+          "constructor-arity",
+          "constructor "
+            + name
+            + " expects "
+            + show(payloadCount)
+            + " payload(s), got "
+            + show(argCount),
+          span
+        )
+      else
+        let @Ok(rtRes) = checkCtorPayloadsLoop(
+          hooks,
+          st2,
+          ctx,
+          spec,
+          arguments,
+          payloadTypes,
+          0,
+          []
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(proofRes) = elaborateConstructorProofArguments(
+          rtRes.state,
+          ctx,
+          ownerType,
+          spec,
+          rtRes.value,
+          span
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = {
+            core = Constructor(
+              owner,
+              name,
+              uniqueId,
+              appendList<CoreTerm>(rtRes.value, proofRes.value),
+              span
+            ),
+            type = ownerType
+          },
+          state = proofRes.state
+        })
+  }
+
+elaborateUniqueConstructorTerm: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  String,
+  List(SurfaceExpr),
+  Maybe(Span)
+) -> ElabResult(Maybe(InferOut))
+elaborateUniqueConstructorTerm = (hooks, state, ctx, name, arguments, span) =>
+  match (lookupUniqueConstructor(state, name)) {
+    @None => Ok({ value = None, state = state }),
+    @Some(entry) =>
+      let @Ok(r) = elaborateInferredConstructorTerm(
+        hooks,
+        state,
+        ctx,
+        name,
+        entry.choiceId,
+        Some(entry.uniqueId),
+        arguments,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = Some(r.value), state = r.state })
+  }
+
+elaborateLexicalConstructorTerm: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  LexicalConstructorEntry,
+  List(SurfaceExpr),
+  Maybe(Span)
+) -> ElabResult(InferOut)
+elaborateLexicalConstructorTerm = (hooks, state, ctx, entry, arguments, span) =>
+  elaborateInferredConstructorTerm(
+    hooks,
+    state,
+    ctx,
+    entry.name,
+    entry.choiceId,
+    None,
+    arguments,
+    span
+  )
+
+surfaceNameBoundInValuePositionP: (ElabState, ElabCtx, String) -> Bool
+surfaceNameBoundInValuePositionP = (state, ctx, name) =>
+  isSome(elabCtxLookup(ctx, name))
+    || isSome(lookupSurfaceGlobal(state, name))
+    || isSome(lookupBuiltinTypeName(name))
+
+findCtorSpecByNameLocal: (List(ConstructorSpec), String) ->
+  Maybe(ConstructorSpec)
+findCtorSpecByNameLocal <- (specs, name) =>
+  match (specs) {
+    @[] => None,
+    @[s, ...rest] =>
+      if s.name == name then Some(s) else findCtorSpecByNameLocal(rest, name)
+  }
+
+elaborateConstructorCheck: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SurfaceExpr,
+  SemVal
+) -> ElabResult(Maybe(CoreTerm))
+elaborateConstructorCheck = (hooks, state, ctx, surface, expectedType) =>
+  let parsed: Maybe({
+    name: String,
+    args: List(SurfaceExpr)
+  }) = match (surface) {
+    @EVar(n, _) => Some({ name = n, args = [] }),
+    @EApp(@EVar(n, _), args, _) => Some({ name = n, args = args }),
+    _ => None
+  } in
+  match (parsed) {
+    @None => Ok({ value = None, state = state }),
+    @Some(call) =>
+      if surfaceNameBoundInValuePositionP(state, ctx, call.name) then
+        Ok({ value = None, state = state })
+      else
+        let res = kernelResolveChoiceValue(state.evalCtx, expectedType) in
+        let st1 = stateWithEvalCtx(state, res.ctx) in
+        match (res.choice) {
+          @None => Ok({ value = None, state = st1 }),
+          @Some(choiceType) =>
+            match (
+              findCtorSpecByNameLocal(
+                semChoiceConstructorSpecs(choiceType),
+                call.name
+              )
+            ) {
+              @None => Ok({ value = None, state = st1 }),
+              @Some(spec) =>
+                let sp = Some(exprSpan(surface)) in
+                let @Ok(ptRes) = evalChoicePayloadTypes(
+                  st1.evalCtx,
+                  choiceType,
+                  spec
+                )
+                  else! @Err(e) => Err(e) in
+                let st2 = stateWithEvalCtx(st1, ptRes.ctx) in
+                let expectedCount = listLenInt<SemVal>(ptRes.value) in
+                let actualCount = listLenInt<SurfaceExpr>(call.args) in
+                if expectedCount != actualCount then
+                  elabFail<Maybe(CoreTerm)>(
+                    st2,
+                    "constructor-arity",
+                    "constructor "
+                      + call.name
+                      + " expects "
+                      + show(expectedCount)
+                      + " payload(s), got "
+                      + show(actualCount),
+                    sp
+                  )
+                else
+                  let @Ok(rtRes) = checkCtorPayloadsLoop(
+                    hooks,
+                    st2,
+                    ctx,
+                    spec,
+                    call.args,
+                    ptRes.value,
+                    0,
+                    []
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(proofRes) = elaborateConstructorProofArguments(
+                    rtRes.state,
+                    ctx,
+                    choiceType,
+                    spec,
+                    rtRes.value,
+                    sp
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(ownerRb) = readbackValue(
+                    proofRes.state.evalCtx,
+                    expectedType,
+                    ctx.depth
+                  )
+                    else! @Err(e) => Err(e) in
+                  let core = Constructor(
+                    ownerRb.value,
+                    spec.name,
+                    spec.uniqueId,
+                    appendList<CoreTerm>(rtRes.value, proofRes.value),
+                    sp
+                  ) in
+                  Ok({
+                    value = Some(core),
+                    state = stateWithEvalCtx(proofRes.state, ownerRb.ctx)
+                  })
+            }
+        }
+  }
+
+semanticKnownMultiplicity: (EvalCtx, SemVal, Multiplicity) -> {
+  multiplicity: Multiplicity,
+  ctx: EvalCtx
+}
+semanticKnownMultiplicity <- (ctx, rawType, inherited) =>
+  match (forceSem(ctx, rawType)) {
+    @Err(_) => { multiplicity = inherited, ctx = ctx },
+    @Ok(f) =>
+      let val = f.value in
+      let ctx1 = f.ctx in
+      match (val) {
+        @SemMultiplicityType(m, inner, _, _, _) =>
+          let combined = mcCombine(inherited, m) in
+          if combined == Default then
+            semanticKnownMultiplicity(ctx1, inner, Default)
+          else
+            { multiplicity = combined, ctx = ctx1 },
+        @SemNewtypeType(_, _, _, _, under, _, _) =>
+          semanticKnownMultiplicity(ctx1, under, inherited),
+        @SemChoiceType(_, _, _, _, _, _) =>
+          let leafRes = mcTypeLeaves(
+            ctx1,
+            val,
+            [],
+            inherited,
+            M.empty<String, Bool>(),
+            0
+          ) in
+          let joined = mcJoinAll(
+            mapList<McLeaf, Multiplicity>(leafRes.leaves, l => l.mult)
+          ) in
+          if joined != Default then
+            { multiplicity = joined, ctx = leafRes.ctx }
+          else
+            { multiplicity = inherited, ctx = leafRes.ctx },
+        @SemPiGroup(@PiGroup(_, _, _, _, piMult, _), _, _, _, _) => {
+          multiplicity = mcCombine(inherited, piMult),
+          ctx = ctx1
+        },
+        _ => { multiplicity = inherited, ctx = ctx1 }
+      }
+  }
+
+makeNeutralsCount: (Int, Int) -> List(SemVal)
+makeNeutralsCount <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralsCount(start + 1, count - 1)]
+
+semanticErasedResultP: (EvalCtx, SemVal, Int) -> { erased: Bool, ctx: EvalCtx }
+semanticErasedResultP <- (ctx, rawVal, depth) =>
+  match (forceSem(ctx, rawVal)) {
+    @Err(_) => { erased = False, ctx = ctx },
+    @Ok(f) =>
+      match (f.value) {
+        @SemPiGroup(@PiGroup(bs, _, _, resMult, _, _), _, _, _, _) =>
+          if resMult == Erased then
+            { erased = True, ctx = f.ctx }
+          else if depth > 64 then
+            { erased = False, ctx = f.ctx }
+          else
+            let cnt = listLenInt<Binder>(bs) in
+            let fresh = makeNeutralsCount(depth, cnt) in
+            match (instantiatePiResult(f.ctx, f.value, fresh)) {
+              @Err(_) => { erased = False, ctx = f.ctx },
+              @Ok(r) => semanticErasedResultP(r.ctx, r.value, depth + cnt)
+            },
+        @SemEqualType(_, _, _, _, _, _) => { erased = True, ctx = f.ctx },
+        @SemAccType(_, _, _, _, _, _) => { erased = True, ctx = f.ctx },
+        @SemChoiceType(_, _, _, _, _, _) => {
+          erased = listLenInt<ConstructorSpec>(
+            semChoiceConstructorSpecs(f.value)
+          )
+            == 0,
+          ctx = f.ctx
+        },
+        _ => { erased = False, ctx = f.ctx }
+      }
+  }
+
+export {
+  elaboratePrimitiveType,
+  elaborateBoolType,
+  elaborateBoolConstructor,
+  freshChoiceId,
+  multKindToCore,
+  annotationMultiplicityCore,
+  wrapAnnotationTypeCore,
+  elaborateSurfaceType,
+  elaborateSurfaceTypeAnnotation,
+  elaborateBinderAnnotation,
+  elaborateSurfaceTotal,
+  elaborateSurfaceImplicitBinders,
+  elaborateExplicitFunctionTypeCore,
+  elaborateFunctionTypeCore,
+  elaborateCombinationTypeCore,
+  elaborateChoiceType,
+  elaborateNewtypeType,
+  surfaceNewtypeChoiceP,
+  surfaceNewtypeChoiceExpressionP,
+  surfaceChoiceTypeExpressionP,
+  surfaceNominalExpressionP,
+  coreChoiceTypeExpressionP,
+  setCoreChoiceExpressionNominalId,
+  elaborateRecursiveChoiceSignature,
+  recordVerificationEvidenceForAppCore,
+  snapshotVerificationEvidence,
+  elaborateConstructorProofArguments,
+  instantiateChoiceOwnerCore,
+  elaborateInferredConstructorTerm,
+  elaborateUniqueConstructorTerm,
+  elaborateLexicalConstructorTerm,
+  elaborateConstructorCheck,
+  semanticKnownMultiplicity,
+  semanticErasedResultP
+}

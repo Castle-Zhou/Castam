@@ -1,0 +1,2763 @@
+M = import("std:map")
+Strings = import("std:string")
+@{ Span, Diagnostic } = import("frontend/span")
+import impl "frontend/span"
+@{
+  MultKind,
+  Param,
+  PatParam,
+  CtorDecl,
+  SurfacePattern,
+  SurfaceItem,
+  SurfaceExpr,
+  exprSpan,
+  itemSpan
+} = import("frontend/ast")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  makeBinder,
+  makeKey,
+  listLenInt,
+  lookupCoreDef,
+  registerCoreDef,
+  coreShift
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemNeutralHead,
+  SemVal,
+  EvalCtx,
+  unwrapSemMultiplicity
+} = import("core/value")
+import impl "core/value"
+@{
+  forceSem,
+  evalCore,
+  instantiatePiDomain,
+  instantiateRecordFieldType,
+  readbackValue,
+  convertCanonical
+} = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  emptyKernelContext,
+  kernelExtendDict,
+  kernelExtendLocal,
+  kernelEnvForDepth,
+  kernelEvaluateType
+} = import("core/context")
+@{ unrestrictedInterfaceId } = import("core/multiplicity")
+@{
+  ElabCtx,
+  unrestrictedInterfaceName,
+  ConstructorSourceKind,
+  UniqueConstructorEntry,
+  LexicalConstructorEntry,
+  InterfaceParam,
+  InterfaceConstraintSpec,
+  InterfaceMethod,
+  InterfaceInfo,
+  InstanceSubgoal,
+  InstanceInfo,
+  EnsuresContract,
+  ModuleInterface,
+  ElabState,
+  ElabResult,
+  ElabHooks,
+  elabErr,
+  elabFail,
+  stateWithEvalCtx,
+  stateWithGlobals,
+  stateRegisterDef,
+  stateRegisterName,
+  lookupSurfaceGlobal,
+  lookupBuiltinTypeName,
+  lookupInterfaceById,
+  lookupInterfaceByName,
+  registerInterfaceInfo,
+  stateInterfaceList,
+  registerInstanceInfo,
+  registerLexicalConstructor,
+  strMember,
+  resolveModuleSpecId,
+  surfacePatternBoundNames
+} = import("elaborate/state")
+@{
+  ensureElabTypeCompatible,
+  zonkCoreTermMaybe,
+  zonkCoreTerm,
+  safeEvaluateCore
+} = import("elaborate/meta")
+@{
+  GoalStatus,
+  constraintStatusCode,
+  sourceTypeInfo,
+  instanceHeadsOverlapP,
+  resolveConstraintGoal,
+  resolveCanonicalGlobalId,
+  finalizeCoreDefinition
+} = import("elaborate/solver")
+
+multKindToCore: MultKind -> Multiplicity
+multKindToCore =
+  @MultErase => Erased
+  <| @MultAffine => Affine
+  <| @MultLinear => Linear
+
+annotationMultiplicityCore: (CoreTerm, Multiplicity) -> CoreTerm
+annotationMultiplicityCore = (core, mult) =>
+  if mult == Default then
+    core
+  else
+    match (core) {
+      @PiGroup(bs, res, isTot, resMult, _, sp) =>
+        PiGroup(bs, res, isTot, resMult, mult, sp),
+      _ => core
+    }
+
+BinderAnnotOut = {
+  core: CoreTerm,
+  semantic: SemVal,
+  multiplicity: Multiplicity,
+  erased: Bool
+}
+
+peelSurfaceMultiplicity: (SurfaceExpr, Multiplicity, Bool) ->
+  Result({ inner: SurfaceExpr, mult: Multiplicity }, Diagnostic)
+peelSurfaceMultiplicity <- (node, mult, seen) =>
+  match (node) {
+    @EMultiplicity(kind, inner, sp) =>
+      if seen then
+        Err(
+          elabErr(
+            "invalid-multiplicity",
+            "nested multiplicity annotations are not supported",
+            Some(sp),
+            None
+          )
+        )
+      else
+        peelSurfaceMultiplicity(inner, multKindToCore(kind), True),
+    _ => Ok({ inner = node, mult = mult })
+  }
+
+elaborateTypeAnnotWithHooks: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+  ElabResult(BinderAnnotOut)
+elaborateTypeAnnotWithHooks = (hooks, state, ctx, annotation) =>
+  let @Ok(peeled) = peelSurfaceMultiplicity(annotation, Default, False)
+    else! @Err(e) => Err(e) in
+  let @Ok(tyRes) = hooks.elaborateType(state, ctx, peeled.inner)
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = {
+      core = tyRes.value.core,
+      semantic = tyRes.value.semantic,
+      multiplicity = peeled.mult,
+      erased = peeled.mult == Erased
+    },
+    state = tyRes.state
+  })
+
+elaborateBinderAnnotWithHooks: (ElabHooks, ElabState, ElabCtx, SurfaceExpr) ->
+  ElabResult(BinderAnnotOut)
+elaborateBinderAnnotWithHooks = (hooks, state, ctx, annotation) =>
+  let @Ok(r) = elaborateTypeAnnotWithHooks(hooks, state, ctx, annotation)
+    else! @Err(e) => Err(e) in
+  let isUniv = match (r.value.semantic) {
+    @SemUniverse(_, _, _, _) => True,
+    _ => False
+  } in
+  Ok({
+    value = {
+      core = annotationMultiplicityCore(r.value.core, r.value.multiplicity),
+      semantic = r.value.semantic,
+      multiplicity = r.value.multiplicity,
+      erased = r.value.erased || isUniv
+    },
+    state = r.state
+  })
+
+InterfaceAppParsed = { name: String, args: List(SurfaceExpr) }
+
+parseInterfaceApplicationSurface: SurfaceExpr -> Maybe(InterfaceAppParsed)
+parseInterfaceApplicationSurface = surface =>
+  match (surface) {
+    @EVar(name, _) => Some({ name = name, args = [] }),
+    @EApp(@EVar(name, _), args, _) => Some({ name = name, args = args }),
+    _ => None
+  }
+
+evaluateContextValue: (ElabState, ElabCtx, CoreTerm) -> ElabResult(SemVal)
+evaluateContextValue = (state, ctx, core) =>
+  let @Ok(ev) = evalCore(state.evalCtx, core, kernelEnvForDepth(ctx.depth))
+    else! @Err(e) => Err(e) in
+  Ok({ value = ev.value, state = stateWithEvalCtx(state, ev.ctx) })
+
+elaborateIfaceArgsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  SemVal,
+  List(SurfaceExpr),
+  List(SemVal),
+  List(CoreTerm),
+  List(SemVal)
+) -> ElabResult({ cores: List(CoreTerm), values: List(SemVal) })
+elaborateIfaceArgsLoop <- (
+  hooks,
+  state,
+  ctx,
+  sigPi,
+  argSurfaces,
+  priorVals,
+  revCores,
+  revVals
+) =>
+  match (argSurfaces) {
+    @[] =>
+      Ok({
+        value = {
+          cores = reverse<CoreTerm>(revCores),
+          values = reverse<SemVal>(revVals)
+        },
+        state = state
+      }),
+    @[argSurf, ...rest] =>
+      let @Ok(dom) = instantiatePiDomain(state.evalCtx, sigPi, priorVals)
+        else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(state, dom.ctx) in
+      let @Ok(inf) = hooks.elaborateInfer(st1, ctx, argSurf)
+        else! @Err(e) => Err(e) in
+      let @Ok(compat) = ensureElabTypeCompatible(
+        inf.state,
+        inf.value.type,
+        dom.value,
+        ctx,
+        ctx.depth,
+        Some(exprSpan(argSurf)),
+        "type-mismatch"
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(valRes) = evaluateContextValue(compat.state, ctx, inf.value.core)
+        else! @Err(e) => Err(e) in
+      elaborateIfaceArgsLoop(
+        hooks,
+        valRes.state,
+        ctx,
+        sigPi,
+        rest,
+        appendList<SemVal>(priorVals, [valRes.value]),
+        [inf.value.core, ...revCores],
+        [valRes.value, ...revVals]
+      )
+  }
+
+elaborateInterfaceArgumentList: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  InterfaceInfo,
+  List(SurfaceExpr),
+  Maybe(Span)
+) -> ElabResult({ cores: List(CoreTerm), values: List(SemVal) })
+elaborateInterfaceArgumentList = (
+  hooks,
+  state,
+  ctx,
+  iface,
+  argSurfaces,
+  span
+) =>
+  let expected = listLenInt<InterfaceParam>(iface.parameters) in
+  let actual = listLenInt<SurfaceExpr>(argSurfaces) in
+  if expected != actual then
+    elabFail<{ cores: List(CoreTerm), values: List(SemVal) }>(
+      state,
+      "invalid-instance-head",
+      "interface "
+        + iface.name
+        + " expects "
+        + show(expected)
+        + " argument(s), got "
+        + show(actual),
+      span
+    )
+  else
+    let @Ok(sigEv) = evalCore(state.evalCtx, iface.signatureCore, [])
+      else! @Err(e) => Err(e) in
+    let st1 = stateWithEvalCtx(state, sigEv.ctx) in
+    elaborateIfaceArgsLoop(
+      hooks,
+      st1,
+      ctx,
+      sigEv.value,
+      argSurfaces,
+      [],
+      [],
+      []
+    )
+
+constraintsEquivLoop: (EvalCtx, List(SemVal), List(SemVal)) -> {
+  equiv: Bool,
+  ctx: EvalCtx
+}
+constraintsEquivLoop <- (ctx, ls, rs) =>
+  match (ls) {
+    @[] =>
+      match (rs) {
+        @[] => { equiv = True, ctx = ctx },
+        _ => { equiv = False, ctx = ctx }
+      },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => { equiv = False, ctx = ctx },
+        @[r, ...rrest] =>
+          let conv = convertCanonical(ctx, l, r, []) in
+          if !conv.ok then
+            { equiv = False, ctx = conv.ctx }
+          else
+            constraintsEquivLoop(conv.ctx, lrest, rrest)
+      }
+  }
+
+SeenConstraint = { ifaceId: String, args: List(SemVal) }
+
+constraintAlreadySeenLoop: (
+  EvalCtx,
+  String,
+  List(SemVal),
+  List(SeenConstraint)
+) -> { seen: Bool, ctx: EvalCtx }
+constraintAlreadySeenLoop <- (ctx, ifaceId, args, seenList) =>
+  match (seenList) {
+    @[] => { seen = False, ctx = ctx },
+    @[entry, ...rest] =>
+      if entry.ifaceId == ifaceId then
+        let eq = constraintsEquivLoop(ctx, entry.args, args) in
+        if eq.equiv then
+          { seen = True, ctx = eq.ctx }
+        else
+          constraintAlreadySeenLoop(eq.ctx, ifaceId, args, rest)
+      else
+        constraintAlreadySeenLoop(ctx, ifaceId, args, rest)
+  }
+
+ImplicitBindersOut = { binders: List(Binder), context: ElabCtx }
+
+elaborateConstraintBindersLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  List(SeenConstraint),
+  Int,
+  List(Binder)
+) -> ElabResult(ImplicitBindersOut)
+elaborateConstraintBindersLoop <- (
+  hooks,
+  state,
+  curCtx,
+  constraints,
+  seen,
+  counter,
+  revBinders
+) =>
+  match (constraints) {
+    @[] =>
+      Ok({
+        value = { binders = reverse<Binder>(revBinders), context = curCtx },
+        state = state
+      }),
+    @[cSurf, ...rest] =>
+      let sp = Some(exprSpan(cSurf)) in
+      match (parseInterfaceApplicationSurface(cSurf)) {
+        @None =>
+          elabFail<ImplicitBindersOut>(
+            state,
+            "invalid-constraint",
+            "constraint must be an interface application",
+            sp
+          ),
+        @Some(parsed) =>
+          if parsed.name == unrestrictedInterfaceName then
+            match (parsed.args) {
+              @[argSurf] =>
+                let @Ok(tyRes) = hooks.elaborateType(state, curCtx, argSurf)
+                  else! @Err(e) => Err(e) in
+                let st1 = tyRes.state in
+                let dup = constraintAlreadySeenLoop(
+                  st1.evalCtx,
+                  unrestrictedInterfaceId,
+                  [tyRes.value.semantic],
+                  seen
+                ) in
+                let st2 = stateWithEvalCtx(st1, dup.ctx) in
+                if dup.seen then
+                  elaborateConstraintBindersLoop(
+                    hooks,
+                    st2,
+                    curCtx,
+                    rest,
+                    seen,
+                    counter,
+                    revBinders
+                  )
+                else
+                  let nextCnt = counter + 1 in
+                  let bName = "$pUnrestricted" + show(nextCnt) in
+                  let bTypeCore = RecordType([], sp) in
+                  let binder = makeBinder(
+                    Some(bName),
+                    bTypeCore,
+                    Erased,
+                    Implicit,
+                    Dictionary(unrestrictedInterfaceId, [tyRes.value.core]),
+                    sp
+                  ) in
+                  let @Ok(bTypeVal) = evaluateContextValue(
+                    st2,
+                    curCtx,
+                    bTypeCore
+                  )
+                    else! @Err(e) => Err(e) in
+                  let nextCtx = kernelExtendDict(
+                    curCtx,
+                    Some(bName),
+                    bTypeVal.value,
+                    Erased,
+                    Implicit,
+                    None,
+                    Some(unrestrictedInterfaceId),
+                    [tyRes.value.semantic],
+                    sp
+                  ) in
+                  let nextSeen = [
+                    {
+                      ifaceId = unrestrictedInterfaceId,
+                      args = [tyRes.value.semantic]
+                    },
+                    ...seen
+                  ] in
+                  elaborateConstraintBindersLoop(
+                    hooks,
+                    bTypeVal.state,
+                    nextCtx,
+                    rest,
+                    nextSeen,
+                    nextCnt,
+                    [binder, ...revBinders]
+                  ),
+              _ =>
+                elabFail<ImplicitBindersOut>(
+                  state,
+                  "invalid-constraint",
+                  "Unrestricted expects exactly one type argument",
+                  sp
+                )
+            }
+          else
+            match (lookupInterfaceByName(state, parsed.name)) {
+              @None =>
+                elabFail<ImplicitBindersOut>(
+                  state,
+                  "unknown-interface",
+                  "unknown interface " + parsed.name,
+                  sp
+                ),
+              @Some(iface) =>
+                let @Ok(argsRes) = elaborateInterfaceArgumentList(
+                  hooks,
+                  state,
+                  curCtx,
+                  iface,
+                  parsed.args,
+                  sp
+                )
+                  else! @Err(e) => Err(e) in
+                let st1 = argsRes.state in
+                let dup = constraintAlreadySeenLoop(
+                  st1.evalCtx,
+                  iface.id,
+                  argsRes.value.values,
+                  seen
+                ) in
+                let st2 = stateWithEvalCtx(st1, dup.ctx) in
+                if dup.seen then
+                  elaborateConstraintBindersLoop(
+                    hooks,
+                    st2,
+                    curCtx,
+                    rest,
+                    seen,
+                    counter,
+                    revBinders
+                  )
+                else
+                  let nextCnt = counter + 1 in
+                  let bName = "$d" + iface.name + show(nextCnt) in
+                  let cCore = AppGroup(
+                    Global(iface.id, sp),
+                    argsRes.value.cores,
+                    sp
+                  ) in
+                  let @Ok(cType) = kernelEvaluateType(
+                    st2.evalCtx,
+                    curCtx,
+                    cCore
+                  )
+                    else! @Err(e) => Err(e) in
+                  let st3 = stateWithEvalCtx(st2, cType.ctx) in
+                  let binder = makeBinder(
+                    Some(bName),
+                    cCore,
+                    Default,
+                    Implicit,
+                    Dictionary(iface.id, argsRes.value.cores),
+                    sp
+                  ) in
+                  let nextCtx = kernelExtendDict(
+                    curCtx,
+                    Some(bName),
+                    cType.value,
+                    Default,
+                    Implicit,
+                    None,
+                    Some(iface.id),
+                    argsRes.value.values,
+                    sp
+                  ) in
+                  let nextSeen = [
+                    { ifaceId = iface.id, args = argsRes.value.values },
+                    ...seen
+                  ] in
+                  elaborateConstraintBindersLoop(
+                    hooks,
+                    st3,
+                    nextCtx,
+                    rest,
+                    nextSeen,
+                    nextCnt,
+                    [binder, ...revBinders]
+                  )
+            }
+      }
+  }
+
+elaborateImplicitConstraintBinders: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr)
+) -> ElabResult(ImplicitBindersOut)
+elaborateImplicitConstraintBinders = (hooks, state, ctx, constraints) =>
+  elaborateConstraintBindersLoop(hooks, state, ctx, constraints, [], 0, [])
+
+interfaceBuiltinParamConflict: List(String) = [
+  "Int",
+  "Float",
+  "String",
+  "Bool",
+  "Unit",
+  "Type",
+  "TypeUniverse"
+]
+
+elaborateIfaceParamsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(Param),
+  List(String),
+  List(Binder)
+) -> ElabResult(ImplicitBindersOut)
+elaborateIfaceParamsLoop <- (hooks, state, curCtx, params, seen, revBinders) =>
+  match (params) {
+    @[] =>
+      Ok({
+        value = { binders = reverse<Binder>(revBinders), context = curCtx },
+        state = state
+      }),
+    @[p, ...rest] =>
+      let sp = Some(p.span) in
+      match (p.name) {
+        @None =>
+          elabFail<ImplicitBindersOut>(
+            state,
+            "missing-parameter-name",
+            "interface parameter requires a name",
+            sp
+          ),
+        @Some(pname) =>
+          if strMember(pname, seen) then
+            elabFail<ImplicitBindersOut>(
+              state,
+              "duplicate-binding",
+              "duplicate interface parameter " + pname,
+              sp
+            )
+          else if strMember(pname, interfaceBuiltinParamConflict) then
+            elabFail<ImplicitBindersOut>(
+              state,
+              "duplicate-binding",
+              "interface parameter "
+                + pname
+                + " conflicts with a built-in name",
+              sp
+            )
+          else
+            let @Ok(ann) = elaborateBinderAnnotWithHooks(
+              hooks,
+              state,
+              curCtx,
+              p.annotation
+            )
+              else! @Err(e) => Err(e) in
+            let effMult = if ann.value.erased then
+              Erased
+            else
+              ann.value.multiplicity in
+            let binder = makeBinder(
+              Some(pname),
+              ann.value.core,
+              effMult,
+              Explicit,
+              NoneRole,
+              sp
+            ) in
+            let nextCtx = kernelExtendLocal(
+              curCtx,
+              Some(pname),
+              ann.value.semantic,
+              effMult,
+              Explicit,
+              None,
+              sp
+            ) in
+            elaborateIfaceParamsLoop(
+              hooks,
+              ann.state,
+              nextCtx,
+              rest,
+              [pname, ...seen],
+              [binder, ...revBinders]
+            )
+      }
+  }
+
+elaborateIfaceSupersLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceExpr),
+  List(SeenConstraint),
+  Int,
+  List(InterfaceConstraintSpec),
+  List(Key)
+) -> ElabResult({ supers: List(InterfaceConstraintSpec), fields: List(Key) })
+elaborateIfaceSupersLoop <- (
+  hooks,
+  state,
+  curCtx,
+  constraints,
+  seen,
+  counter,
+  revSupers,
+  revFields
+) =>
+  match (constraints) {
+    @[] =>
+      Ok({
+        value = {
+          supers = reverse<InterfaceConstraintSpec>(revSupers),
+          fields = reverse<Key>(revFields)
+        },
+        state = state
+      }),
+    @[cSurf, ...rest] =>
+      let sp = Some(exprSpan(cSurf)) in
+      match (parseInterfaceApplicationSurface(cSurf)) {
+        @None =>
+          elabFail<
+            { supers: List(InterfaceConstraintSpec), fields: List(Key) }
+          >(
+            state,
+            "invalid-constraint",
+            "interface constraint must be an interface application",
+            sp
+          ),
+        @Some(parsed) =>
+          match (lookupInterfaceByName(state, parsed.name)) {
+            @None =>
+              elabFail<
+                { supers: List(InterfaceConstraintSpec), fields: List(Key) }
+              >(
+                state,
+                "unknown-interface",
+                "unknown interface " + parsed.name,
+                sp
+              ),
+            @Some(superInfo) =>
+              let @Ok(argsRes) = elaborateInterfaceArgumentList(
+                hooks,
+                state,
+                curCtx,
+                superInfo,
+                parsed.args,
+                sp
+              )
+                else! @Err(e) => Err(e) in
+              let st1 = argsRes.state in
+              let dup = constraintAlreadySeenLoop(
+                st1.evalCtx,
+                superInfo.id,
+                argsRes.value.values,
+                seen
+              ) in
+              let st2 = stateWithEvalCtx(st1, dup.ctx) in
+              if dup.seen then
+                elaborateIfaceSupersLoop(
+                  hooks,
+                  st2,
+                  curCtx,
+                  rest,
+                  seen,
+                  counter,
+                  revSupers,
+                  revFields
+                )
+              else
+                let nextCnt = counter + 1 in
+                let fName = "$d" + show(nextCnt) + ":" + superInfo.name in
+                let cCore = AppGroup(
+                  Global(superInfo.id, sp),
+                  argsRes.value.cores,
+                  sp
+                ) in
+                let spec: InterfaceConstraintSpec = {
+                  interfaceId = superInfo.id,
+                  interfaceName = superInfo.name,
+                  fieldName = fName,
+                  argCores = argsRes.value.cores,
+                  span = sp
+                } in
+                let field = makeKey(fName, cCore, Default, sp) in
+                let nextSeen = [
+                  { ifaceId = superInfo.id, args = argsRes.value.values },
+                  ...seen
+                ] in
+                elaborateIfaceSupersLoop(
+                  hooks,
+                  st2,
+                  curCtx,
+                  rest,
+                  nextSeen,
+                  nextCnt,
+                  [spec, ...revSupers],
+                  [field, ...revFields]
+                )
+          }
+      }
+  }
+
+surfaceInterfaceMethodSignatures: (ElabState, SurfaceExpr) ->
+  Result(List(SurfaceItem), Diagnostic)
+surfaceInterfaceMethodSignatures = (state, body) =>
+  match (body) {
+    @ECombinationType(keys, _) => Ok(keys),
+    @ECombination(@[], _) => Ok([]),
+    _ =>
+      Err(
+        elabErr(
+          "invalid-interface",
+          "interface body must be a combination type of methods",
+          Some(exprSpan(body)),
+          state.diagnosticPath
+        )
+      )
+  }
+
+elaborateIfaceMethodsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(SurfaceItem),
+  List(String),
+  List(InterfaceMethod),
+  List(Key)
+) -> ElabResult({ methods: List(InterfaceMethod), fields: List(Key) })
+elaborateIfaceMethodsLoop <- (
+  hooks,
+  state,
+  curCtx,
+  sigs,
+  seen,
+  revMethods,
+  revFields
+) =>
+  match (sigs) {
+    @[] =>
+      Ok({
+        value = {
+          methods = reverse<InterfaceMethod>(revMethods),
+          fields = reverse<Key>(revFields)
+        },
+        state = state
+      }),
+    @[item, ...rest] =>
+      let sp = Some(itemSpan(item)) in
+      match (item) {
+        @ItemSignature(mName, ann, _) =>
+          if strMember(mName, seen) then
+            elabFail<{ methods: List(InterfaceMethod), fields: List(Key) }>(
+              state,
+              "duplicate-method",
+              "duplicate interface method " + mName,
+              sp
+            )
+          else
+            let @Ok(tyRes) = hooks.elaborateType(state, curCtx, ann)
+              else! @Err(e) => Err(e) in
+            let fRes: { val: SemVal, ctx: EvalCtx } = match (
+              forceSem(tyRes.state.evalCtx, tyRes.value.semantic)
+            ) {
+              @Ok(r) => { val = unwrapSemMultiplicity(r.value), ctx = r.ctx },
+              @Err(_) => {
+                val = unwrapSemMultiplicity(tyRes.value.semantic),
+                ctx = tyRes.state.evalCtx
+              }
+            } in
+            let st1 = stateWithEvalCtx(tyRes.state, fRes.ctx) in
+            match (fRes.val) {
+              @SemPiGroup(_, _, _, _, _) =>
+                let mInfo: InterfaceMethod = {
+                  name = mName,
+                  typeCore = tyRes.value.core,
+                  span = sp
+                } in
+                let field = makeKey(mName, tyRes.value.core, Default, sp) in
+                elaborateIfaceMethodsLoop(
+                  hooks,
+                  st1,
+                  curCtx,
+                  rest,
+                  [mName, ...seen],
+                  [mInfo, ...revMethods],
+                  [field, ...revFields]
+                ),
+              _ =>
+                elabFail<{ methods: List(InterfaceMethod), fields: List(Key) }>(
+                  st1,
+                  "invalid-interface",
+                  "interface method " + mName + " must have a function type",
+                  sp
+                )
+            },
+        _ =>
+          elabFail<{ methods: List(InterfaceMethod), fields: List(Key) }>(
+            state,
+            "invalid-interface",
+            "interface body entries must be method signatures",
+            sp
+          )
+      }
+  }
+
+shiftKeysByIndexLoop: (List(Key), Int) -> List(Key)
+shiftKeysByIndexLoop <- (keys, idx) =>
+  match (keys) {
+    @[] => [],
+    @[k, ...rest] => [
+      { ...k, type = coreShift(k.type, idx, 0) },
+      ...shiftKeysByIndexLoop(rest, idx + 1)
+    ]
+  }
+
+zonkTermList: (List(CoreTerm), ElabState, Int) ->
+  Result(List(CoreTerm), Diagnostic)
+zonkTermList <- (terms, state, depth) =>
+  match (terms) {
+    @[] => Ok([]),
+    @[t, ...rest] =>
+      let @Ok(zt) = zonkCoreTerm(t, state, depth) else! @Err(e) => Err(e) in
+      let @Ok(zrest) = zonkTermList(rest, state, depth)
+        else! @Err(e) => Err(e) in
+      Ok([zt, ...zrest])
+  }
+
+zonkSupersList: (List(InterfaceConstraintSpec), ElabState, Int) ->
+  Result(List(InterfaceConstraintSpec), Diagnostic)
+zonkSupersList <- (specs, state, depth) =>
+  match (specs) {
+    @[] => Ok([]),
+    @[s, ...rest] =>
+      let @Ok(zArgs) = zonkTermList(s.argCores, state, depth)
+        else! @Err(e) => Err(e) in
+      let @Ok(zRest) = zonkSupersList(rest, state, depth)
+        else! @Err(e) => Err(e) in
+      Ok([{ ...s, argCores = zArgs }, ...zRest])
+  }
+
+zonkMethodsList: (List(InterfaceMethod), ElabState, Int) ->
+  Result(List(InterfaceMethod), Diagnostic)
+zonkMethodsList <- (methods, state, depth) =>
+  match (methods) {
+    @[] => Ok([]),
+    @[m, ...rest] =>
+      let @Ok(zTy) = zonkCoreTerm(m.typeCore, state, depth)
+        else! @Err(e) => Err(e) in
+      let @Ok(zRest) = zonkMethodsList(rest, state, depth)
+        else! @Err(e) => Err(e) in
+      Ok([{ ...m, typeCore = zTy }, ...zRest])
+  }
+
+elaborateInterfaceDefinition: (
+  ElabHooks,
+  ElabState,
+  String,
+  List(Param),
+  List(SurfaceExpr),
+  SurfaceExpr,
+  Maybe(Span)
+) -> ElabResult(CoreDef)
+elaborateInterfaceDefinition = (
+  hooks,
+  state,
+  name,
+  params,
+  constraints,
+  body,
+  span
+) =>
+  let id = state.moduleName + ":" + name in
+  let @Ok(pRes) = elaborateIfaceParamsLoop(
+    hooks,
+    state,
+    emptyKernelContext(),
+    params,
+    [],
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let paramBinders = pRes.value.binders in
+  let curCtx = pRes.value.context in
+  let @Ok(supRes) = elaborateIfaceSupersLoop(
+    hooks,
+    pRes.state,
+    curCtx,
+    constraints,
+    [],
+    0,
+    [],
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(sigItems) = surfaceInterfaceMethodSignatures(supRes.state, body)
+    else! @Err(e) => Err(e) in
+  let @Ok(methRes) = elaborateIfaceMethodsLoop(
+    hooks,
+    supRes.state,
+    curCtx,
+    sigItems,
+    [],
+    [],
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let allFields = shiftKeysByIndexLoop(
+    appendList<Key>(supRes.value.fields, methRes.value.fields),
+    0
+  ) in
+  let recordCore = RecordType(allFields, span) in
+  let typeOne = Universe(
+    AppGroup(Global("std:S", span), [Global("std:Z", span)], span),
+    span
+  ) in
+  let sigCore = PiGroup(paramBinders, typeOne, False, Default, Default, span) in
+  let bodyCore = LamGroup(paramBinders, recordCore, span) in
+  let def: CoreDef = {
+    id = id,
+    kind = DefFunction,
+    signature = sigCore,
+    body = Some(bodyCore),
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = False,
+    runtimeRepresentation = ReprNone,
+    mutualGroupId = None,
+    span = span
+  } in
+  let @Ok(fin) = finalizeCoreDefinition(methRes.state, def)
+    else! @Err(e) => Err(e) in
+  let checked = fin.value in
+  let @Ok(nextGlobals) = registerCoreDef(fin.state.evalCtx.globals, checked)
+    else! @Err(e) => Err(e) in
+  let st1 = stateRegisterName(
+    stateRegisterDef(stateWithGlobals(fin.state, nextGlobals), checked),
+    name,
+    id
+  ) in
+  let checkedParamBinders = match (checked.signature) {
+    @PiGroup(bs, _, _, _, _, _) => bs,
+    _ => paramBinders
+  } in
+  let paramCount = listLenInt<Binder>(checkedParamBinders) in
+  let zonkedParams = mapList<Binder, InterfaceParam>(
+    checkedParamBinders,
+    b => {
+      name = match (b.name) {
+        @Some(n) => n,
+        @None => "_"
+      },
+      typeCore = b.type,
+      binder = b
+    }
+  ) in
+  let @Ok(zSupers) = zonkSupersList(supRes.value.supers, st1, paramCount)
+    else! @Err(e) => Err(e) in
+  let @Ok(zMethods) = zonkMethodsList(methRes.value.methods, st1, paramCount)
+    else! @Err(e) => Err(e) in
+  let info: InterfaceInfo = {
+    id = id,
+    name = name,
+    parameters = zonkedParams,
+    superconstraints = zSupers,
+    methods = zMethods,
+    signatureCore = checked.signature,
+    span = span
+  } in
+  let st2 = registerInterfaceInfo(st1, info) in
+  Ok({ value = checked, state = st2 })
+
+MethodMatch = { iface: InterfaceInfo, method: InterfaceMethod }
+
+findMethodInList: (List(InterfaceMethod), String) -> Maybe(InterfaceMethod)
+findMethodInList <- (methods, name) =>
+  match (methods) {
+    @[] => None,
+    @[m, ...rest] =>
+      if m.name == name then Some(m) else findMethodInList(rest, name)
+  }
+
+findInterfaceMethod: (ElabState, String, Maybe(Span)) ->
+  Result(Maybe(MethodMatch), Diagnostic)
+findInterfaceMethod = (state, name, span) =>
+  let matches = foldr<InterfaceInfo, List(MethodMatch)>(
+    stateInterfaceList(state),
+    [],
+    (iface, acc) =>
+      match (findMethodInList(iface.methods, name)) {
+        @Some(m) => [{ iface = iface, method = m }, ...acc],
+        @None => acc
+      }
+  ) in
+  match (matches) {
+    @[] => Ok(None),
+    @[only] => Ok(Some(only)),
+    _ =>
+      Err(
+        elabErr(
+          "ambiguous-method",
+          "method "
+            + name
+            + " is provided by multiple interfaces; use a qualified name",
+          span,
+          state.diagnosticPath
+        )
+      )
+  }
+
+makeArgVarCoresLoop: (Int, Int, Maybe(Span)) -> List(CoreTerm)
+makeArgVarCoresLoop <- (idx, count, span) =>
+  if idx >= count then
+    []
+  else
+    [Var(count - 1 - idx, span), ...makeArgVarCoresLoop(idx + 1, count, span)]
+
+buildInterfaceMethodReference: (
+  ElabState,
+  ElabCtx,
+  InterfaceInfo,
+  InterfaceMethod,
+  Maybe(Span)
+) -> ElabResult({ core: CoreTerm, type: SemVal })
+buildInterfaceMethodReference = (state, ctx, iface, method, span) =>
+  let paramCount = listLenInt<InterfaceParam>(iface.parameters) in
+  let paramBinders = mapList<InterfaceParam, Binder>(
+    iface.parameters,
+    p => { ...p.binder, visibility = Implicit }
+  ) in
+  let argVarCores = makeArgVarCoresLoop(0, paramCount, span) in
+  let dictTypeCore = AppGroup(Global(iface.id, span), argVarCores, span) in
+  let dictBinder = makeBinder(
+    Some("$d" + iface.name),
+    dictTypeCore,
+    Default,
+    Implicit,
+    Dictionary(iface.id, argVarCores),
+    span
+  ) in
+  let binders = appendList<Binder>(paramBinders, [dictBinder]) in
+  let resultCore = coreShift(method.typeCore, 1, 0) in
+  let piCore = PiGroup(binders, resultCore, False, Default, Default, span) in
+  let lamCore = LamGroup(
+    binders,
+    Projection(Var(0, span), method.name, span),
+    span
+  ) in
+  let @Ok(tyEv) = evalCore(state.evalCtx, piCore, kernelEnvForDepth(ctx.depth))
+    else! @Err(e) => Err(e) in
+  Ok({
+    value = { core = lamCore, type = tyEv.value },
+    state = stateWithEvalCtx(state, tyEv.ctx)
+  })
+
+elaborateMethodReference: (
+  ElabState,
+  ElabCtx,
+  String,
+  Maybe(String),
+  Maybe(Span)
+) -> ElabResult(Maybe({ core: CoreTerm, type: SemVal }))
+elaborateMethodReference = (state, ctx, name, ifaceNameOpt, span) =>
+  match (ifaceNameOpt) {
+    @Some(iName) =>
+      match (lookupInterfaceByName(state, iName)) {
+        @None => Ok({ value = None, state = state }),
+        @Some(iface) =>
+          match (findMethodInList(iface.methods, name)) {
+            @None => Ok({ value = None, state = state }),
+            @Some(method) =>
+              let sp = match (span) {
+                @Some(_) => span,
+                @None => method.span
+              } in
+              let @Ok(res) = buildInterfaceMethodReference(
+                state,
+                ctx,
+                iface,
+                method,
+                sp
+              )
+                else! @Err(e) => Err(e) in
+              Ok({ value = Some(res.value), state = res.state })
+          }
+      },
+    @None =>
+      let @Ok(found) = findInterfaceMethod(state, name, span)
+        else! @Err(e) => Err(e) in
+      match (found) {
+        @None => Ok({ value = None, state = state }),
+        @Some(m) =>
+          let sp = match (span) {
+            @Some(_) => span,
+            @None => m.method.span
+          } in
+          let @Ok(res) = buildInterfaceMethodReference(
+            state,
+            ctx,
+            m.iface,
+            m.method,
+            sp
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = Some(res.value), state = res.state })
+      }
+  }
+
+mutual {
+  surfRefNamesExprList: List(SurfaceExpr) -> List(String)
+  surfRefNamesExprList <- exprs =>
+    match (exprs) {
+      @[] => [],
+      @[e, ...rest] =>
+        appendList<String>(
+          surfaceReferencedVariableNames(e),
+          surfRefNamesExprList(rest)
+        )
+    }
+
+  surfRefNamesMaybeExpr: Maybe(SurfaceExpr) -> List(String)
+  surfRefNamesMaybeExpr <- opt =>
+    match (opt) {
+      @None => [],
+      @Some(e) => surfaceReferencedVariableNames(e)
+    }
+
+  surfRefNamesPatParams: List(PatParam) -> List(String)
+  surfRefNamesPatParams <- ps =>
+    match (ps) {
+      @[] => [],
+      @[p, ...rest] =>
+        appendList<String>(
+          surfRefNamesMaybeExpr(p.annotation),
+          surfRefNamesPatParams(rest)
+        )
+    }
+
+  surfRefNamesParams: List(Param) -> List(String)
+  surfRefNamesParams <- ps =>
+    match (ps) {
+      @[] => [],
+      @[p, ...rest] =>
+        appendList<String>(
+          surfaceReferencedVariableNames(p.annotation),
+          surfRefNamesParams(rest)
+        )
+    }
+
+  surfRefNamesItems: List(SurfaceItem) -> List(String)
+  surfRefNamesItems <- items =>
+    match (items) {
+      @[] => [],
+      @[it, ...rest] =>
+        let cur: List(String) = match (it) {
+          @ItemSignature(_, ann, _) => surfaceReferencedVariableNames(ann),
+          @ItemBinding(_, annOpt, val, _, _) =>
+            appendList<String>(
+              surfRefNamesMaybeExpr(annOpt),
+              surfaceReferencedVariableNames(val)
+            ),
+          @ItemPatBinding(_, val, _) => surfaceReferencedVariableNames(val),
+          @ItemInstance(head, ips, ics, body, _) =>
+            appendList<String>(
+              surfaceReferencedVariableNames(head),
+              appendList<String>(
+                surfRefNamesPatParams(ips),
+                appendList<String>(
+                  surfRefNamesExprList(ics),
+                  surfaceReferencedVariableNames(body)
+                )
+              )
+            ),
+          @ItemMutual(sub, _) => surfRefNamesItems(sub),
+          _ => []
+        } in
+        appendList<String>(cur, surfRefNamesItems(rest))
+    }
+
+  surfRefNamesCtors: List(CtorDecl) -> List(String)
+  surfRefNamesCtors <- ctors =>
+    match (ctors) {
+      @[] => [],
+      @[c, ...rest] =>
+        appendList<String>(
+          surfRefNamesExprList(c.payloadTypes),
+          appendList<String>(
+            surfRefNamesExprList(c.proofTypes),
+            surfRefNamesCtors(rest)
+          )
+        )
+    }
+
+  surfaceReferencedVariableNames: SurfaceExpr -> List(String)
+  surfaceReferencedVariableNames <- expr =>
+    match (expr) {
+      @EVar(name, _) => [name],
+      @ELit(_, _) => [],
+      @EApp(fn, args, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(fn),
+          surfRefNamesExprList(args)
+        ),
+      @EImplicitApp(fn, args, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(fn),
+          surfRefNamesExprList(args)
+        ),
+      @EProjection(obj, _, _, _) => surfaceReferencedVariableNames(obj),
+      @EPrefix(_, _, opnd, _) => surfaceReferencedVariableNames(opnd),
+      @EInfix(_, _, l, r, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(l),
+          surfaceReferencedVariableNames(r)
+        ),
+      @EAs(e, ty, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(e),
+          surfaceReferencedVariableNames(ty)
+        ),
+      @ELam(ips, ics, ps, resAnn, body, _, _) =>
+        let bound = appendList<String>(
+          flatMapList<PatParam, String>(
+            ips,
+            p => surfacePatternBoundNames(p.pattern)
+          ),
+          flatMapList<PatParam, String>(
+            ps,
+            p => surfacePatternBoundNames(p.pattern)
+          )
+        ) in
+        let refs = appendList<String>(
+          surfRefNamesPatParams(ips),
+          appendList<String>(
+            surfRefNamesExprList(ics),
+            appendList<String>(
+              surfRefNamesPatParams(ps),
+              appendList<String>(
+                surfRefNamesMaybeExpr(resAnn),
+                surfaceReferencedVariableNames(body)
+              )
+            )
+          )
+        ) in
+        filter<String>(refs, n => !strMember(n, bound)),
+      @EFnType(ips, ics, ps, res, _) =>
+        appendList<String>(
+          surfRefNamesPatParams(ips),
+          appendList<String>(
+            surfRefNamesExprList(ics),
+            appendList<String>(
+              surfRefNamesParams(ps),
+              surfaceReferencedVariableNames(res)
+            )
+          )
+        ),
+      @ECombinationType(keys, _) => surfRefNamesItems(keys),
+      @ECombination(items, _) => surfRefNamesItems(items),
+      @ERecordUpdate(base, updates, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(base),
+          surfRefNamesItems(updates)
+        ),
+      @ETotal(inner, _) => surfaceReferencedVariableNames(inner),
+      @EMultiplicity(_, inner, _) => surfaceReferencedVariableNames(inner),
+      @ENewtype(inner, _) => surfaceReferencedVariableNames(inner),
+      @EChoice(ctors, _) => surfRefNamesCtors(ctors),
+      @ESequence(elems, tailOpt, _) =>
+        appendList<String>(
+          surfRefNamesExprList(elems),
+          surfRefNamesMaybeExpr(tailOpt)
+        ),
+      @EIf(c, t, e, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(c),
+          appendList<String>(
+            surfaceReferencedVariableNames(t),
+            surfaceReferencedVariableNames(e)
+          )
+        ),
+      @ELet(pat, annOpt, val, elseOpt, body, _, _, _) =>
+        let bound = surfacePatternBoundNames(pat) in
+        let bodyRefs = filter<String>(
+          surfaceReferencedVariableNames(body),
+          n => !strMember(n, bound)
+        ) in
+        appendList<String>(
+          surfRefNamesMaybeExpr(annOpt),
+          appendList<String>(
+            surfaceReferencedVariableNames(val),
+            appendList<String>(surfRefNamesMaybeExpr(elseOpt), bodyRefs)
+          )
+        ),
+      @EWhere(_, target, body, _) =>
+        appendList<String>(
+          surfaceReferencedVariableNames(target),
+          surfaceReferencedVariableNames(body)
+        ),
+      @EMatch(scrs, brs, _) =>
+        appendList<String>(
+          surfRefNamesExprList(scrs),
+          surfRefNamesExprList(brs)
+        ),
+      @EBranches(brs, _, _) => surfRefNamesExprList(brs),
+      @ESection(body, _) => surfaceReferencedVariableNames(body),
+      @EDo(_, body, _) => surfaceReferencedVariableNames(body),
+      @ERewriteBlock(steps, fin, _) =>
+        appendList<String>(
+          surfRefNamesExprList(steps),
+          surfaceReferencedVariableNames(fin)
+        ),
+      @EInterface(ps, cs, body, _) =>
+        appendList<String>(
+          surfRefNamesParams(ps),
+          appendList<String>(
+            surfRefNamesExprList(cs),
+            surfaceReferencedVariableNames(body)
+          )
+        ),
+      @EMutual(items, _) => surfRefNamesItems(items),
+      _ => []
+    }
+}
+
+RecordBindingEntry = { name: String, value: SurfaceExpr, span: Span }
+
+collectRecordBindingsLoop: (
+  ElabState,
+  List(SurfaceItem),
+  List(String),
+  List(RecordBindingEntry)
+) -> Result(List(RecordBindingEntry), Diagnostic)
+collectRecordBindingsLoop <- (state, items, seen, revAcc) =>
+  match (items) {
+    @[] => Ok(reverse<RecordBindingEntry>(revAcc)),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemBinding(name, annOpt, val, isRec, sp) =>
+          if isRec then
+            Err(
+              elabErr(
+                "unsupported-recursive-definition",
+                "recursive bindings are not supported in record values",
+                Some(sp),
+                state.diagnosticPath
+              )
+            )
+          else if isSome(annOpt) then
+            Err(
+              elabErr(
+                "unsupported-field-annotation",
+                "annotated record fields are not supported",
+                Some(sp),
+                state.diagnosticPath
+              )
+            )
+          else if strMember(name, seen) then
+            Err(
+              elabErr(
+                "duplicate-field",
+                "duplicate record field " + name,
+                Some(sp),
+                state.diagnosticPath
+              )
+            )
+          else
+            collectRecordBindingsLoop(
+              state,
+              rest,
+              [name, ...seen],
+              [{ name = name, value = val, span = sp }, ...revAcc]
+            ),
+        _ =>
+          Err(
+            elabErr(
+              "unsupported-syntax",
+              "record value entries must be bindings",
+              Some(itemSpan(item)),
+              state.diagnosticPath
+            )
+          )
+      }
+  }
+
+recordValueBindings: (ElabState, SurfaceExpr) ->
+  Result(List(RecordBindingEntry), Diagnostic)
+recordValueBindings = (state, expr) =>
+  match (expr) {
+    @ECombination(items, _) => collectRecordBindingsLoop(state, items, [], []),
+    _ =>
+      Err(
+        elabErr(
+          "unsupported-syntax",
+          "expected a record value",
+          Some(exprSpan(expr)),
+          state.diagnosticPath
+        )
+      )
+  }
+
+firstColonPosLoop: (List(Char), Int) -> Int
+firstColonPosLoop <- (chars, idx) =>
+  match (chars) {
+    @[] => -1,
+    @[c, ...rest] => if c == ':' then idx else firstColonPosLoop(rest, idx + 1)
+  }
+
+lastColonPosLoop: (List(Char), Int, Int) -> Int
+lastColonPosLoop <- (chars, idx, found) =>
+  match (chars) {
+    @[] => found,
+    @[c, ...rest] =>
+      let next = if c == ':' then idx else found in
+      lastColonPosLoop(rest, idx + 1, next)
+  }
+
+takeCharsInt: (List(Char), Int) -> List(Char)
+takeCharsInt <- (chars, n) =>
+  if n <= 0 then
+    []
+  else
+    match (chars) {
+      @[] => [],
+      @[c, ...rest] => [c, ...takeCharsInt(rest, n - 1)]
+    }
+
+modulePackageName: String -> Maybe(String)
+modulePackageName = modName =>
+  if modName == "" then
+    None
+  else if modName == "std" then
+    Some("std")
+  else
+    let chars = Strings.toChars(modName) in
+    let pos = firstColonPosLoop(chars, 0) in
+    if pos < 0 then None else Some(Strings.fromChars(takeCharsInt(chars, pos)))
+
+definitionPackageName: String -> Maybe(String)
+definitionPackageName = id =>
+  let chars = Strings.toChars(id) in
+  let lastColon = lastColonPosLoop(chars, 0, -1) in
+  if lastColon < 0 then
+    Some("std")
+  else
+    let modPart = Strings.fromChars(takeCharsInt(chars, lastColon)) in
+    modulePackageName(modPart)
+
+coreHeadGlobalId: CoreTerm -> Maybe(String)
+coreHeadGlobalId <- term =>
+  match (term) {
+    @Global(id, _) => Some(id),
+    @AppGroup(fn, _, _) => coreHeadGlobalId(fn),
+    @LamGroup(_, body, _) => coreHeadGlobalId(body),
+    _ => None
+  }
+
+instanceArgOwnerId: (EvalCtx, CoreTerm, SemVal) -> {
+  ownerId: Maybe(String),
+  ctx: EvalCtx
+}
+instanceArgOwnerId = (ctx, argCore, argPat) =>
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, argPat)) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = argPat, ctx = ctx }
+  } in
+  let pat = fRes.val in
+  let oid: Maybe(String) = match (sourceTypeInfo(pat)) {
+    @Some(src) => Some(src.id),
+    @None =>
+      match (pat) {
+        @SemNewtypeType(_, _, _, @Some(nid), _, _, _) => Some(nid),
+        @SemChoiceType(_, _, _, @Some(nid), _, _) => Some(nid),
+        @SemNeutral(@NeutralGlobal(gid), _, _, _) => Some(gid),
+        @SemRecordType(_, _, _, _, _) => coreHeadGlobalId(argCore),
+        @SemLamGroup(_, _, _, _, _, _) => coreHeadGlobalId(argCore),
+        _ => None
+      }
+  } in
+  { ownerId = oid, ctx = fRes.ctx }
+
+eqMaybeStrLocal: (Maybe(String), Maybe(String)) -> Bool
+eqMaybeStrLocal = (a, b) =>
+  match (a) {
+    @None =>
+      match (b) {
+        @None => True,
+        @Some(_) => False
+      },
+    @Some(sa) =>
+      match (b) {
+        @None => False,
+        @Some(sb) => sa == sb
+      }
+  }
+
+anyHeadArgLocalLoop: (EvalCtx, Maybe(String), List(CoreTerm), List(SemVal)) -> {
+  local: Bool,
+  ctx: EvalCtx
+}
+anyHeadArgLocalLoop <- (ctx, currentPkg, cores, pats) =>
+  match (cores) {
+    @[] => { local = False, ctx = ctx },
+    @[c, ...crest] =>
+      match (pats) {
+        @[] => { local = False, ctx = ctx },
+        @[p, ...prest] =>
+          let o = instanceArgOwnerId(ctx, c, p) in
+          let matches = match (o.ownerId) {
+            @Some(oid) =>
+              eqMaybeStrLocal(currentPkg, definitionPackageName(oid)),
+            @None => False
+          } in
+          if matches then
+            { local = True, ctx = o.ctx }
+          else
+            anyHeadArgLocalLoop(o.ctx, currentPkg, crest, prest)
+      }
+  }
+
+instanceHeadLocalP: (EvalCtx, String, String, List(CoreTerm), List(SemVal)) -> {
+  local: Bool,
+  ctx: EvalCtx
+}
+instanceHeadLocalP = (ctx, modName, ifaceId, headArgCores, headArgPats) =>
+  let curPkg = modulePackageName(modName) in
+  if eqMaybeStrLocal(curPkg, definitionPackageName(ifaceId)) then
+    { local = True, ctx = ctx }
+  else
+    anyHeadArgLocalLoop(ctx, curPkg, headArgCores, headArgPats)
+
+elaborateImplParamsLoop: (
+  ElabHooks,
+  ElabState,
+  ElabCtx,
+  List(PatParam),
+  List(String),
+  List(Binder)
+) -> ElabResult(ImplicitBindersOut)
+elaborateImplParamsLoop <- (hooks, state, curCtx, params, seen, revBinders) =>
+  match (params) {
+    @[] =>
+      Ok({
+        value = { binders = reverse<Binder>(revBinders), context = curCtx },
+        state = state
+      }),
+    @[p, ...rest] =>
+      let sp = Some(p.span) in
+      match (p.pattern) {
+        @PVar(name, _) =>
+          if strMember(name, seen) then
+            elabFail<ImplicitBindersOut>(
+              state,
+              "duplicate-binding",
+              "duplicate implicit parameter " + name,
+              sp
+            )
+          else
+            match (p.annotation) {
+              @None =>
+                elabFail<ImplicitBindersOut>(
+                  state,
+                  "missing-annotation",
+                  "implicit parameter requires a type annotation",
+                  sp
+                ),
+              @Some(annExpr) =>
+                let @Ok(ann) = elaborateBinderAnnotWithHooks(
+                  hooks,
+                  state,
+                  curCtx,
+                  annExpr
+                )
+                  else! @Err(e) => Err(e) in
+                let effMult = if ann.value.erased then
+                  Erased
+                else
+                  ann.value.multiplicity in
+                let binder = makeBinder(
+                  Some(name),
+                  ann.value.core,
+                  effMult,
+                  Implicit,
+                  NoneRole,
+                  sp
+                ) in
+                let nextCtx = kernelExtendLocal(
+                  curCtx,
+                  Some(name),
+                  ann.value.semantic,
+                  effMult,
+                  Implicit,
+                  None,
+                  sp
+                ) in
+                elaborateImplParamsLoop(
+                  hooks,
+                  ann.state,
+                  nextCtx,
+                  rest,
+                  [name, ...seen],
+                  [binder, ...revBinders]
+                )
+            },
+        _ =>
+          elabFail<ImplicitBindersOut>(
+            state,
+            "unsupported-pattern",
+            "implicit parameter patterns are not supported here",
+            sp
+          )
+      }
+  }
+
+evalZonkedListLoop: (ElabState, List(CoreTerm), Int) -> ElabResult(List(SemVal))
+evalZonkedListLoop <- (state, cores, depth) =>
+  match (cores) {
+    @[] => Ok({ value = [], state = state }),
+    @[c, ...rest] =>
+      let zc = zonkCoreTermMaybe(c, state, depth) in
+      let @Ok(ev) = evalCore(state.evalCtx, zc, kernelEnvForDepth(depth))
+        else! @Err(e) => Err(e) in
+      let @Ok(tail) = evalZonkedListLoop(
+        stateWithEvalCtx(state, ev.ctx),
+        rest,
+        depth
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = [ev.value, ...tail.value], state = tail.state })
+  }
+
+instanceBinderSubgoalsLoop: (ElabState, List(Binder), Int) ->
+  ElabResult(List(InstanceSubgoal))
+instanceBinderSubgoalsLoop <- (state, binders, prefixDepth) =>
+  match (binders) {
+    @[] => Ok({ value = [], state = state }),
+    @[b, ...rest] =>
+      match (b.role) {
+        @Dictionary(ifaceId, argCores) =>
+          let @Ok(argsEv) = evalZonkedListLoop(state, argCores, prefixDepth)
+            else! @Err(e) => Err(e) in
+          let @Ok(tail) = instanceBinderSubgoalsLoop(
+            argsEv.state,
+            rest,
+            prefixDepth + 1
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = [
+              { interfaceId = ifaceId, args = argsEv.value },
+              ...tail.value
+            ],
+            state = tail.state
+          }),
+        _ => instanceBinderSubgoalsLoop(state, rest, prefixDepth + 1)
+      }
+  }
+
+checkInstanceOverlapLoop: (EvalCtx, InstanceInfo, List(InstanceInfo)) -> {
+  overlaps: Bool,
+  ctx: EvalCtx
+}
+checkInstanceOverlapLoop <- (ctx, inst, existing) =>
+  match (existing) {
+    @[] => { overlaps = False, ctx = ctx },
+    @[ex, ...rest] =>
+      if ex.interfaceId == inst.interfaceId then
+        let ov = instanceHeadsOverlapP(ctx, inst, ex) in
+        if ov.overlap then
+          { overlaps = True, ctx = ov.ctx }
+        else
+          checkInstanceOverlapLoop(ov.ctx, inst, rest)
+      else
+        checkInstanceOverlapLoop(ctx, inst, rest)
+  }
+
+findSuperSpecByField: (List(InterfaceConstraintSpec), String) ->
+  Maybe(InterfaceConstraintSpec)
+findSuperSpecByField <- (specs, fieldName) =>
+  match (specs) {
+    @[] => None,
+    @[s, ...rest] =>
+      if s.fieldName == fieldName then
+        Some(s)
+      else
+        findSuperSpecByField(rest, fieldName)
+  }
+
+findRecordBindingByName: (List(RecordBindingEntry), String) ->
+  Maybe(RecordBindingEntry)
+findRecordBindingByName <- (entries, name) =>
+  match (entries) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.name == name then Some(e) else findRecordBindingByName(rest, name)
+  }
+
+evalSuperArgsForHead: (ElabState, List(CoreTerm), List(SemVal)) ->
+  ElabResult(List(SemVal))
+evalSuperArgsForHead <- (state, cores, env) =>
+  match (cores) {
+    @[] => Ok({ value = [], state = state }),
+    @[c, ...rest] =>
+      let @Ok(ev) = evalCore(state.evalCtx, c, env) else! @Err(e) => Err(e) in
+      let @Ok(tail) = evalSuperArgsForHead(
+        stateWithEvalCtx(state, ev.ctx),
+        rest,
+        env
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = [ev.value, ...tail.value], state = tail.state })
+  }
+
+elaborateInstanceFieldsLoop: (
+  ElabHooks,
+  ElabState,
+  InterfaceInfo,
+  ElabCtx,
+  SemVal,
+  List(SemVal),
+  List(RecordBindingEntry),
+  List(Key),
+  Int,
+  List(SemVal),
+  List(RecordEntry),
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+elaborateInstanceFieldsLoop <- (
+  hooks,
+  state,
+  iface,
+  implCtx,
+  expRecType,
+  headVals,
+  methBindings,
+  fields,
+  idx,
+  priorVals,
+  revEntries,
+  span
+) =>
+  match (fields) {
+    @[] =>
+      Ok({
+        value = RecordValue(reverse<RecordEntry>(revEntries), span),
+        state = state
+      }),
+    @[field, ...rest] =>
+      let @Ok(ft) = instantiateRecordFieldType(
+        state.evalCtx,
+        expRecType,
+        idx,
+        priorVals
+      )
+        else! @Err(e) => Err(e) in
+      let st1 = stateWithEvalCtx(state, ft.ctx) in
+      let valCoreMatch: ElabResult(CoreTerm) = match (
+        findSuperSpecByField(iface.superconstraints, field.name)
+      ) {
+        @Some(superSpec) =>
+          let @Ok(supArgs) = evalSuperArgsForHead(
+            st1,
+            superSpec.argCores,
+            reverse<SemVal>(headVals)
+          )
+            else! @Err(e) => Err(e) in
+          let goal = resolveConstraintGoal(
+            supArgs.state,
+            superSpec.interfaceId,
+            supArgs.value,
+            implCtx,
+            implCtx.depth
+          ) in
+          match (goal.status) {
+            @GoalSolved(dictCore) =>
+              Ok({ value = dictCore, state = goal.state }),
+            other =>
+              elabFail<CoreTerm>(
+                goal.state,
+                constraintStatusCode(other),
+                "cannot resolve superconstraint "
+                  + superSpec.interfaceName
+                  + " for instance",
+                span
+              )
+          },
+        @None =>
+          match (findRecordBindingByName(methBindings, field.name)) {
+            @None =>
+              elabFail<CoreTerm>(
+                st1,
+                "missing-method",
+                "missing method " + field.name,
+                span
+              ),
+            @Some(binding) =>
+              hooks.elaborateCheck(st1, implCtx, binding.value, ft.value)
+          }
+      } in
+      let @Ok(valCoreRes) = valCoreMatch else! @Err(e) => Err(e) in
+      let evVal = safeEvaluateCore(
+        valCoreRes.state,
+        valCoreRes.value,
+        implCtx
+      ) in
+      let entry: RecordEntry = {
+        name = field.name,
+        value = valCoreRes.value,
+        span = span
+      } in
+      elaborateInstanceFieldsLoop(
+        hooks,
+        evVal.state,
+        iface,
+        implCtx,
+        expRecType,
+        headVals,
+        methBindings,
+        rest,
+        idx + 1,
+        appendList<SemVal>(priorVals, [evVal.value]),
+        [entry, ...revEntries],
+        span
+      )
+  }
+
+InstanceHeader = {
+  id: String,
+  signatureCore: CoreTerm,
+  kind: CoreDefKind,
+  instanceInfo: InstanceInfo,
+  iface: InterfaceInfo,
+  implicitBinders: List(Binder),
+  implicitContext: ElabCtx,
+  contextDepth: Int,
+  expectedRecordType: SemVal,
+  headArgCores: List(CoreTerm),
+  bodySurface: SurfaceExpr,
+  span: Maybe(Span)
+}
+
+makeIdentityLevelMap: (Int, Int) -> List(Pair(Int, Int))
+makeIdentityLevelMap <- (idx, count) =>
+  if idx >= count then
+    []
+  else
+    [{ first = idx, second = idx }, ...makeIdentityLevelMap(idx + 1, count)]
+
+countNoneRoleBinders: List(Binder) -> Int
+countNoneRoleBinders <- bs =>
+  match (bs) {
+    @[] => 0,
+    @[b, ...rest] =>
+      match (b.role) {
+        @NoneRole => 1 + countNoneRoleBinders(rest),
+        _ => countNoneRoleBinders(rest)
+      }
+  }
+
+checkAllTypeParamsUsedLoop: (
+  ElabState,
+  List(String),
+  List(String),
+  Maybe(Span)
+) -> Result(Unit, Diagnostic)
+checkAllTypeParamsUsedLoop <- (state, paramNames, headRefs, span) =>
+  match (paramNames) {
+    @[] => Ok({}),
+    @[n, ...rest] =>
+      if strMember(n, headRefs) then
+        checkAllTypeParamsUsedLoop(state, rest, headRefs, span)
+      else
+        Err(
+          elabErr(
+            "invalid-instance-head",
+            "instance parameter " + n + " does not appear in the head",
+            span,
+            state.diagnosticPath
+          )
+        )
+  }
+
+checkHeadRefsBoundLoop: (ElabState, List(String), List(String), Maybe(Span)) ->
+  Result(Unit, Diagnostic)
+checkHeadRefsBoundLoop <- (state, headRefs, paramNames, span) =>
+  match (headRefs) {
+    @[] => Ok({}),
+    @[n, ...rest] =>
+      let isBound = strMember(n, paramNames)
+        || isSome(lookupSurfaceGlobal(state, n))
+        || isSome(lookupBuiltinTypeName(n))
+        || n == "Type" in
+      if isBound then
+        checkHeadRefsBoundLoop(state, rest, paramNames, span)
+      else
+        Err(
+          elabErr(
+            "invalid-instance-head",
+            "head variable " + n + " is not bound by impl parameters",
+            span,
+            state.diagnosticPath
+          )
+        )
+  }
+
+elaborateInstanceBindingHeader: (
+  ElabHooks,
+  ElabState,
+  SurfaceExpr,
+  List(PatParam),
+  List(SurfaceExpr),
+  SurfaceExpr,
+  Maybe(Span)
+) -> ElabResult(InstanceHeader)
+elaborateInstanceBindingHeader = (
+  hooks,
+  state,
+  headSurface,
+  implParams,
+  implConstraints,
+  bodySurface,
+  span
+) =>
+  let headSpan = Some(exprSpan(headSurface)) in
+  match (parseInterfaceApplicationSurface(headSurface)) {
+    @None =>
+      elabFail<InstanceHeader>(
+        state,
+        "invalid-instance-head",
+        "instance head must be an interface applied to type arguments",
+        headSpan
+      ),
+    @Some(parsed) =>
+      if parsed.name == unrestrictedInterfaceName then
+        elabFail<InstanceHeader>(
+          state,
+          "sealed-constraint",
+          "Unrestricted is a sealed constraint and cannot be implemented",
+          headSpan
+        )
+      else
+        match (parsed.args) {
+          @[] =>
+            elabFail<InstanceHeader>(
+              state,
+              "invalid-instance-head",
+              "instance head must be an interface applied to type arguments",
+              headSpan
+            ),
+          argSurfaces =>
+            match (lookupInterfaceByName(state, parsed.name)) {
+              @None =>
+                elabFail<InstanceHeader>(
+                  state,
+                  "unknown-interface",
+                  "unknown interface " + parsed.name,
+                  headSpan
+                ),
+              @Some(iface) =>
+                let expArity = listLenInt<InterfaceParam>(iface.parameters) in
+                let actArity = listLenInt<SurfaceExpr>(argSurfaces) in
+                if expArity != actArity then
+                  elabFail<InstanceHeader>(
+                    state,
+                    "invalid-instance-head",
+                    "interface "
+                      + parsed.name
+                      + " expects "
+                      + show(expArity)
+                      + " argument(s), got "
+                      + show(actArity),
+                    headSpan
+                  )
+                else
+                  let @Ok(tpRes) = elaborateImplParamsLoop(
+                    hooks,
+                    state,
+                    emptyKernelContext(),
+                    implParams,
+                    [],
+                    []
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(cRes) = elaborateImplicitConstraintBinders(
+                    hooks,
+                    tpRes.state,
+                    tpRes.value.context,
+                    implConstraints
+                  )
+                    else! @Err(e) => Err(e) in
+                  let implBinders = appendList<Binder>(
+                    tpRes.value.binders,
+                    cRes.value.binders
+                  ) in
+                  let implCtx = cRes.value.context in
+                  let typeParamCount = listLenInt<PatParam>(implParams) in
+                  let typeParamNames = flatMapList<PatParam, String>(
+                    implParams,
+                    p =>
+                      match (p.pattern) {
+                        @PVar(n, _) => [n],
+                        _ => []
+                      }
+                  ) in
+                  let headRefs = surfRefNamesExprList(argSurfaces) in
+                  let @Ok(_) = checkAllTypeParamsUsedLoop(
+                    cRes.state,
+                    typeParamNames,
+                    headRefs,
+                    span
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(_) = checkHeadRefsBoundLoop(
+                    cRes.state,
+                    headRefs,
+                    typeParamNames,
+                    span
+                  )
+                    else! @Err(e) => Err(e) in
+                  let @Ok(headInf) = hooks.elaborateInfer(
+                    cRes.state,
+                    implCtx,
+                    headSurface
+                  )
+                    else! @Err(e) => Err(e) in
+                  match (headInf.value.core) {
+                    @AppGroup(@Global(hid, _), headArgCores, _) =>
+                      if hid != iface.id
+                        || typeParamCount
+                          != countNoneRoleBinders(implBinders) then
+                        elabFail<InstanceHeader>(
+                          headInf.state,
+                          "invalid-instance-head",
+                          "instance head must be the specified interface application",
+                          headSpan
+                        )
+                      else
+                        let @Ok(recEv) = kernelEvaluateType(
+                          headInf.state.evalCtx,
+                          implCtx,
+                          headInf.value.core
+                        )
+                          else! @Err(e) => Err(e) in
+                        let st1 = stateWithEvalCtx(headInf.state, recEv.ctx) in
+                        match (recEv.value) {
+                          @SemRecordType(_, _, _, _, _) =>
+                            let ctxDepth = implCtx.depth in
+                            let @Ok(headPats) = evalZonkedListLoop(
+                              st1,
+                              headArgCores,
+                              ctxDepth
+                            )
+                              else! @Err(e) => Err(e) in
+                            let @Ok(subgoals) = instanceBinderSubgoalsLoop(
+                              headPats.state,
+                              implBinders,
+                              0
+                            )
+                              else! @Err(e) => Err(e) in
+                            let nextInstNum = subgoals.state.instanceCounter
+                              + 1 in
+                            let id = subgoals.state.moduleName
+                              + ":$instance"
+                              + show(nextInstNum) in
+                            let st2 = {
+                              ...subgoals.state,
+                              instanceCounter = nextInstNum
+                            } in
+                            let instInfo: InstanceInfo = {
+                              id = id,
+                              interfaceId = iface.id,
+                              interfaceName = iface.name,
+                              headArgs = headPats.value,
+                              varLevelMap = makeIdentityLevelMap(
+                                0,
+                                typeParamCount
+                              ),
+                              typeParamCount = typeParamCount,
+                              subgoals = subgoals.value,
+                              binderCount = listLenInt<Binder>(implBinders),
+                              span = span,
+                              path = st2.diagnosticPath
+                            } in
+                            let locChk = instanceHeadLocalP(
+                              st2.evalCtx,
+                              st2.moduleName,
+                              iface.id,
+                              headArgCores,
+                              headPats.value
+                            ) in
+                            let st3 = stateWithEvalCtx(st2, locChk.ctx) in
+                            if !locChk.local then
+                              elabFail<InstanceHeader>(
+                                st3,
+                                "orphan-instance",
+                                "orphan impl for "
+                                  + iface.name
+                                  + ": neither the interface nor any head type constructor is defined in the current package",
+                                span
+                              )
+                            else
+                              let ovChk = checkInstanceOverlapLoop(
+                                st3.evalCtx,
+                                instInfo,
+                                st3.instances
+                              ) in
+                              let st4 = stateWithEvalCtx(st3, ovChk.ctx) in
+                              if ovChk.overlaps then
+                                elabFail<InstanceHeader>(
+                                  st4,
+                                  "overlapping-instance",
+                                  "instance for "
+                                    + iface.name
+                                    + " overlaps an existing instance",
+                                  span
+                                )
+                              else
+                                let @Ok(recRb) = readbackValue(
+                                  st4.evalCtx,
+                                  recEv.value,
+                                  ctxDepth
+                                )
+                                  else! @Err(e) => Err(e) in
+                                let st5 = stateWithEvalCtx(st4, recRb.ctx) in
+                                let sigCore = match (implBinders) {
+                                  @[] => recRb.value,
+                                  _ =>
+                                    PiGroup(
+                                      implBinders,
+                                      recRb.value,
+                                      False,
+                                      Default,
+                                      Default,
+                                      span
+                                    )
+                                } in
+                                let kind = match (implBinders) {
+                                  @[] => DefAlias,
+                                  _ => DefFunction
+                                } in
+                                Ok({
+                                  value = {
+                                    id = id,
+                                    signatureCore = sigCore,
+                                    kind = kind,
+                                    instanceInfo = instInfo,
+                                    iface = iface,
+                                    implicitBinders = implBinders,
+                                    implicitContext = implCtx,
+                                    contextDepth = ctxDepth,
+                                    expectedRecordType = recEv.value,
+                                    headArgCores = headArgCores,
+                                    bodySurface = bodySurface,
+                                    span = span
+                                  },
+                                  state = st5
+                                }),
+                          _ =>
+                            elabFail<InstanceHeader>(
+                              st1,
+                              "invalid-instance-head",
+                              "instance head must evaluate to an interface combination type",
+                              headSpan
+                            )
+                        },
+                    _ =>
+                      elabFail<InstanceHeader>(
+                        headInf.state,
+                        "invalid-instance-head",
+                        "instance head must be the specified interface application",
+                        headSpan
+                      )
+                  }
+            }
+        }
+  }
+
+checkUnknownMethodsLoop: (ElabState, List(String), List(String), Maybe(Span)) ->
+  Result(Unit, Diagnostic)
+checkUnknownMethodsLoop <- (state, provided, declared, span) =>
+  match (provided) {
+    @[] => Ok({}),
+    @[m, ...rest] =>
+      if strMember(m, declared) then
+        checkUnknownMethodsLoop(state, rest, declared, span)
+      else
+        Err(
+          elabErr(
+            "unknown-method",
+            "interface has no method " + m,
+            span,
+            state.diagnosticPath
+          )
+        )
+  }
+
+elaborateInstanceBindingBody: (ElabHooks, ElabState, InstanceHeader) ->
+  ElabResult(CoreDef)
+elaborateInstanceBindingBody = (hooks, state, header) =>
+  let @Ok(methBindings) = recordValueBindings(state, header.bodySurface)
+    else! @Err(e) => Err(e) in
+  let providedNames = mapList<RecordBindingEntry, String>(
+    methBindings,
+    e => e.name
+  ) in
+  let declaredNames = mapList<InterfaceMethod, String>(
+    header.iface.methods,
+    m => m.name
+  ) in
+  let missing = filter<String>(
+    declaredNames,
+    n => !strMember(n, providedNames)
+  ) in
+  match (missing) {
+    @[firstMissing, ..._] =>
+      elabFail<CoreDef>(
+        state,
+        "missing-method",
+        "instance does not implement method " + firstMissing,
+        header.span
+      ),
+    @[] =>
+      let @Ok(_) = checkUnknownMethodsLoop(
+        state,
+        providedNames,
+        declaredNames,
+        header.span
+      )
+        else! @Err(e) => Err(e) in
+      let expectedFields: List(Key) = match (header.expectedRecordType) {
+        @SemRecordType(@RecordType(ks, _), _, _, _, _) => ks,
+        _ => []
+      } in
+      let @Ok(headVals) = evalZonkedListLoop(
+        state,
+        header.headArgCores,
+        header.contextDepth
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(recVal) = elaborateInstanceFieldsLoop(
+        hooks,
+        headVals.state,
+        header.iface,
+        header.implicitContext,
+        header.expectedRecordType,
+        headVals.value,
+        methBindings,
+        expectedFields,
+        0,
+        [],
+        [],
+        header.span
+      )
+        else! @Err(e) => Err(e) in
+      let bodyCore = match (header.implicitBinders) {
+        @[] => recVal.value,
+        bs => LamGroup(bs, recVal.value, header.span)
+      } in
+      Ok({
+        value = {
+          id = header.id,
+          kind = header.kind,
+          signature = header.signatureCore,
+          body = Some(bodyCore),
+          totalP = True,
+          pureP = True,
+          coverageCompleteP = recVal.state.definitionCoverageCompleteP,
+          valueMultiplicity = Default,
+          unrestrictedP = False,
+          runtimeRepresentation = ReprNone,
+          mutualGroupId = None,
+          span = header.span
+        },
+        state = recVal.state
+      })
+  }
+
+elaborateToplevelInstanceBinding: (
+  ElabHooks,
+  ElabState,
+  SurfaceExpr,
+  List(PatParam),
+  List(SurfaceExpr),
+  SurfaceExpr,
+  Maybe(Span)
+) -> ElabResult(CoreDef)
+elaborateToplevelInstanceBinding = (
+  hooks,
+  state,
+  headSurface,
+  implParams,
+  implConstraints,
+  bodySurface,
+  span
+) =>
+  let @Ok(hdr) = elaborateInstanceBindingHeader(
+    hooks,
+    state,
+    headSurface,
+    implParams,
+    implConstraints,
+    bodySurface,
+    span
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(defRes) = elaborateInstanceBindingBody(hooks, hdr.state, hdr.value)
+    else! @Err(e) => Err(e) in
+  let @Ok(fin) = finalizeCoreDefinition(defRes.state, defRes.value)
+    else! @Err(e) => Err(e) in
+  let @Ok(tot) = hooks.finalizeTotality(fin.state, fin.value)
+    else! @Err(e) => Err(e) in
+  let @Ok(nextGlobals) = registerCoreDef(tot.state.evalCtx.globals, tot.value)
+    else! @Err(e) => Err(e) in
+  let st1 = stateRegisterDef(
+    stateWithGlobals(tot.state, nextGlobals),
+    tot.value
+  ) in
+  let st2 = registerInstanceInfo(st1, hdr.value.instanceInfo) in
+  Ok({ value = tot.value, state = st2 })
+
+dropCharsIntLocal: (List(Char), Int) -> List(Char)
+dropCharsIntLocal <- (chars, n) =>
+  if n <= 0 then
+    chars
+  else
+    match (chars) {
+      @[] => [],
+      @[_, ...rest] => dropCharsIntLocal(rest, n - 1)
+    }
+
+modulePrefixP: (String, String) -> Bool
+modulePrefixP = (id, modName) =>
+  let prefix = modName + ":" in
+  if !Strings.startsWith(prefix, id) then
+    False
+  else
+    let restChars = dropCharsIntLocal(
+      Strings.toChars(id),
+      listLenInt<Char>(Strings.toChars(prefix))
+    ) in
+    let nextColon = firstColonPosLoop(restChars, 0) in
+    if nextColon < 0 then
+      True
+    else
+      let afterColon = Strings.fromChars(
+        dropCharsIntLocal(restChars, nextColon)
+      ) in
+      Strings.startsWith(":ctor:", afterColon)
+
+hasEnsuresCompanion: (List(EnsuresContract), String) -> Bool
+hasEnsuresCompanion <- (contracts, compId) =>
+  match (contracts) {
+    @[] => False,
+    @[c, ...rest] =>
+      if c.companionId == compId then
+        True
+      else
+        hasEnsuresCompanion(rest, compId)
+  }
+
+mergeEnsuresContracts: (ElabState, List(EnsuresContract)) -> ElabState
+mergeEnsuresContracts = (state, incoming) =>
+  foldl<EnsuresContract, ElabState>(
+    incoming,
+    state,
+    (st, c) =>
+      if hasEnsuresCompanion(st.ensuresContracts, c.companionId) then
+        st
+      else
+        {
+          ...st,
+          ensuresContracts = appendList<EnsuresContract>(
+            st.ensuresContracts,
+            [c]
+          )
+        }
+  )
+
+mergeExportNamesLoop: (ElabState, List(Pair(String, String)), Maybe(Span)) ->
+  Result(ElabState, Diagnostic)
+mergeExportNamesLoop <- (state, entries, span) =>
+  match (entries) {
+    @[] => Ok(state),
+    @[pair, ...rest] =>
+      match (lookupSurfaceGlobal(state, pair.first)) {
+        @Some(existing) =>
+          if existing != pair.second then
+            Err(
+              elabErr(
+                "import-conflict",
+                "imported name "
+                  + pair.first
+                  + " conflicts with an existing definition",
+                span,
+                state.diagnosticPath
+              )
+            )
+          else
+            mergeExportNamesLoop(state, rest, span),
+        @None =>
+          mergeExportNamesLoop(
+            stateRegisterName(state, pair.first, pair.second),
+            rest,
+            span
+          )
+      }
+  }
+
+hasInstanceId: (List(InstanceInfo), String) -> Bool
+hasInstanceId <- (instances, id) =>
+  match (instances) {
+    @[] => False,
+    @[i, ...rest] => if i.id == id then True else hasInstanceId(rest, id)
+  }
+
+mergeInstancesLoop: (ElabState, List(InstanceInfo), Maybe(Span)) ->
+  Result(ElabState, Diagnostic)
+mergeInstancesLoop <- (state, incoming, span) =>
+  match (incoming) {
+    @[] => Ok(state),
+    @[inst, ...rest] =>
+      if hasInstanceId(state.instances, inst.id) then
+        mergeInstancesLoop(state, rest, span)
+      else
+        let ov = checkInstanceOverlapLoop(
+          state.evalCtx,
+          inst,
+          state.instances
+        ) in
+        let st1 = stateWithEvalCtx(state, ov.ctx) in
+        if ov.overlaps then
+          Err(
+            elabErr(
+              "overlapping-instance",
+              "imported instance for "
+                + inst.interfaceName
+                + " overlaps an existing instance",
+              span,
+              st1.diagnosticPath
+            )
+          )
+        else
+          mergeInstancesLoop(registerInstanceInfo(st1, inst), rest, span)
+  }
+
+mergeModuleInterfaceIntoState: (
+  ElabState,
+  ModuleInterface,
+  Bool,
+  Bool,
+  Maybe(Span)
+) -> Result(ElabState, Diagnostic)
+mergeModuleInterfaceIntoState = (state, modIface, namesP, instancesP, span) =>
+  let st1Res: Result(ElabState, Diagnostic) = if namesP then
+    let s0 = mergeEnsuresContracts(state, modIface.ensuresContracts) in
+    let @Ok(s1) = mergeExportNamesLoop(
+      s0,
+      M.toList<String, String>(modIface.exports),
+      span
+    )
+      else! @Err(e) => Err(e) in
+    let s2 = foldl<InterfaceInfo, ElabState>(
+      modIface.interfaces,
+      s1,
+      (st, iface) =>
+        if M.member<String, InterfaceInfo>(st.interfaces, iface.id) then
+          st
+        else
+          registerInterfaceInfo(st, iface)
+    ) in
+    let s3 = foldl<UniqueConstructorEntry, ElabState>(
+      modIface.uniqueConstructors,
+      s2,
+      (st, u) =>
+        if M.member<String, UniqueConstructorEntry>(
+          st.uniqueConstructors,
+          u.name
+        ) then
+          st
+        else
+          {
+            ...st,
+            uniqueConstructors = M.insert<String, UniqueConstructorEntry>(
+              st.uniqueConstructors,
+              u.name,
+              u
+            )
+          }
+    ) in
+    let s4 = foldl<LexicalConstructorEntry, ElabState>(
+      modIface.lexicalConstructors,
+      s3,
+      (st, l) =>
+        registerLexicalConstructor(st, l.name, l.choiceId, CtorSourceImport)
+    ) in
+    Ok(s4)
+  else
+    Ok(state) in
+  let @Ok(st1) = st1Res else! @Err(e) => Err(e) in
+  if instancesP then
+    let @Ok(st2) = mergeInstancesLoop(st1, modIface.instances, span)
+      else! @Err(e) => Err(e) in
+    Ok({
+      ...st2,
+      implImports = M.insert<String, List(InstanceInfo)>(
+        st2.implImports,
+        modIface.path,
+        modIface.instances
+      )
+    })
+  else
+    Ok(st1)
+
+addUniqueInstances: (List(InstanceInfo), List(InstanceInfo)) ->
+  List(InstanceInfo)
+addUniqueInstances = (acc, incoming) =>
+  foldl<InstanceInfo, List(InstanceInfo)>(
+    incoming,
+    acc,
+    (cur, inst) =>
+      if hasInstanceId(cur, inst.id) then
+        cur
+      else
+        appendList<InstanceInfo>(cur, [inst])
+  )
+
+collectExportedImplPathsLoop: (
+  ElabState,
+  List(String),
+  List(InstanceInfo),
+  Maybe(Span)
+) -> Result(List(InstanceInfo), Diagnostic)
+collectExportedImplPathsLoop <- (state, rawPaths, acc, span) =>
+  match (rawPaths) {
+    @[] => Ok(acc),
+    @[rawPath, ...rest] =>
+      let path = resolveModuleSpecId(state, rawPath) in
+      match (M.lookup<String, List(InstanceInfo)>(state.implImports, path)) {
+        @None =>
+          Err(
+            elabErr(
+              "impl-not-imported",
+              "export impl path "
+                + rawPath
+                + " has not been imported with import impl",
+              span,
+              state.diagnosticPath
+            )
+          ),
+        @Some(insts) =>
+          collectExportedImplPathsLoop(
+            state,
+            rest,
+            addUniqueInstances(acc, insts),
+            span
+          )
+      }
+  }
+
+collectExportedInstances: (ElabState, String, List(String), Maybe(Span)) ->
+  Result(List(InstanceInfo), Diagnostic)
+collectExportedInstances = (state, modName, exportImplPaths, span) =>
+  let localInsts = filter<InstanceInfo>(
+    state.instances,
+    inst => modulePrefixP(inst.id, modName)
+  ) in
+  collectExportedImplPathsLoop(state, exportImplPaths, localInsts, span)
+
+moduleInterfaceInterfacesFor: (ElabState, String, List(String)) ->
+  List(InterfaceInfo)
+moduleInterfaceInterfacesFor = (state, modName, exportedIds) =>
+  filter<InterfaceInfo>(
+    stateInterfaceList(state),
+    iface =>
+      modulePrefixP(iface.id, modName) && strMember(iface.id, exportedIds)
+  )
+
+moduleInterfaceUniqueConstructorsFor: (ElabState, String, List(String)) ->
+  List(UniqueConstructorEntry)
+moduleInterfaceUniqueConstructorsFor = (state, modName, exportedIds) =>
+  filter<UniqueConstructorEntry>(
+    mapList<Pair(String, UniqueConstructorEntry), UniqueConstructorEntry>(
+      M.toList<String, UniqueConstructorEntry>(state.uniqueConstructors),
+      p => p.second
+    ),
+    u =>
+      modulePrefixP(u.choiceId, modName) && strMember(u.choiceId, exportedIds)
+  )
+
+stripLamBodies: CoreTerm -> CoreTerm
+stripLamBodies <- term =>
+  match (term) {
+    @LamGroup(_, body, _) => stripLamBodies(body),
+    _ => term
+  }
+
+moduleInterfaceLexicalConstructorsFor: (ElabState, List(String)) ->
+  List(LexicalConstructorEntry)
+moduleInterfaceLexicalConstructorsFor = (state, exportedIds) =>
+  let gEnv = state.evalCtx.globals in
+  let res = foldl<
+    String,
+    { seen: M.Map(String, Bool), entries: List(LexicalConstructorEntry) }
+  >(
+    exportedIds,
+    { seen = M.empty<String, Bool>(), entries = [] },
+    (acc, id) =>
+      let canonId = resolveCanonicalGlobalId(gEnv, id) in
+      match (lookupCoreDef(gEnv, canonId)) {
+        @None => acc,
+        @Some(def) =>
+          if def.kind == DefOracle then
+            acc
+          else
+            match (def.body) {
+              @None => acc,
+              @Some(body) =>
+                match (stripLamBodies(body)) {
+                  @Choice(_, specs, _) =>
+                    foldl<
+                      ConstructorSpec,
+                      {
+                        seen: M.Map(String, Bool),
+                        entries: List(LexicalConstructorEntry)
+                      }
+                    >(
+                      specs,
+                      acc,
+                      (a, spec) =>
+                        match (spec.uniqueId) {
+                          @Some(_) => a,
+                          @None =>
+                            let key = spec.name + "::" + canonId in
+                            if M.member<String, Bool>(a.seen, key) then
+                              a
+                            else
+                              let entry: LexicalConstructorEntry = {
+                                name = spec.name,
+                                choiceId = canonId,
+                                sourceKind = CtorSourceImport
+                              } in
+                              {
+                                seen = M.insert<String, Bool>(
+                                  a.seen,
+                                  key,
+                                  True
+                                ),
+                                entries = [entry, ...a.entries]
+                              }
+                        }
+                    ),
+                  _ => acc
+                }
+            }
+      }
+  ) in
+  reverse<LexicalConstructorEntry>(res.entries)
+
+export {
+  BinderAnnotOut,
+  InterfaceAppParsed,
+  ImplicitBindersOut,
+  MethodMatch,
+  RecordBindingEntry,
+  InstanceHeader,
+  multKindToCore,
+  annotationMultiplicityCore,
+  elaborateTypeAnnotWithHooks,
+  elaborateBinderAnnotWithHooks,
+  parseInterfaceApplicationSurface,
+  elaborateInterfaceArgumentList,
+  elaborateImplicitConstraintBinders,
+  elaborateInterfaceDefinition,
+  findInterfaceMethod,
+  buildInterfaceMethodReference,
+  elaborateMethodReference,
+  surfaceReferencedVariableNames,
+  recordValueBindings,
+  modulePackageName,
+  definitionPackageName,
+  coreHeadGlobalId,
+  instanceHeadLocalP,
+  elaborateInstanceBindingHeader,
+  elaborateInstanceBindingBody,
+  elaborateToplevelInstanceBinding,
+  modulePrefixP,
+  mergeModuleInterfaceIntoState,
+  collectExportedInstances,
+  moduleInterfaceInterfacesFor,
+  moduleInterfaceUniqueConstructorsFor,
+  moduleInterfaceLexicalConstructorsFor
+}

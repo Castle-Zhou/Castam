@@ -1,0 +1,3590 @@
+M = import("std:map")
+@{ Span, Diagnostic } = import("frontend/span")
+import impl "frontend/span"
+@{
+  Multiplicity,
+  LiteralValue,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listLenInt,
+  listGetInt,
+  lookupCoreDef,
+  coreVisit
+} = import("core/ast")
+import impl "core/ast"
+@{
+  NumericKind,
+  NumericTypeDesc,
+  builtinNumericTypeById
+} = import("core/builtins")
+import impl "core/builtins"
+@{
+  SemNeutralHead,
+  SemSpineFrame,
+  SemVal,
+  MetaEntry,
+  EvalCtx,
+  evalCtxLookupMeta,
+  metaEntrySolved,
+  allocateSyntheticLevels,
+  makeSemNeutralVar,
+  unwrapSemMultiplicity,
+  semTypeOrigin,
+  semChoiceSourceGlobalId,
+  semChoiceSourceArgs,
+  semNewtypeSourceGlobalId,
+  semNewtypeSourceArgs
+} = import("core/value")
+import impl "core/value"
+@{
+  semChoiceConstructorSpecs,
+  findChoiceConstructorSpecByKey,
+  forceSem,
+  applySem,
+  evalCore,
+  evalChoicePayloadTypes,
+  levelEqual,
+  semPrimitiveTypeId,
+  instantiatePiDomain,
+  instantiatePiResult,
+  instantiateRecordFieldType,
+  readbackValue,
+  convertValue,
+  convertType,
+  convertCanonical
+} = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelBinding,
+  KernelContext,
+  kernelContextVariableTypes,
+  kernelEnvForDepth,
+  kernelEnvForContext,
+  kernelEvaluateType,
+  kernelPrimitiveType
+} = import("core/context")
+@{ coreTermHasUnsolvedMeta } = import("core/positivity")
+@{ inferCore, checkCore } = import("core/check")
+@{ unrestrictedInterfaceId, unrestrictedTypeP } = import("core/multiplicity")
+@{ checkCoreDefinition } = import("core/program")
+@{
+  ElabCtx,
+  InterfaceConstraintSpec,
+  InterfaceMethod,
+  InterfaceInfo,
+  InstanceSubgoal,
+  InstanceInfo,
+  EnsuresContract,
+  ElabHole,
+  Constraint,
+  ElabState,
+  ElabResult,
+  elabErr,
+  elabFail,
+  captureElabState,
+  restoreElabState,
+  stateWithEvalCtx,
+  lookupInterfaceById,
+  lookupInterfaceByName,
+  strMember
+} = import("elaborate/state")
+@{
+  semanticHasUnsolvedMeta,
+  substituteSemanticPattern,
+  elaborateNormalizeValue,
+  neutralGlobalApplicationArguments,
+  solveMeta,
+  unifyElabValues,
+  zonkCoreTermMaybe,
+  zonkCoreDef
+} = import("elaborate/meta")
+
+GoalStatus = choice {
+  GoalSolved(CoreTerm),
+  GoalDefer,
+  GoalNoInstance,
+  GoalInstanceCycle,
+  GoalNonTerminating,
+  GoalOverlapping
+}
+
+GoalOut = { status: GoalStatus, state: ElabState }
+
+PatternMatchStatus = choice {
+  PatMatch,
+  PatNoMatch,
+  PatDefer
+}
+
+PatternMatchOut = {
+  status: PatternMatchStatus,
+  bindings: M.Map(Int, SemVal),
+  ctx: EvalCtx
+}
+
+ConstraintStep = choice {
+  StepSolved,
+  StepDrop,
+  StepDefer
+}
+
+constraintStatusCode: GoalStatus -> String
+constraintStatusCode =
+  @GoalNoInstance => "no-instance"
+  <| @GoalInstanceCycle => "instance-cycle"
+  <| @GoalNonTerminating => "non-terminating-instance"
+  <| @GoalOverlapping => "overlapping-instance"
+  <| _ => "unresolved-constraint"
+
+eqStrList: (List(String), List(String)) -> Bool
+eqStrList <- (ls, rs) =>
+  match (ls) {
+    @[] =>
+      match (rs) {
+        @[] => True,
+        _ => False
+      },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => False,
+        @[r, ...rrest] => if l == r then eqStrList(lrest, rrest) else False
+      }
+  }
+
+eqIntList: (List(Int), List(Int)) -> Bool
+eqIntList <- (ls, rs) =>
+  match (ls) {
+    @[] =>
+      match (rs) {
+        @[] => True,
+        _ => False
+      },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => False,
+        @[r, ...rrest] => if l == r then eqIntList(lrest, rrest) else False
+      }
+  }
+
+assocIntGet: (Int, List(Pair(Int, Int))) -> Maybe(Int)
+assocIntGet <- (key, pairs) =>
+  match (pairs) {
+    @[] => None,
+    @[p, ...rest] =>
+      if p.first == key then Some(p.second) else assocIntGet(key, rest)
+  }
+
+patternVarIndex: (EvalCtx, SemVal, List(Pair(Int, Int))) -> {
+  index: Maybe(Int),
+  ctx: EvalCtx
+}
+patternVarIndex = (ctx, rawVal, varLevelMap) =>
+  let forcedRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, rawVal)) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = rawVal, ctx = ctx }
+  } in
+  match (forcedRes.val) {
+    @SemNeutral(@NeutralVar(lvl), @[], _, _) => {
+      index = assocIntGet(lvl, varLevelMap),
+      ctx = forcedRes.ctx
+    },
+    _ => { index = None, ctx = forcedRes.ctx }
+  }
+
+SourceTypeInfo = { id: String, args: List(SemVal), projections: List(String) }
+
+sourceTypeInfo: SemVal -> Maybe(SourceTypeInfo)
+sourceTypeInfo = val =>
+  match (semTypeOrigin(val)) {
+    @None => None,
+    @Some(origin) =>
+      match (val) {
+        @SemChoiceType(_, _, _, _, _, _) =>
+          Some({
+            id = origin.globalId,
+            args = semChoiceSourceArgs(val),
+            projections = origin.projections
+          }),
+        @SemNewtypeType(_, _, _, _, _, _, _) =>
+          Some({
+            id = origin.globalId,
+            args = semNewtypeSourceArgs(val),
+            projections = origin.projections
+          }),
+        _ => None
+      }
+  }
+
+mutual {
+  semTypeSizeList: (EvalCtx, List(SemVal), Int) -> { size: Int, ctx: EvalCtx }
+  semTypeSizeList <- (ctx, vals, fuel) =>
+    match (vals) {
+      @[] => { size = 0, ctx = ctx },
+      @[v, ...rest] =>
+        let r1 = semanticTypeSizeLoop(ctx, v, fuel) in
+        let r2 = semTypeSizeList(r1.ctx, rest, fuel) in
+        { size = r1.size + r2.size, ctx = r2.ctx }
+    }
+
+  semTypeSizeSpine: (EvalCtx, List(SemSpineFrame), Int) -> {
+    size: Int,
+    ctx: EvalCtx
+  }
+  semTypeSizeSpine <- (ctx, spine, fuel) =>
+    match (spine) {
+      @[] => { size = 0, ctx = ctx },
+      @[frame, ...rest] =>
+        match (frame) {
+          @SpineApp(args) =>
+            let r1 = semTypeSizeList(ctx, args, fuel) in
+            let r2 = semTypeSizeSpine(r1.ctx, rest, fuel) in
+            { size = r1.size + r2.size, ctx = r2.ctx },
+          @SpineProj(_) => semTypeSizeSpine(ctx, rest, fuel)
+        }
+    }
+
+  semanticTypeSizeLoop: (EvalCtx, SemVal, Int) -> { size: Int, ctx: EvalCtx }
+  semanticTypeSizeLoop <- (ctx, rawVal, fuel) =>
+    if fuel <= 0 then
+      { size = 0, ctx = ctx }
+    else
+      let forcedRes: { val: SemVal, ctx: EvalCtx } = match (
+        forceSem(ctx, rawVal)
+      ) {
+        @Ok(r) => { val = r.value, ctx = r.ctx },
+        @Err(_) => { val = rawVal, ctx = ctx }
+      } in
+      let val = forcedRes.val in
+      let ctx1 = forcedRes.ctx in
+      match (val) {
+        @SemUniverse(_, _, _, _) => { size = 1, ctx = ctx1 },
+        @SemMeta(_, _, _, _) => { size = 1, ctx = ctx1 },
+        @SemChoiceType(_, env, _, _, _, _) =>
+          let args = match (semChoiceSourceArgs(val)) {
+            @[] => env,
+            xs => xs
+          } in
+          let r = semTypeSizeList(ctx1, args, fuel - 1) in
+          { size = 1 + r.size, ctx = r.ctx },
+        @SemMultiplicityType(_, inner, _, _, _) =>
+          let r = semanticTypeSizeLoop(ctx1, inner, fuel - 1) in
+          { size = 1 + r.size, ctx = r.ctx },
+        @SemNewtypeType(_, _, _, _, under, _, _) =>
+          let r = semanticTypeSizeLoop(ctx1, under, fuel - 1) in
+          { size = 1 + r.size, ctx = r.ctx },
+        @SemPiGroup(piTerm, _, _, _, _) =>
+          let cnt = match (piTerm) {
+            @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
+            _ => 0
+          } in
+          { size = 1 + cnt, ctx = ctx1 },
+        @SemRecordType(recTerm, _, _, _, _) =>
+          let cnt = match (recTerm) {
+            @RecordType(ks, _) => listLenInt<Key>(ks),
+            _ => 0
+          } in
+          { size = 1 + cnt, ctx = ctx1 },
+        @SemNeutral(_, spine, _, _) =>
+          let r = semTypeSizeSpine(ctx1, spine, fuel - 1) in
+          { size = 1 + r.size, ctx = r.ctx },
+        _ => { size = 1, ctx = ctx1 }
+      }
+}
+
+typeArgumentsSize: (EvalCtx, List(SemVal)) -> { size: Int, ctx: EvalCtx }
+typeArgumentsSize = (ctx, args) => semTypeSizeList(ctx, args, 24)
+
+mutual {
+  matchPatternList: (
+    EvalCtx,
+    List(SemVal),
+    List(SemVal),
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchPatternList <- (ctx, pats, goals, levelMap, bindings, depth) =>
+    match (pats) {
+      @[] =>
+        match (goals) {
+          @[] => { status = PatMatch, bindings = bindings, ctx = ctx },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx }
+        },
+      @[p, ...prest] =>
+        match (goals) {
+          @[] => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+          @[g, ...grest] =>
+            let r = matchInstancePattern(
+              ctx,
+              p,
+              g,
+              levelMap,
+              bindings,
+              depth
+            ) in
+            match (r.status) {
+              @PatMatch =>
+                matchPatternList(
+                  r.ctx,
+                  prest,
+                  grest,
+                  levelMap,
+                  r.bindings,
+                  depth
+                ),
+              _ => r
+            }
+        }
+    }
+
+  matchChoiceSpecsLoop: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(ConstructorSpec),
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchChoiceSpecsLoop <- (
+    ctx,
+    patChoice,
+    goalChoice,
+    pSpecs,
+    levelMap,
+    bindings,
+    depth
+  ) =>
+    match (pSpecs) {
+      @[] => { status = PatMatch, bindings = bindings, ctx = ctx },
+      @[pSpec, ...rest] =>
+        match (
+          findChoiceConstructorSpecByKey(goalChoice, pSpec.name, pSpec.uniqueId)
+        ) {
+          @None => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+          @Some(gSpec) =>
+            match (evalChoicePayloadTypes(ctx, patChoice, pSpec)) {
+              @Err(_) => {
+                status = PatNoMatch,
+                bindings = bindings,
+                ctx = ctx
+              },
+              @Ok(pp) =>
+                match (evalChoicePayloadTypes(pp.ctx, goalChoice, gSpec)) {
+                  @Err(_) => {
+                    status = PatNoMatch,
+                    bindings = bindings,
+                    ctx = pp.ctx
+                  },
+                  @Ok(gp) =>
+                    if listLenInt<SemVal>(pp.value)
+                      != listLenInt<SemVal>(gp.value) then
+                      { status = PatNoMatch, bindings = bindings, ctx = gp.ctx }
+                    else
+                      let r = matchPatternList(
+                        gp.ctx,
+                        pp.value,
+                        gp.value,
+                        levelMap,
+                        bindings,
+                        depth - 1
+                      ) in
+                      match (r.status) {
+                        @PatMatch =>
+                          matchChoiceSpecsLoop(
+                            r.ctx,
+                            patChoice,
+                            goalChoice,
+                            rest,
+                            levelMap,
+                            r.bindings,
+                            depth
+                          ),
+                        _ => r
+                      }
+                }
+            }
+        }
+    }
+
+  matchRecordFieldsLoop: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(Key),
+    List(Key),
+    Int,
+    List(SemVal),
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchRecordFieldsLoop <- (
+    ctx,
+    patRec,
+    goalRec,
+    pFields,
+    gFields,
+    idx,
+    prior,
+    levelMap,
+    bindings,
+    depth
+  ) =>
+    match (pFields) {
+      @[] => { status = PatMatch, bindings = bindings, ctx = ctx },
+      @[pf, ...prest] =>
+        match (gFields) {
+          @[] => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+          @[gf, ...grest] =>
+            if pf.name != gf.name then
+              { status = PatNoMatch, bindings = bindings, ctx = ctx }
+            else
+              match (instantiateRecordFieldType(ctx, patRec, idx, prior)) {
+                @Err(_) => {
+                  status = PatNoMatch,
+                  bindings = bindings,
+                  ctx = ctx
+                },
+                @Ok(pt) =>
+                  match (
+                    instantiateRecordFieldType(pt.ctx, goalRec, idx, prior)
+                  ) {
+                    @Err(_) => {
+                      status = PatNoMatch,
+                      bindings = bindings,
+                      ctx = pt.ctx
+                    },
+                    @Ok(gt) =>
+                      let r = matchInstancePattern(
+                        gt.ctx,
+                        pt.value,
+                        gt.value,
+                        levelMap,
+                        bindings,
+                        depth - 1
+                      ) in
+                      match (r.status) {
+                        @PatMatch =>
+                          let alloc = allocateSyntheticLevels(r.ctx, 1) in
+                          matchRecordFieldsLoop(
+                            alloc.ctx,
+                            patRec,
+                            goalRec,
+                            prest,
+                            grest,
+                            idx + 1,
+                            appendList<SemVal>(
+                              prior,
+                              [makeSemNeutralVar(alloc.base)]
+                            ),
+                            levelMap,
+                            r.bindings,
+                            depth
+                          ),
+                        _ => r
+                      }
+                  }
+              }
+        }
+    }
+
+  matchPiLoop: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    Int,
+    Int,
+    List(SemVal),
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchPiLoop <- (
+    ctx,
+    patPi,
+    goalPi,
+    idx,
+    count,
+    prior,
+    levelMap,
+    bindings,
+    depth
+  ) =>
+    if idx >= count then
+      match (instantiatePiResult(ctx, patPi, prior)) {
+        @Err(_) => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+        @Ok(pr) =>
+          match (instantiatePiResult(pr.ctx, goalPi, prior)) {
+            @Err(_) => {
+              status = PatNoMatch,
+              bindings = bindings,
+              ctx = pr.ctx
+            },
+            @Ok(gr) =>
+              matchInstancePattern(
+                gr.ctx,
+                pr.value,
+                gr.value,
+                levelMap,
+                bindings,
+                depth - 1
+              )
+          }
+      }
+    else
+      match (instantiatePiDomain(ctx, patPi, prior)) {
+        @Err(_) => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+        @Ok(pd) =>
+          match (instantiatePiDomain(pd.ctx, goalPi, prior)) {
+            @Err(_) => {
+              status = PatNoMatch,
+              bindings = bindings,
+              ctx = pd.ctx
+            },
+            @Ok(gd) =>
+              let r = matchInstancePattern(
+                gd.ctx,
+                pd.value,
+                gd.value,
+                levelMap,
+                bindings,
+                depth - 1
+              ) in
+              match (r.status) {
+                @PatMatch =>
+                  let alloc = allocateSyntheticLevels(r.ctx, 1) in
+                  matchPiLoop(
+                    alloc.ctx,
+                    patPi,
+                    goalPi,
+                    idx + 1,
+                    count,
+                    appendList<SemVal>(prior, [makeSemNeutralVar(alloc.base)]),
+                    levelMap,
+                    r.bindings,
+                    depth
+                  ),
+                _ => r
+              }
+          }
+      }
+
+  matchSpineLoop: (
+    EvalCtx,
+    List(SemSpineFrame),
+    List(SemSpineFrame),
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchSpineLoop <- (ctx, pSpine, gSpine, levelMap, bindings, depth) =>
+    match (pSpine) {
+      @[] =>
+        match (gSpine) {
+          @[] => { status = PatMatch, bindings = bindings, ctx = ctx },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx }
+        },
+      @[pf, ...prest] =>
+        match (gSpine) {
+          @[] => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+          @[gf, ...grest] =>
+            match (pf) {
+              @SpineApp(pargs) =>
+                match (gf) {
+                  @SpineApp(gargs) =>
+                    if listLenInt<SemVal>(pargs)
+                      != listLenInt<SemVal>(gargs) then
+                      { status = PatNoMatch, bindings = bindings, ctx = ctx }
+                    else
+                      let r = matchPatternList(
+                        ctx,
+                        pargs,
+                        gargs,
+                        levelMap,
+                        bindings,
+                        depth - 1
+                      ) in
+                      match (r.status) {
+                        @PatMatch =>
+                          matchSpineLoop(
+                            r.ctx,
+                            prest,
+                            grest,
+                            levelMap,
+                            r.bindings,
+                            depth
+                          ),
+                        _ => r
+                      },
+                  @SpineProj(_) => {
+                    status = PatNoMatch,
+                    bindings = bindings,
+                    ctx = ctx
+                  }
+                },
+              @SpineProj(pk) =>
+                match (gf) {
+                  @SpineProj(gk) =>
+                    if pk == gk then
+                      matchSpineLoop(
+                        ctx,
+                        prest,
+                        grest,
+                        levelMap,
+                        bindings,
+                        depth
+                      )
+                    else
+                      { status = PatNoMatch, bindings = bindings, ctx = ctx },
+                  @SpineApp(_) => {
+                    status = PatNoMatch,
+                    bindings = bindings,
+                    ctx = ctx
+                  }
+                }
+            }
+        }
+    }
+
+  makeNeutralsFromCount: (Int, Int) -> List(SemVal)
+  makeNeutralsFromCount <- (start, count) =>
+    if count <= 0 then
+      []
+    else
+      [makeSemNeutralVar(start), ...makeNeutralsFromCount(start + 1, count - 1)]
+
+  matchInstancePattern: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchInstancePattern <- (ctx, rawPat, rawGoal, levelMap, bindings, depth) =>
+    let pRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, rawPat)) {
+      @Ok(r) => { val = r.value, ctx = r.ctx },
+      @Err(_) => { val = rawPat, ctx = ctx }
+    } in
+    let gRes: { val: SemVal, ctx: EvalCtx } = match (
+      forceSem(pRes.ctx, rawGoal)
+    ) {
+      @Ok(r) => { val = r.value, ctx = r.ctx },
+      @Err(_) => { val = rawGoal, ctx = pRes.ctx }
+    } in
+    let pat = pRes.val in
+    let goal = gRes.val in
+    let hm = semanticHasUnsolvedMeta(gRes.ctx, goal) in
+    if hm.hasMeta then
+      { status = PatDefer, bindings = bindings, ctx = hm.ctx }
+    else
+      let pv = patternVarIndex(hm.ctx, pat, levelMap) in
+      match (pv.index) {
+        @Some(varIdx) =>
+          match (M.lookup<Int, SemVal>(bindings, varIdx)) {
+            @Some(existing) =>
+              let conv = convertCanonical(pv.ctx, existing, goal, []) in
+              {
+                status = if conv.ok then PatMatch else PatNoMatch,
+                bindings = bindings,
+                ctx = conv.ctx
+              },
+            @None => {
+              status = PatMatch,
+              bindings = M.insert<Int, SemVal>(bindings, varIdx, goal),
+              ctx = pv.ctx
+            }
+          },
+        @None =>
+          let ctx1 = pv.ctx in
+          match (sourceTypeInfo(pat)) {
+            @Some(pSrc) =>
+              match (sourceTypeInfo(goal)) {
+                @Some(gSrc) =>
+                  if pSrc.id == gSrc.id
+                    && eqStrList(pSrc.projections, gSrc.projections)
+                    && listLenInt<SemVal>(pSrc.args)
+                      == listLenInt<SemVal>(gSrc.args) then
+                    let srcMatch = matchPatternList(
+                      ctx1,
+                      pSrc.args,
+                      gSrc.args,
+                      levelMap,
+                      bindings,
+                      depth - 1
+                    ) in
+                    match (srcMatch.status) {
+                      @PatMatch =>
+                        matchInstancePatternStructural(
+                          srcMatch.ctx,
+                          pat,
+                          goal,
+                          levelMap,
+                          srcMatch.bindings,
+                          depth
+                        ),
+                      _ => srcMatch
+                    }
+                  else
+                    { status = PatNoMatch, bindings = bindings, ctx = ctx1 },
+                @None =>
+                  matchInstancePatternStructural(
+                    ctx1,
+                    pat,
+                    goal,
+                    levelMap,
+                    bindings,
+                    depth
+                  )
+              },
+            @None =>
+              match (neutralGlobalApplicationArguments(pat)) {
+                @Some(pNg) =>
+                  match (sourceTypeInfo(goal)) {
+                    @Some(gSrc) =>
+                      match (gSrc.projections) {
+                        @[] =>
+                          if pNg.id == gSrc.id then
+                            if listLenInt<SemVal>(pNg.args)
+                              != listLenInt<SemVal>(gSrc.args) then
+                              {
+                                status = PatNoMatch,
+                                bindings = bindings,
+                                ctx = ctx1
+                              }
+                            else
+                              matchPatternList(
+                                ctx1,
+                                pNg.args,
+                                gSrc.args,
+                                levelMap,
+                                bindings,
+                                depth - 1
+                              )
+                          else
+                            matchInstancePatternStructural(
+                              ctx1,
+                              pat,
+                              goal,
+                              levelMap,
+                              bindings,
+                              depth
+                            ),
+                        _ =>
+                          matchInstancePatternStructural(
+                            ctx1,
+                            pat,
+                            goal,
+                            levelMap,
+                            bindings,
+                            depth
+                          )
+                      },
+                    @None =>
+                      matchInstancePatternStructural(
+                        ctx1,
+                        pat,
+                        goal,
+                        levelMap,
+                        bindings,
+                        depth
+                      )
+                  },
+                @None =>
+                  matchInstancePatternStructural(
+                    ctx1,
+                    pat,
+                    goal,
+                    levelMap,
+                    bindings,
+                    depth
+                  )
+              }
+          }
+      }
+
+  matchInstancePatternStructural: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(Pair(Int, Int)),
+    M.Map(Int, SemVal),
+    Int
+  ) -> PatternMatchOut
+  matchInstancePatternStructural <- (
+    ctx1,
+    pat,
+    goal,
+    levelMap,
+    bindings,
+    depth
+  ) =>
+    match (pat) {
+      @SemNewtypeType(_, _, _, pidOpt, pUnder, _, _) =>
+        match (goal) {
+          @SemNewtypeType(_, _, _, gidOpt, gUnder, _, _) =>
+            match (pidOpt) {
+              @Some(pid) =>
+                match (gidOpt) {
+                  @Some(gid) =>
+                    if pid == gid then
+                      matchInstancePattern(
+                        ctx1,
+                        pUnder,
+                        gUnder,
+                        levelMap,
+                        bindings,
+                        depth
+                      )
+                    else
+                      { status = PatNoMatch, bindings = bindings, ctx = ctx1 },
+                  @None => {
+                    status = PatNoMatch,
+                    bindings = bindings,
+                    ctx = ctx1
+                  }
+                },
+              @None => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+            },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      @SemChoiceType(_, _, _, pidOpt, _, _) =>
+        match (goal) {
+          @SemChoiceType(_, _, _, gidOpt, _, _) =>
+            let nomRes = match (pidOpt) {
+              @Some(pid) =>
+                match (gidOpt) {
+                  @Some(gid) =>
+                    if pid != gid then
+                      0
+                    else
+                      match (semChoiceSourceGlobalId(pat)) {
+                        @Some(ps) =>
+                          match (semChoiceSourceGlobalId(goal)) {
+                            @Some(gs) => if ps == gs && ps == pid then 2 else 1,
+                            @None => 1
+                          },
+                        @None => 1
+                      },
+                  @None => 0
+                },
+              @None =>
+                match (gidOpt) {
+                  @Some(_) => 0,
+                  @None => 1
+                }
+            } in
+            if nomRes == 0 then
+              { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+            else if nomRes == 2 || depth <= 0 then
+              { status = PatMatch, bindings = bindings, ctx = ctx1 }
+            else
+              let pSpecs = semChoiceConstructorSpecs(pat) in
+              let gSpecs = semChoiceConstructorSpecs(goal) in
+              if listLenInt<ConstructorSpec>(pSpecs)
+                != listLenInt<ConstructorSpec>(gSpecs) then
+                { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+              else
+                matchChoiceSpecsLoop(
+                  ctx1,
+                  pat,
+                  goal,
+                  pSpecs,
+                  levelMap,
+                  bindings,
+                  depth
+                ),
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      @SemRecordType(pTerm, _, _, _, _) =>
+        match (goal) {
+          @SemRecordType(gTerm, _, _, _, _) =>
+            match (pTerm) {
+              @RecordType(pFields, _) =>
+                match (gTerm) {
+                  @RecordType(gFields, _) =>
+                    if listLenInt<Key>(pFields) != listLenInt<Key>(gFields) then
+                      { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+                    else
+                      matchRecordFieldsLoop(
+                        ctx1,
+                        pat,
+                        goal,
+                        pFields,
+                        gFields,
+                        0,
+                        [],
+                        levelMap,
+                        bindings,
+                        depth
+                      ),
+                  _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+                },
+              _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+            },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      @SemPiGroup(pTerm, _, _, _, _) =>
+        match (goal) {
+          @SemPiGroup(gTerm, _, _, _, _) =>
+            match (pTerm) {
+              @PiGroup(pBs, _, _, _, _, _) =>
+                match (gTerm) {
+                  @PiGroup(gBs, _, _, _, _, _) =>
+                    if listLenInt<Binder>(pBs) != listLenInt<Binder>(gBs) then
+                      { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+                    else
+                      matchPiLoop(
+                        ctx1,
+                        pat,
+                        goal,
+                        0,
+                        listLenInt<Binder>(pBs),
+                        [],
+                        levelMap,
+                        bindings,
+                        depth
+                      ),
+                  _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+                },
+              _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+            },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      @SemLamGroup(pBs, _, _, _, _, _) =>
+        match (goal) {
+          @SemLamGroup(gBs, _, _, _, _, _) =>
+            let cnt = listLenInt<Binder>(pBs) in
+            if cnt != listLenInt<Binder>(gBs) then
+              { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+            else
+              let alloc = allocateSyntheticLevels(ctx1, cnt) in
+              let fresh = makeNeutralsFromCount(alloc.base, cnt) in
+              match (applySem(alloc.ctx, pat, fresh)) {
+                @Err(_) => {
+                  status = PatNoMatch,
+                  bindings = bindings,
+                  ctx = alloc.ctx
+                },
+                @Ok(pApp) =>
+                  match (applySem(pApp.ctx, goal, fresh)) {
+                    @Err(_) => {
+                      status = PatNoMatch,
+                      bindings = bindings,
+                      ctx = pApp.ctx
+                    },
+                    @Ok(gApp) =>
+                      matchInstancePattern(
+                        gApp.ctx,
+                        pApp.value,
+                        gApp.value,
+                        levelMap,
+                        bindings,
+                        depth - 1
+                      )
+                  }
+              },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      @SemNeutral(pHead, pSpine, _, _) =>
+        match (goal) {
+          @SemNeutral(gHead, gSpine, _, _) =>
+            let headEq = match (pHead) {
+              @NeutralVar(pl) =>
+                match (gHead) {
+                  @NeutralVar(gl) => pl == gl,
+                  _ => False
+                },
+              @NeutralGlobal(pg) =>
+                match (gHead) {
+                  @NeutralGlobal(gg) => pg == gg,
+                  _ => False
+                },
+              @NeutralBlocked(_) => False
+            } in
+            if !headEq then
+              { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+            else
+              matchSpineLoop(ctx1, pSpine, gSpine, levelMap, bindings, depth),
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      @SemUniverse(pLvl, _, _, _) =>
+        match (goal) {
+          @SemUniverse(gLvl, _, _, _) =>
+            let eq = levelEqual(ctx1, pLvl, gLvl) in
+            {
+              status = if eq.ok then PatMatch else PatNoMatch,
+              bindings = bindings,
+              ctx = eq.ctx
+            },
+          _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
+        },
+      _ =>
+        let conv = convertCanonical(ctx1, pat, goal, []) in
+        {
+          status = if conv.ok then PatMatch else PatNoMatch,
+          bindings = bindings,
+          ctx = conv.ctx
+        }
+    }
+}
+
+allTypeParamsBoundLoop: (M.Map(Int, SemVal), Int, Int) -> Bool
+allTypeParamsBoundLoop <- (bindings, idx, count) =>
+  if idx >= count then
+    True
+  else if M.member<Int, SemVal>(bindings, idx) then
+    allTypeParamsBoundLoop(bindings, idx + 1, count)
+  else
+    False
+
+matchInstanceHead: (EvalCtx, InstanceInfo, List(SemVal)) -> PatternMatchOut
+matchInstanceHead = (ctx, inst, goalArgs) =>
+  if listLenInt<SemVal>(inst.headArgs) != listLenInt<SemVal>(goalArgs) then
+    { status = PatNoMatch, bindings = M.empty<Int, SemVal>(), ctx = ctx }
+  else
+    let res = matchPatternList(
+      ctx,
+      inst.headArgs,
+      goalArgs,
+      inst.varLevelMap,
+      M.empty<Int, SemVal>(),
+      24
+    ) in
+    match (res.status) {
+      @PatMatch =>
+        if allTypeParamsBoundLoop(res.bindings, 0, inst.typeParamCount) then
+          res
+        else
+          { status = PatNoMatch, bindings = res.bindings, ctx = res.ctx },
+      _ => res
+    }
+
+mutual {
+  patternsOverlapList: (
+    EvalCtx,
+    List(SemVal),
+    List(SemVal),
+    List(Pair(Int, Int)),
+    List(Pair(Int, Int)),
+    Int
+  ) -> { overlap: Bool, ctx: EvalCtx }
+  patternsOverlapList <- (ctx, ls, rs, lMap, rMap, depth) =>
+    match (ls) {
+      @[] =>
+        match (rs) {
+          @[] => { overlap = True, ctx = ctx },
+          _ => { overlap = False, ctx = ctx }
+        },
+      @[l, ...lrest] =>
+        match (rs) {
+          @[] => { overlap = False, ctx = ctx },
+          @[r, ...rrest] =>
+            let res = patternsOverlapP(ctx, l, r, lMap, rMap, depth) in
+            if !res.overlap then
+              res
+            else
+              patternsOverlapList(res.ctx, lrest, rrest, lMap, rMap, depth)
+        }
+    }
+
+  patternsOverlapChoiceSpecs: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(ConstructorSpec),
+    List(Pair(Int, Int)),
+    List(Pair(Int, Int)),
+    Int
+  ) -> { overlap: Bool, ctx: EvalCtx }
+  patternsOverlapChoiceSpecs <- (ctx, left, right, lSpecs, lMap, rMap, depth) =>
+    match (lSpecs) {
+      @[] => { overlap = True, ctx = ctx },
+      @[lSpec, ...rest] =>
+        match (
+          findChoiceConstructorSpecByKey(right, lSpec.name, lSpec.uniqueId)
+        ) {
+          @None => { overlap = False, ctx = ctx },
+          @Some(rSpec) =>
+            match (evalChoicePayloadTypes(ctx, left, lSpec)) {
+              @Err(_) => { overlap = False, ctx = ctx },
+              @Ok(lp) =>
+                match (evalChoicePayloadTypes(lp.ctx, right, rSpec)) {
+                  @Err(_) => { overlap = False, ctx = lp.ctx },
+                  @Ok(rp) =>
+                    if listLenInt<SemVal>(lp.value)
+                      != listLenInt<SemVal>(rp.value) then
+                      { overlap = False, ctx = rp.ctx }
+                    else
+                      let r = patternsOverlapList(
+                        rp.ctx,
+                        lp.value,
+                        rp.value,
+                        lMap,
+                        rMap,
+                        depth - 1
+                      ) in
+                      if !r.overlap then
+                        r
+                      else
+                        patternsOverlapChoiceSpecs(
+                          r.ctx,
+                          left,
+                          right,
+                          rest,
+                          lMap,
+                          rMap,
+                          depth
+                        )
+                }
+            }
+        }
+    }
+
+  patternsOverlapRecordLoop: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(Key),
+    List(Key),
+    Int,
+    List(SemVal),
+    List(Pair(Int, Int)),
+    List(Pair(Int, Int)),
+    Int
+  ) -> { overlap: Bool, ctx: EvalCtx }
+  patternsOverlapRecordLoop <- (
+    ctx,
+    left,
+    right,
+    lFields,
+    rFields,
+    idx,
+    prior,
+    lMap,
+    rMap,
+    depth
+  ) =>
+    match (lFields) {
+      @[] => { overlap = True, ctx = ctx },
+      @[lf, ...lrest] =>
+        match (rFields) {
+          @[] => { overlap = False, ctx = ctx },
+          @[rf, ...rrest] =>
+            if lf.name != rf.name then
+              { overlap = False, ctx = ctx }
+            else
+              match (instantiateRecordFieldType(ctx, left, idx, prior)) {
+                @Err(_) => { overlap = False, ctx = ctx },
+                @Ok(lt) =>
+                  match (
+                    instantiateRecordFieldType(lt.ctx, right, idx, prior)
+                  ) {
+                    @Err(_) => { overlap = False, ctx = lt.ctx },
+                    @Ok(rt) =>
+                      let r = patternsOverlapP(
+                        rt.ctx,
+                        lt.value,
+                        rt.value,
+                        lMap,
+                        rMap,
+                        depth - 1
+                      ) in
+                      if !r.overlap then
+                        r
+                      else
+                        let alloc = allocateSyntheticLevels(r.ctx, 1) in
+                        patternsOverlapRecordLoop(
+                          alloc.ctx,
+                          left,
+                          right,
+                          lrest,
+                          rrest,
+                          idx + 1,
+                          appendList<SemVal>(
+                            prior,
+                            [makeSemNeutralVar(alloc.base)]
+                          ),
+                          lMap,
+                          rMap,
+                          depth
+                        )
+                  }
+              }
+        }
+    }
+
+  patternsOverlapSpine: (
+    EvalCtx,
+    List(SemSpineFrame),
+    List(SemSpineFrame),
+    List(Pair(Int, Int)),
+    List(Pair(Int, Int)),
+    Int
+  ) -> { overlap: Bool, ctx: EvalCtx }
+  patternsOverlapSpine <- (ctx, lSpine, rSpine, lMap, rMap, depth) =>
+    match (lSpine) {
+      @[] =>
+        match (rSpine) {
+          @[] => { overlap = True, ctx = ctx },
+          _ => { overlap = False, ctx = ctx }
+        },
+      @[lf, ...lrest] =>
+        match (rSpine) {
+          @[] => { overlap = False, ctx = ctx },
+          @[rf, ...rrest] =>
+            match (lf) {
+              @SpineApp(largs) =>
+                match (rf) {
+                  @SpineApp(rargs) =>
+                    let r = patternsOverlapList(
+                      ctx,
+                      largs,
+                      rargs,
+                      lMap,
+                      rMap,
+                      depth - 1
+                    ) in
+                    if !r.overlap then
+                      r
+                    else
+                      patternsOverlapSpine(
+                        r.ctx,
+                        lrest,
+                        rrest,
+                        lMap,
+                        rMap,
+                        depth
+                      ),
+                  @SpineProj(_) => { overlap = False, ctx = ctx }
+                },
+              @SpineProj(lk) =>
+                match (rf) {
+                  @SpineProj(rk) =>
+                    if lk == rk then
+                      patternsOverlapSpine(ctx, lrest, rrest, lMap, rMap, depth)
+                    else
+                      { overlap = False, ctx = ctx },
+                  @SpineApp(_) => { overlap = False, ctx = ctx }
+                }
+            }
+        }
+    }
+
+  patternsOverlapP: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(Pair(Int, Int)),
+    List(Pair(Int, Int)),
+    Int
+  ) -> { overlap: Bool, ctx: EvalCtx }
+  patternsOverlapP <- (ctx, rawLeft, rawRight, lMap, rMap, depth) =>
+    let lRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, rawLeft)) {
+      @Ok(r) => { val = r.value, ctx = r.ctx },
+      @Err(_) => { val = rawLeft, ctx = ctx }
+    } in
+    let rRes: { val: SemVal, ctx: EvalCtx } = match (
+      forceSem(lRes.ctx, rawRight)
+    ) {
+      @Ok(r) => { val = r.value, ctx = r.ctx },
+      @Err(_) => { val = rawRight, ctx = lRes.ctx }
+    } in
+    let left = lRes.val in
+    let right = rRes.val in
+    let lv = patternVarIndex(rRes.ctx, left, lMap) in
+    let rv = patternVarIndex(lv.ctx, right, rMap) in
+    if isSome(lv.index) || isSome(rv.index) then
+      { overlap = True, ctx = rv.ctx }
+    else
+      let ctx1 = rv.ctx in
+      match (sourceTypeInfo(left)) {
+        @Some(ls) =>
+          match (sourceTypeInfo(right)) {
+            @Some(rs) =>
+              if ls.id == rs.id
+                && eqStrList(ls.projections, rs.projections)
+                && listLenInt<SemVal>(ls.args)
+                  == listLenInt<SemVal>(rs.args) then
+                patternsOverlapList(
+                  ctx1,
+                  ls.args,
+                  rs.args,
+                  lMap,
+                  rMap,
+                  depth - 1
+                )
+              else
+                { overlap = False, ctx = ctx1 },
+            @None =>
+              patternsOverlapStructural(ctx1, left, right, lMap, rMap, depth)
+          },
+        @None => patternsOverlapStructural(ctx1, left, right, lMap, rMap, depth)
+      }
+
+  patternsOverlapStructural: (
+    EvalCtx,
+    SemVal,
+    SemVal,
+    List(Pair(Int, Int)),
+    List(Pair(Int, Int)),
+    Int
+  ) -> { overlap: Bool, ctx: EvalCtx }
+  patternsOverlapStructural <- (ctx1, left, right, lMap, rMap, depth) =>
+    match (left) {
+      @SemNewtypeType(_, _, _, lidOpt, lUnder, _, _) =>
+        match (right) {
+          @SemNewtypeType(_, _, _, ridOpt, rUnder, _, _) =>
+            match (lidOpt) {
+              @Some(lid) =>
+                match (ridOpt) {
+                  @Some(rid) =>
+                    if lid == rid then
+                      patternsOverlapP(
+                        ctx1,
+                        lUnder,
+                        rUnder,
+                        lMap,
+                        rMap,
+                        depth - 1
+                      )
+                    else
+                      { overlap = False, ctx = ctx1 },
+                  @None => { overlap = False, ctx = ctx1 }
+                },
+              @None => { overlap = False, ctx = ctx1 }
+            },
+          _ => { overlap = False, ctx = ctx1 }
+        },
+      @SemChoiceType(_, _, _, lidOpt, _, _) =>
+        match (right) {
+          @SemChoiceType(_, _, _, ridOpt, _, _) =>
+            let nomOk = match (lidOpt) {
+              @Some(lid) =>
+                match (ridOpt) {
+                  @Some(rid) => lid == rid,
+                  @None => False
+                },
+              @None =>
+                match (ridOpt) {
+                  @Some(_) => False,
+                  @None => True
+                }
+            } in
+            if !nomOk then
+              { overlap = False, ctx = ctx1 }
+            else if depth <= 0 then
+              { overlap = True, ctx = ctx1 }
+            else
+              let lSpecs = semChoiceConstructorSpecs(left) in
+              let rSpecs = semChoiceConstructorSpecs(right) in
+              if listLenInt<ConstructorSpec>(lSpecs)
+                != listLenInt<ConstructorSpec>(rSpecs) then
+                { overlap = False, ctx = ctx1 }
+              else
+                patternsOverlapChoiceSpecs(
+                  ctx1,
+                  left,
+                  right,
+                  lSpecs,
+                  lMap,
+                  rMap,
+                  depth
+                ),
+          _ => { overlap = False, ctx = ctx1 }
+        },
+      @SemRecordType(lTerm, _, _, _, _) =>
+        match (right) {
+          @SemRecordType(rTerm, _, _, _, _) =>
+            match (lTerm) {
+              @RecordType(lf, _) =>
+                match (rTerm) {
+                  @RecordType(rf, _) =>
+                    if listLenInt<Key>(lf) != listLenInt<Key>(rf) then
+                      { overlap = False, ctx = ctx1 }
+                    else
+                      patternsOverlapRecordLoop(
+                        ctx1,
+                        left,
+                        right,
+                        lf,
+                        rf,
+                        0,
+                        [],
+                        lMap,
+                        rMap,
+                        depth
+                      ),
+                  _ => { overlap = False, ctx = ctx1 }
+                },
+              _ => { overlap = False, ctx = ctx1 }
+            },
+          _ => { overlap = False, ctx = ctx1 }
+        },
+      @SemNeutral(lHead, lSpine, _, _) =>
+        match (right) {
+          @SemNeutral(rHead, rSpine, _, _) =>
+            let headEq = match (lHead) {
+              @NeutralVar(ll) =>
+                match (rHead) {
+                  @NeutralVar(rl) => ll == rl,
+                  _ => False
+                },
+              @NeutralGlobal(lg) =>
+                match (rHead) {
+                  @NeutralGlobal(rg) => lg == rg,
+                  _ => False
+                },
+              @NeutralBlocked(_) => False
+            } in
+            if !headEq then
+              { overlap = False, ctx = ctx1 }
+            else
+              patternsOverlapSpine(ctx1, lSpine, rSpine, lMap, rMap, depth),
+          _ => { overlap = False, ctx = ctx1 }
+        },
+      @SemUniverse(lLvl, _, _, _) =>
+        match (right) {
+          @SemUniverse(rLvl, _, _, _) =>
+            let eq = levelEqual(ctx1, lLvl, rLvl) in
+            { overlap = eq.ok, ctx = eq.ctx },
+          _ => { overlap = False, ctx = ctx1 }
+        },
+      _ =>
+        let conv = convertCanonical(ctx1, left, right, []) in
+        { overlap = conv.ok, ctx = conv.ctx }
+    }
+}
+
+instanceHeadsOverlapP: (EvalCtx, InstanceInfo, InstanceInfo) -> {
+  overlap: Bool,
+  ctx: EvalCtx
+}
+instanceHeadsOverlapP = (ctx, left, right) =>
+  patternsOverlapList(
+    ctx,
+    left.headArgs,
+    right.headArgs,
+    left.varLevelMap,
+    right.varLevelMap,
+    16
+  )
+
+dictionaryArgsMatchLoop: (EvalCtx, List(SemVal), List(SemVal)) -> {
+  matched: Bool,
+  ctx: EvalCtx
+}
+dictionaryArgsMatchLoop <- (ctx, goalArgs, bindArgs) =>
+  match (goalArgs) {
+    @[] =>
+      match (bindArgs) {
+        @[] => { matched = True, ctx = ctx },
+        _ => { matched = False, ctx = ctx }
+      },
+    @[g, ...grest] =>
+      match (bindArgs) {
+        @[] => { matched = False, ctx = ctx },
+        @[b, ...brest] =>
+          let conv = convertCanonical(ctx, g, b, []) in
+          if !conv.ok then
+            { matched = False, ctx = conv.ctx }
+          else
+            dictionaryArgsMatchLoop(conv.ctx, grest, brest)
+      }
+  }
+
+evalSuperArgCoresLoop: (EvalCtx, List(CoreTerm), List(SemVal)) -> {
+  values: List(SemVal),
+  ctx: EvalCtx
+}
+evalSuperArgCoresLoop <- (ctx, cores, env) =>
+  match (cores) {
+    @[] => { values = [], ctx = ctx },
+    @[c, ...rest] =>
+      match (evalCore(ctx, c, env)) {
+        @Err(_) => { values = [], ctx = ctx },
+        @Ok(ev) =>
+          let tail = evalSuperArgCoresLoop(ev.ctx, rest, env) in
+          { values = [ev.value, ...tail.values], ctx = tail.ctx }
+      }
+  }
+
+superEvidenceLoop: (
+  ElabState,
+  CoreTerm,
+  List(InterfaceConstraintSpec),
+  List(SemVal),
+  String,
+  List(SemVal),
+  List(String)
+) -> { evidence: Maybe(CoreTerm), state: ElabState }
+superEvidenceLoop <- (
+  state,
+  baseCore,
+  specs,
+  actualArgs,
+  targetId,
+  goalArgs,
+  visited
+) =>
+  match (specs) {
+    @[] => { evidence = None, state = state },
+    @[spec, ...rest] =>
+      let superId = spec.interfaceId in
+      if strMember(superId, visited) then
+        superEvidenceLoop(
+          state,
+          baseCore,
+          rest,
+          actualArgs,
+          targetId,
+          goalArgs,
+          visited
+        )
+      else
+        let evArgs = evalSuperArgCoresLoop(
+          state.evalCtx,
+          spec.argCores,
+          reverse<SemVal>(actualArgs)
+        ) in
+        let projected = Projection(baseCore, spec.fieldName, None) in
+        let st1 = stateWithEvalCtx(state, evArgs.ctx) in
+        let directMatch = if superId == targetId then
+          dictionaryArgsMatchLoop(st1.evalCtx, goalArgs, evArgs.values)
+        else
+          { matched = False, ctx = st1.evalCtx } in
+        let st2 = stateWithEvalCtx(st1, directMatch.ctx) in
+        if directMatch.matched then
+          { evidence = Some(projected), state = st2 }
+        else
+          let subRes: {
+            evidence: Maybe(CoreTerm),
+            state: ElabState
+          } = match (lookupInterfaceById(st2, superId)) {
+            @None => { evidence = None, state = st2 },
+            @Some(superInfo) =>
+              superEvidenceLoop(
+                st2,
+                projected,
+                superInfo.superconstraints,
+                evArgs.values,
+                targetId,
+                goalArgs,
+                [superId, ...visited]
+              )
+          } in
+          match (subRes.evidence) {
+            @Some(_) => subRes,
+            @None =>
+              superEvidenceLoop(
+                subRes.state,
+                baseCore,
+                rest,
+                actualArgs,
+                targetId,
+                goalArgs,
+                visited
+              )
+          }
+  }
+
+superEvidenceFor: (
+  ElabState,
+  CoreTerm,
+  InterfaceInfo,
+  List(SemVal),
+  String,
+  List(SemVal),
+  List(String)
+) -> { evidence: Maybe(CoreTerm), state: ElabState }
+superEvidenceFor = (
+  state,
+  baseCore,
+  iface,
+  actualArgs,
+  targetId,
+  goalArgs,
+  visited
+) =>
+  superEvidenceLoop(
+    state,
+    baseCore,
+    iface.superconstraints,
+    actualArgs,
+    targetId,
+    goalArgs,
+    visited
+  )
+
+lookupLexicalDictLoop: (
+  ElabState,
+  String,
+  List(SemVal),
+  List(KernelBinding),
+  Int
+) -> { evidence: Maybe(CoreTerm), state: ElabState }
+lookupLexicalDictLoop <- (state, interfaceId, args, bindings, idx) =>
+  match (bindings) {
+    @[] => { evidence = None, state = state },
+    @[b, ...rest] =>
+      match (b.dictionaryInterfaceId) {
+        @None => lookupLexicalDictLoop(state, interfaceId, args, rest, idx + 1),
+        @Some(bIfaceId) =>
+          if bIfaceId == interfaceId then
+            let m = dictionaryArgsMatchLoop(
+              state.evalCtx,
+              args,
+              b.dictionaryArguments
+            ) in
+            let st1 = stateWithEvalCtx(state, m.ctx) in
+            if m.matched then
+              { evidence = Some(Var(idx, None)), state = st1 }
+            else
+              lookupLexicalDictLoop(st1, interfaceId, args, rest, idx + 1)
+          else if bIfaceId != unrestrictedInterfaceId then
+            match (lookupInterfaceById(state, bIfaceId)) {
+              @None =>
+                lookupLexicalDictLoop(state, interfaceId, args, rest, idx + 1),
+              @Some(iface) =>
+                let sup = superEvidenceFor(
+                  state,
+                  Var(idx, None),
+                  iface,
+                  b.dictionaryArguments,
+                  interfaceId,
+                  args,
+                  []
+                ) in
+                match (sup.evidence) {
+                  @Some(_) => sup,
+                  @None =>
+                    lookupLexicalDictLoop(
+                      sup.state,
+                      interfaceId,
+                      args,
+                      rest,
+                      idx + 1
+                    )
+                }
+            }
+          else
+            lookupLexicalDictLoop(state, interfaceId, args, rest, idx + 1)
+      }
+  }
+
+lookupLexicalDictionary: (ElabState, String, List(SemVal), ElabCtx) -> {
+  evidence: Maybe(CoreTerm),
+  state: ElabState
+}
+lookupLexicalDictionary = (state, interfaceId, args, ctx) =>
+  lookupLexicalDictLoop(state, interfaceId, args, ctx.bindings, 0)
+
+resolveUnrestrictedGoal: (ElabState, List(SemVal), ElabCtx) -> GoalOut
+resolveUnrestrictedGoal = (state, args, ctx) =>
+  match (args) {
+    @[arg] =>
+      let hm = semanticHasUnsolvedMeta(state.evalCtx, arg) in
+      let st1 = stateWithEvalCtx(state, hm.ctx) in
+      if hm.hasMeta then
+        { status = GoalDefer, state = st1 }
+      else
+        let lex = lookupLexicalDictionary(
+          st1,
+          unrestrictedInterfaceId,
+          args,
+          ctx
+        ) in
+        match (lex.evidence) {
+          @Some(ev) => { status = GoalSolved(ev), state = lex.state },
+          @None =>
+            let chk = unrestrictedTypeP(lex.state.evalCtx, ctx, arg) in
+            let st2 = stateWithEvalCtx(lex.state, chk.ctx) in
+            if chk.unrestricted then
+              { status = GoalSolved(RecordValue([], None)), state = st2 }
+            else
+              { status = GoalNoInstance, state = st2 }
+        },
+    _ => { status = GoalNoInstance, state = state }
+  }
+
+forceArgList: (EvalCtx, List(SemVal)) -> { args: List(SemVal), ctx: EvalCtx }
+forceArgList <- (ctx, args) =>
+  match (args) {
+    @[] => { args = [], ctx = ctx },
+    @[a, ...rest] =>
+      let fRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, a)) {
+        @Ok(r) => { val = r.value, ctx = r.ctx },
+        @Err(_) => { val = a, ctx = ctx }
+      } in
+      let tail = forceArgList(fRes.ctx, rest) in
+      { args = [fRes.val, ...tail.args], ctx = tail.ctx }
+  }
+
+anyArgHasUnsolvedMeta: (EvalCtx, List(SemVal)) -> {
+  hasMeta: Bool,
+  ctx: EvalCtx
+}
+anyArgHasUnsolvedMeta <- (ctx, args) =>
+  match (args) {
+    @[] => { hasMeta = False, ctx = ctx },
+    @[a, ...rest] =>
+      let hm = semanticHasUnsolvedMeta(ctx, a) in
+      if hm.hasMeta then hm else anyArgHasUnsolvedMeta(hm.ctx, rest)
+  }
+
+buildGoalKeyLoop: (EvalCtx, List(SemVal), Int) -> { key: String, ctx: EvalCtx }
+buildGoalKeyLoop <- (ctx, args, depth) =>
+  match (args) {
+    @[] => { key = "", ctx = ctx },
+    @[a, ...rest] =>
+      let part: { text: String, ctx: EvalCtx } = match (
+        readbackValue(ctx, a, depth)
+      ) {
+        @Ok(rb) => { text = show(rb.value), ctx = rb.ctx },
+        @Err(_) => { text = "<err>", ctx = ctx }
+      } in
+      let tail = buildGoalKeyLoop(part.ctx, rest, depth) in
+      { key = part.text + "|" + tail.key, ctx = tail.ctx }
+  }
+
+readbackBoundTypeParamsLoop: (EvalCtx, M.Map(Int, SemVal), Int, Int, Int) ->
+  Result({ cores: List(CoreTerm), ctx: EvalCtx }, Unit)
+readbackBoundTypeParamsLoop <- (ctx, bindings, idx, count, depth) =>
+  if idx >= count then
+    Ok({ cores = [], ctx = ctx })
+  else
+    match (M.lookup<Int, SemVal>(bindings, idx)) {
+      @None => Err({}),
+      @Some(val) =>
+        match (readbackValue(ctx, val, depth)) {
+          @Err(_) => Err({}),
+          @Ok(rb) =>
+            match (
+              readbackBoundTypeParamsLoop(
+                rb.ctx,
+                bindings,
+                idx + 1,
+                count,
+                depth
+              )
+            ) {
+              @Err(_) => Err({}),
+              @Ok(tail) =>
+                Ok({ cores = [rb.value, ...tail.cores], ctx = tail.ctx })
+            }
+        }
+    }
+
+instantiateSubgoalTemplates: (
+  EvalCtx,
+  List(SemVal),
+  List(Pair(Int, Int)),
+  M.Map(Int, SemVal)
+) -> { args: List(SemVal), ctx: EvalCtx }
+instantiateSubgoalTemplates <- (ctx, templates, levelMap, bindings) =>
+  match (templates) {
+    @[] => { args = [], ctx = ctx },
+    @[tpl, ...rest] =>
+      let r1 = substituteSemanticPattern(ctx, tpl, levelMap, bindings) in
+      let r2 = instantiateSubgoalTemplates(r1.ctx, rest, levelMap, bindings) in
+      { args = [r1.value, ...r2.args], ctx = r2.ctx }
+  }
+
+instantiateSubgoalsLoop: (
+  EvalCtx,
+  List(InstanceSubgoal),
+  List(Pair(Int, Int)),
+  M.Map(Int, SemVal)
+) -> { subgoals: List(InstanceSubgoal), ctx: EvalCtx }
+instantiateSubgoalsLoop <- (ctx, subgoals, levelMap, bindings) =>
+  match (subgoals) {
+    @[] => { subgoals = [], ctx = ctx },
+    @[sg, ...rest] =>
+      let r1 = instantiateSubgoalTemplates(ctx, sg.args, levelMap, bindings) in
+      let r2 = instantiateSubgoalsLoop(r1.ctx, rest, levelMap, bindings) in
+      {
+        subgoals = [
+          { interfaceId = sg.interfaceId, args = r1.args },
+          ...r2.subgoals
+        ],
+        ctx = r2.ctx
+      }
+  }
+
+checkSubgoalsTerminatingLoop: (EvalCtx, List(InstanceSubgoal), Int) -> {
+  ok: Bool,
+  ctx: EvalCtx
+}
+checkSubgoalsTerminatingLoop <- (ctx, subgoals, parentSize) =>
+  match (subgoals) {
+    @[] => { ok = True, ctx = ctx },
+    @[sg, ...rest] =>
+      let sz = typeArgumentsSize(ctx, sg.args) in
+      if sz.size >= parentSize then
+        { ok = False, ctx = sz.ctx }
+      else
+        checkSubgoalsTerminatingLoop(sz.ctx, rest, parentSize)
+  }
+
+mutual {
+  resolveSubgoalsLoop: (
+    ElabState,
+    List(InstanceSubgoal),
+    ElabCtx,
+    Int,
+    List(String),
+    List(CoreTerm)
+  ) -> { status: GoalStatus, dictArgs: List(CoreTerm), state: ElabState }
+  resolveSubgoalsLoop <- (state, subgoals, ctx, depth, stack, revAcc) =>
+    match (subgoals) {
+      @[] => {
+        status = GoalSolved(RecordValue([], None)),
+        dictArgs = reverse<CoreTerm>(revAcc),
+        state = state
+      },
+      @[sg, ...rest] =>
+        let r = resolveInterfaceGoalStack(
+          state,
+          sg.interfaceId,
+          sg.args,
+          ctx,
+          depth,
+          stack
+        ) in
+        match (r.status) {
+          @GoalSolved(dictCore) =>
+            resolveSubgoalsLoop(
+              r.state,
+              rest,
+              ctx,
+              depth,
+              stack,
+              [dictCore, ...revAcc]
+            ),
+          other => { status = other, dictArgs = [], state = r.state }
+        }
+    }
+
+  tryResolveInterfaceInstance: (
+    ElabState,
+    InstanceInfo,
+    List(SemVal),
+    List(String),
+    String,
+    ElabCtx,
+    Int
+  ) -> GoalOut
+  tryResolveInterfaceInstance <- (
+    state,
+    inst,
+    args,
+    stack,
+    goalKey,
+    ctx,
+    depth
+  ) =>
+    let snap = captureElabState(state) in
+    let m = matchInstanceHead(state.evalCtx, inst, args) in
+    let st1 = stateWithEvalCtx(state, m.ctx) in
+    match (m.status) {
+      @PatNoMatch => {
+        status = GoalNoInstance,
+        state = restoreElabState(st1, snap)
+      },
+      @PatDefer => { status = GoalDefer, state = restoreElabState(st1, snap) },
+      @PatMatch =>
+        let pSize = typeArgumentsSize(st1.evalCtx, args) in
+        let sgRes = instantiateSubgoalsLoop(
+          pSize.ctx,
+          inst.subgoals,
+          inst.varLevelMap,
+          m.bindings
+        ) in
+        let termChk = checkSubgoalsTerminatingLoop(
+          sgRes.ctx,
+          sgRes.subgoals,
+          pSize.size
+        ) in
+        let st2 = stateWithEvalCtx(st1, termChk.ctx) in
+        if !termChk.ok then
+          { status = GoalNonTerminating, state = restoreElabState(st2, snap) }
+        else
+          match (
+            readbackBoundTypeParamsLoop(
+              st2.evalCtx,
+              m.bindings,
+              0,
+              inst.typeParamCount,
+              depth
+            )
+          ) {
+            @Err(_) => {
+              status = GoalNoInstance,
+              state = restoreElabState(st2, snap)
+            },
+            @Ok(tp) =>
+              let st3 = stateWithEvalCtx(st2, tp.ctx) in
+              let subRes = resolveSubgoalsLoop(
+                st3,
+                sgRes.subgoals,
+                ctx,
+                depth,
+                [goalKey, ...stack],
+                []
+              ) in
+              match (subRes.status) {
+                @GoalSolved(_) =>
+                  let allArgs = appendList<CoreTerm>(
+                    tp.cores,
+                    subRes.dictArgs
+                  ) in
+                  let dictCore = match (allArgs) {
+                    @[] => Global(inst.id, None),
+                    _ => AppGroup(Global(inst.id, None), allArgs, None)
+                  } in
+                  { status = GoalSolved(dictCore), state = subRes.state },
+                other => {
+                  status = other,
+                  state = restoreElabState(subRes.state, snap)
+                }
+              }
+          }
+    }
+
+  tryInstancesLoop: (
+    ElabState,
+    String,
+    List(InstanceInfo),
+    List(SemVal),
+    List(String),
+    String,
+    ElabCtx,
+    Int
+  ) -> GoalOut
+  tryInstancesLoop <- (
+    state,
+    interfaceId,
+    instances,
+    args,
+    stack,
+    goalKey,
+    ctx,
+    depth
+  ) =>
+    match (instances) {
+      @[] => { status = GoalNoInstance, state = state },
+      @[inst, ...rest] =>
+        if inst.interfaceId != interfaceId then
+          tryInstancesLoop(
+            state,
+            interfaceId,
+            rest,
+            args,
+            stack,
+            goalKey,
+            ctx,
+            depth
+          )
+        else
+          let res = tryResolveInterfaceInstance(
+            state,
+            inst,
+            args,
+            stack,
+            goalKey,
+            ctx,
+            depth
+          ) in
+          match (res.status) {
+            @GoalNoInstance =>
+              tryInstancesLoop(
+                res.state,
+                interfaceId,
+                rest,
+                args,
+                stack,
+                goalKey,
+                ctx,
+                depth
+              ),
+            _ => res
+          }
+    }
+
+  resolveInterfaceGoalStack: (
+    ElabState,
+    String,
+    List(SemVal),
+    ElabCtx,
+    Int,
+    List(String)
+  ) -> GoalOut
+  resolveInterfaceGoalStack <- (
+    state,
+    interfaceId,
+    rawArgs,
+    ctx,
+    depth,
+    stack
+  ) =>
+    if interfaceId == unrestrictedInterfaceId then
+      resolveUnrestrictedGoal(state, rawArgs, ctx)
+    else
+      let forced = forceArgList(state.evalCtx, rawArgs) in
+      let hm = anyArgHasUnsolvedMeta(forced.ctx, forced.args) in
+      let st1 = stateWithEvalCtx(state, hm.ctx) in
+      if hm.hasMeta then
+        { status = GoalDefer, state = st1 }
+      else
+        let lex = lookupLexicalDictionary(st1, interfaceId, forced.args, ctx) in
+        match (lex.evidence) {
+          @Some(ev) => { status = GoalSolved(ev), state = lex.state },
+          @None =>
+            let gk = buildGoalKeyLoop(lex.state.evalCtx, forced.args, depth) in
+            let goalKey = interfaceId + "(" + gk.key + ")" in
+            let st2 = stateWithEvalCtx(lex.state, gk.ctx) in
+            if strMember(goalKey, stack) then
+              { status = GoalInstanceCycle, state = st2 }
+            else
+              tryInstancesLoop(
+                st2,
+                interfaceId,
+                st2.instances,
+                forced.args,
+                stack,
+                goalKey,
+                ctx,
+                depth
+              )
+        }
+}
+
+resolveInterfaceGoal: (ElabState, String, List(SemVal), ElabCtx, Int) -> GoalOut
+resolveInterfaceGoal = (state, interfaceId, args, ctx, depth) =>
+  resolveInterfaceGoalStack(state, interfaceId, args, ctx, depth, [])
+
+resolveConstraintGoal: (ElabState, String, List(SemVal), ElabCtx, Int) ->
+  GoalOut
+resolveConstraintGoal = (state, interfaceId, args, ctx, depth) =>
+  resolveInterfaceGoal(state, interfaceId, args, ctx, depth)
+
+coreTermHasFreeVarP: CoreTerm -> Bool
+coreTermHasFreeVarP = term =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    True,
+    (found, node, depth) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Var(idx, _) => idx >= depth,
+          _ => False
+        }
+  )
+
+findRecordEntryValue: (List(RecordEntry), String) -> Maybe(CoreTerm)
+findRecordEntryValue <- (entries, key) =>
+  match (entries) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.name == key then Some(e.value) else findRecordEntryValue(rest, key)
+  }
+
+stripLetsCollectValues: (CoreTerm, List(CoreTerm)) -> {
+  body: CoreTerm,
+  letValues: List(CoreTerm)
+}
+stripLetsCollectValues <- (term, acc) =>
+  match (term) {
+    @Let(_, val, body, _) => stripLetsCollectValues(body, [val, ...acc]),
+    _ => { body = term, letValues = acc }
+  }
+
+mutual {
+  coreRecordFieldGlobalId: (GlobalEnv, CoreTerm, String, Int) -> Maybe(String)
+  coreRecordFieldGlobalId <- (gEnv, body, key, fuel) =>
+    let stripped = stripLetsCollectValues(body, []) in
+    match (stripped.body) {
+      @RecordValue(entries, _) =>
+        match (findRecordEntryValue(entries, key)) {
+          @None => None,
+          @Some(val) =>
+            let resolved = match (val) {
+              @Var(idx, _) =>
+                match (listGetInt<CoreTerm>(stripped.letValues, idx)) {
+                  @Some(v) => v,
+                  @None => val
+                },
+              _ => val
+            } in
+            match (resolved) {
+              @Global(gid, _) =>
+                Some(resolveCanonicalGlobalIdFuel(gEnv, gid, fuel)),
+              _ => None
+            }
+        },
+      _ => None
+    }
+
+  resolveCanonicalGlobalIdFuel: (GlobalEnv, String, Int) -> String
+  resolveCanonicalGlobalIdFuel <- (gEnv, cur, fuel) =>
+    if fuel <= 0 then
+      cur
+    else
+      match (lookupCoreDef(gEnv, cur)) {
+        @None => cur,
+        @Some(def) =>
+          match (def.body) {
+            @None => cur,
+            @Some(body) =>
+              match (body) {
+                @Global(nextId, _) =>
+                  resolveCanonicalGlobalIdFuel(gEnv, nextId, fuel - 1),
+                @Projection(obj, key, _) =>
+                  match (obj) {
+                    @Global(objId, _) =>
+                      let canonObj = resolveCanonicalGlobalIdFuel(
+                        gEnv,
+                        objId,
+                        fuel - 1
+                      ) in
+                      match (lookupCoreDef(gEnv, canonObj)) {
+                        @Some(objDef) =>
+                          match (objDef.body) {
+                            @Some(objBody) =>
+                              match (
+                                coreRecordFieldGlobalId(
+                                  gEnv,
+                                  objBody,
+                                  key,
+                                  fuel - 1
+                                )
+                              ) {
+                                @Some(fid) => fid,
+                                @None => cur
+                              },
+                            @None => cur
+                          },
+                        @None => cur
+                      },
+                    _ => cur
+                  },
+                _ => cur
+              }
+          }
+      }
+}
+
+resolveCanonicalGlobalId: (GlobalEnv, String) -> String
+resolveCanonicalGlobalId = (gEnv, id) =>
+  resolveCanonicalGlobalIdFuel(gEnv, id, 8)
+
+coreCallHeadCanonicalId: (GlobalEnv, CoreTerm) -> Maybe(String)
+coreCallHeadCanonicalId = (gEnv, head) =>
+  match (head) {
+    @Global(id, _) => Some(resolveCanonicalGlobalId(gEnv, id)),
+    @Projection(obj, key, _) =>
+      match (obj) {
+        @Global(objId, _) =>
+          let canonObj = resolveCanonicalGlobalId(gEnv, objId) in
+          match (lookupCoreDef(gEnv, canonObj)) {
+            @Some(objDef) =>
+              match (objDef.body) {
+                @Some(objBody) =>
+                  coreRecordFieldGlobalId(gEnv, objBody, key, 8),
+                @None => None
+              },
+            @None => None
+          },
+        _ => None
+      },
+    _ => None
+  }
+
+coreAppSpinePartsLoop: (CoreTerm, List(List(CoreTerm))) -> {
+  head: CoreTerm,
+  groups: List(List(CoreTerm))
+}
+coreAppSpinePartsLoop <- (cur, acc) =>
+  match (cur) {
+    @AppGroup(fn, args, _) => coreAppSpinePartsLoop(fn, [args, ...acc]),
+    _ => { head = cur, groups = acc }
+  }
+
+coreAppSpineParts: CoreTerm -> { head: CoreTerm, groups: List(List(CoreTerm)) }
+coreAppSpineParts = term => coreAppSpinePartsLoop(term, [])
+
+buildCoreAppSpine: (CoreTerm, List(List(CoreTerm)), Maybe(Span)) -> CoreTerm
+buildCoreAppSpine <- (head, groups, span) =>
+  match (groups) {
+    @[] => head,
+    @[args, ...rest] =>
+      buildCoreAppSpine(AppGroup(head, args, span), rest, span)
+  }
+
+emitEnsuresForCall: (
+  GlobalEnv,
+  List(EnsuresContract),
+  CoreTerm,
+  List(List(CoreTerm)),
+  Maybe(Span)
+) -> List(CoreTerm)
+emitEnsuresForCall = (gEnv, contracts, head, groups, span) =>
+  match (coreCallHeadCanonicalId(gEnv, head)) {
+    @None => [],
+    @Some(canonId) =>
+      let arities = mapList<List(CoreTerm), Int>(
+        groups,
+        g => listLenInt<CoreTerm>(g)
+      ) in
+      foldr<EnsuresContract, List(CoreTerm)>(
+        contracts,
+        [],
+        (c, acc) =>
+          if c.targetId == canonId && eqIntList(c.groupArities, arities) then
+            [
+              buildCoreAppSpine(Global(c.companionId, span), groups, span),
+              ...acc
+            ]
+          else
+            acc
+      )
+  }
+
+mutual {
+  collectEnsuresList: (
+    GlobalEnv,
+    List(EnsuresContract),
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> List(CoreTerm)
+  collectEnsuresList <- (gEnv, contracts, terms, span) =>
+    match (terms) {
+      @[] => [],
+      @[t, ...rest] =>
+        appendList<CoreTerm>(
+          collectEnsuresFromNode(gEnv, contracts, t, span),
+          collectEnsuresList(gEnv, contracts, rest, span)
+        )
+    }
+
+  collectEnsuresFromNode: (
+    GlobalEnv,
+    List(EnsuresContract),
+    CoreTerm,
+    Maybe(Span)
+  ) -> List(CoreTerm)
+  collectEnsuresFromNode <- (gEnv, contracts, node, span) =>
+    match (node) {
+      @AppGroup(_, _, _) =>
+        let parts = coreAppSpineParts(node) in
+        let direct = emitEnsuresForCall(
+          gEnv,
+          contracts,
+          parts.head,
+          parts.groups,
+          span
+        ) in
+        let headCands: List(CoreTerm) = match (parts.head) {
+          @Global(_, _) => [],
+          _ => collectEnsuresFromNode(gEnv, contracts, parts.head, span)
+        } in
+        let argCands = collectEnsuresList(
+          gEnv,
+          contracts,
+          concat<CoreTerm>(parts.groups),
+          span
+        ) in
+        appendList<CoreTerm>(direct, appendList<CoreTerm>(headCands, argCands)),
+      @Global(_, _) => emitEnsuresForCall(gEnv, contracts, node, [], span),
+      @Constructor(owner, _, _, payloads, _) =>
+        appendList<CoreTerm>(
+          collectEnsuresFromNode(gEnv, contracts, owner, span),
+          collectEnsuresList(gEnv, contracts, payloads, span)
+        ),
+      @RecordValue(entries, _) =>
+        collectEnsuresList(
+          gEnv,
+          contracts,
+          mapList<RecordEntry, CoreTerm>(entries, e => e.value),
+          span
+        ),
+      @Projection(obj, _, _) =>
+        collectEnsuresFromNode(gEnv, contracts, obj, span),
+      @MultiplicityType(_, ty, _) =>
+        collectEnsuresFromNode(gEnv, contracts, ty, span),
+      @Case(scr, _, _, _, _, _) =>
+        collectEnsuresFromNode(gEnv, contracts, scr, span),
+      @CoreAcc(_, rel, idxs, _) =>
+        appendList<CoreTerm>(
+          collectEnsuresFromNode(gEnv, contracts, rel, span),
+          collectEnsuresList(gEnv, contracts, idxs, span)
+        ),
+      _ => []
+    }
+}
+
+collectEnsuresCandidatesFromCore: (ElabState, CoreTerm, Maybe(Span)) ->
+  List(CoreTerm)
+collectEnsuresCandidatesFromCore = (state, term, span) =>
+  match (state.ensuresContracts) {
+    @[] => [],
+    contracts =>
+      collectEnsuresFromNode(state.evalCtx.globals, contracts, term, span)
+  }
+
+trySolveProofFromCtxLoop: (
+  EvalCtx,
+  ElabCtx,
+  List(KernelBinding),
+  Int,
+  Int,
+  SemVal,
+  SemVal,
+  List(Pair(Int, SemVal)),
+  Maybe(Span)
+) -> { proof: Maybe(CoreTerm), ctx: EvalCtx }
+trySolveProofFromCtxLoop <- (
+  evalCtx,
+  ctx,
+  bindings,
+  idx,
+  depth,
+  target,
+  unwrappedTarget,
+  varTypes,
+  span
+) =>
+  if idx >= depth then
+    { proof = None, ctx = evalCtx }
+  else
+    match (bindings) {
+      @[] => { proof = None, ctx = evalCtx },
+      @[b, ...rest] =>
+        let forcedRes: { val: SemVal, ctx: EvalCtx } = match (
+          forceSem(evalCtx, b.type)
+        ) {
+          @Ok(r) => { val = unwrapSemMultiplicity(r.value), ctx = r.ctx },
+          @Err(_) => { val = unwrapSemMultiplicity(b.type), ctx = evalCtx }
+        } in
+        let conv = convertType(
+          forcedRes.ctx,
+          forcedRes.val,
+          unwrappedTarget,
+          varTypes
+        ) in
+        if conv.ok then
+          let cand = Var(idx, span) in
+          match (checkCore(conv.ctx, ctx, cand, target)) {
+            @Ok(chk) => { proof = Some(cand), ctx = chk.ctx },
+            @Err(_) =>
+              trySolveProofFromCtxLoop(
+                conv.ctx,
+                ctx,
+                rest,
+                idx + 1,
+                depth,
+                target,
+                unwrappedTarget,
+                varTypes,
+                span
+              )
+          }
+        else
+          trySolveProofFromCtxLoop(
+            conv.ctx,
+            ctx,
+            rest,
+            idx + 1,
+            depth,
+            target,
+            unwrappedTarget,
+            varTypes,
+            span
+          )
+    }
+
+trySolveProofCandidatesLoop: (
+  EvalCtx,
+  ElabCtx,
+  List(CoreTerm),
+  SemVal,
+  SemVal,
+  List(Pair(Int, SemVal))
+) -> { proof: Maybe(CoreTerm), ctx: EvalCtx }
+trySolveProofCandidatesLoop <- (
+  evalCtx,
+  ctx,
+  cands,
+  target,
+  unwrappedTarget,
+  varTypes
+) =>
+  match (cands) {
+    @[] => { proof = None, ctx = evalCtx },
+    @[cand, ...rest] =>
+      if coreTermHasUnsolvedMeta(cand, evalCtx.metas) then
+        trySolveProofCandidatesLoop(
+          evalCtx,
+          ctx,
+          rest,
+          target,
+          unwrappedTarget,
+          varTypes
+        )
+      else
+        match (inferCore(evalCtx, ctx, cand)) {
+          @Err(_) =>
+            trySolveProofCandidatesLoop(
+              evalCtx,
+              ctx,
+              rest,
+              target,
+              unwrappedTarget,
+              varTypes
+            ),
+          @Ok(inf) =>
+            let forcedRes: { val: SemVal, ctx: EvalCtx } = match (
+              forceSem(inf.ctx, inf.value)
+            ) {
+              @Ok(r) => { val = unwrapSemMultiplicity(r.value), ctx = r.ctx },
+              @Err(_) => {
+                val = unwrapSemMultiplicity(inf.value),
+                ctx = inf.ctx
+              }
+            } in
+            let conv = convertType(
+              forcedRes.ctx,
+              forcedRes.val,
+              unwrappedTarget,
+              varTypes
+            ) in
+            if conv.ok then
+              match (checkCore(conv.ctx, ctx, cand, target)) {
+                @Ok(chk) => { proof = Some(cand), ctx = chk.ctx },
+                @Err(_) =>
+                  trySolveProofCandidatesLoop(
+                    conv.ctx,
+                    ctx,
+                    rest,
+                    target,
+                    unwrappedTarget,
+                    varTypes
+                  )
+              }
+            else
+              trySolveProofCandidatesLoop(
+                conv.ctx,
+                ctx,
+                rest,
+                target,
+                unwrappedTarget,
+                varTypes
+              )
+        }
+  }
+
+collectBindingDefEnsures: (
+  ElabState,
+  List(KernelBinding),
+  Int,
+  Maybe(Span)
+) -> { cands: List(CoreTerm), state: ElabState }
+collectBindingDefEnsures <- (state, bindings, depth, span) =>
+  match (bindings) {
+    @[] => { cands = [], state = state },
+    @[b, ...rest] =>
+      let cur: {
+        cands: List(CoreTerm),
+        state: ElabState
+      } = match (b.definition) {
+        @None => { cands = [], state = state },
+        @Some(defVal) =>
+          match (readbackValue(state.evalCtx, defVal, depth)) {
+            @Err(_) => { cands = [], state = state },
+            @Ok(rb) =>
+              let st1 = stateWithEvalCtx(state, rb.ctx) in
+              {
+                cands = collectEnsuresCandidatesFromCore(st1, rb.value, span),
+                state = st1
+              }
+          }
+      } in
+      let tail = collectBindingDefEnsures(cur.state, rest, depth, span) in
+      {
+        cands = appendList<CoreTerm>(cur.cands, tail.cands),
+        state = tail.state
+      }
+  }
+
+trySolveProofGoalRefl: (EvalCtx, ElabCtx, SemVal, Int, Maybe(Span)) -> {
+  proof: Maybe(CoreTerm),
+  ctx: EvalCtx
+}
+trySolveProofGoalRefl = (evalCtx, ctx, target, depth, span) =>
+  let unwrapped = unwrapSemMultiplicity(target) in
+  match (unwrapped) {
+    @SemEqualType(eqTy, l, r, _, _, _) =>
+      let varTypes = kernelContextVariableTypes(ctx) in
+      let conv = convertValue(evalCtx, eqTy, l, r, varTypes) in
+      if !conv.ok then
+        { proof = None, ctx = conv.ctx }
+      else
+        match (readbackValue(conv.ctx, eqTy, depth)) {
+          @Err(_) => { proof = None, ctx = conv.ctx },
+          @Ok(tyRb) =>
+            match (readbackValue(tyRb.ctx, l, depth)) {
+              @Err(_) => { proof = None, ctx = tyRb.ctx },
+              @Ok(lRb) =>
+                let refl = CoreRefl(tyRb.value, lRb.value, span) in
+                match (checkCore(lRb.ctx, ctx, refl, target)) {
+                  @Ok(chk) => { proof = Some(refl), ctx = chk.ctx },
+                  @Err(_) => { proof = None, ctx = lRb.ctx }
+                }
+            }
+        },
+    _ => { proof = None, ctx = evalCtx }
+  }
+
+trySolveProofGoalClosedDecide: (
+  ElabState,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> { proof: Maybe(CoreTerm), state: ElabState }
+trySolveProofGoalClosedDecide = (state, target, ctx, depth, span) =>
+  let unwrapped = unwrapSemMultiplicity(target) in
+  match (unwrapped) {
+    @SemEqualType(eqTy, l, r, _, _, _) =>
+      match (readbackValue(state.evalCtx, unwrapped, depth)) {
+        @Err(_) => { proof = None, state = state },
+        @Ok(tRb) =>
+          let st1 = stateWithEvalCtx(state, tRb.ctx) in
+          if coreTermHasFreeVarP(tRb.value) then
+            { proof = None, state = st1 }
+          else
+            let goal = resolveConstraintGoal(
+              st1,
+              "std:DecEq",
+              [eqTy],
+              ctx,
+              depth
+            ) in
+            match (goal.status) {
+              @GoalSolved(dictCore) =>
+                match (readbackValue(goal.state.evalCtx, l, depth)) {
+                  @Err(_) => { proof = None, state = goal.state },
+                  @Ok(lRb) =>
+                    match (readbackValue(lRb.ctx, r, depth)) {
+                      @Err(_) => {
+                        proof = None,
+                        state = stateWithEvalCtx(goal.state, lRb.ctx)
+                      },
+                      @Ok(rRb) =>
+                        let decCall = AppGroup(
+                          Projection(dictCore, "decEq", span),
+                          [lRb.value, rRb.value],
+                          span
+                        ) in
+                        match (kernelEvaluateType(rRb.ctx, ctx, decCall)) {
+                          @Err(_) => {
+                            proof = None,
+                            state = stateWithEvalCtx(goal.state, rRb.ctx)
+                          },
+                          @Ok(ev) =>
+                            match (forceSem(ev.ctx, ev.value)) {
+                              @Err(_) => {
+                                proof = None,
+                                state = stateWithEvalCtx(goal.state, ev.ctx)
+                              },
+                              @Ok(f) =>
+                                match (f.value) {
+                                  @SemConstructor(
+                                    _,
+                                    _,
+                                    name,
+                                    _,
+                                    @[prf],
+                                    _,
+                                    _
+                                  ) =>
+                                    if name == "Yes" then
+                                      match (readbackValue(f.ctx, prf, depth)) {
+                                        @Err(_) => {
+                                          proof = None,
+                                          state = stateWithEvalCtx(
+                                            goal.state,
+                                            f.ctx
+                                          )
+                                        },
+                                        @Ok(pRb) =>
+                                          match (
+                                            checkCore(
+                                              pRb.ctx,
+                                              ctx,
+                                              pRb.value,
+                                              target
+                                            )
+                                          ) {
+                                            @Ok(chk) => {
+                                              proof = Some(pRb.value),
+                                              state = stateWithEvalCtx(
+                                                goal.state,
+                                                chk.ctx
+                                              )
+                                            },
+                                            @Err(_) => {
+                                              proof = None,
+                                              state = stateWithEvalCtx(
+                                                goal.state,
+                                                pRb.ctx
+                                              )
+                                            }
+                                          }
+                                      }
+                                    else
+                                      {
+                                        proof = None,
+                                        state = stateWithEvalCtx(
+                                          goal.state,
+                                          f.ctx
+                                        )
+                                      },
+                                  _ => {
+                                    proof = None,
+                                    state = stateWithEvalCtx(goal.state, f.ctx)
+                                  }
+                                }
+                            }
+                        }
+                    }
+                },
+              _ => { proof = None, state = goal.state }
+            }
+      },
+    _ => { proof = None, state = state }
+  }
+
+ProofGoalStatus = choice {
+  ProofSolved(CoreTerm),
+  ProofDefer,
+  ProofUnsolved
+}
+
+trySolveProofGoal: (
+  ElabState,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  List(CoreTerm)
+) -> { status: ProofGoalStatus, state: ElabState }
+trySolveProofGoal = (state, target, ctx, depth, span, evidence) =>
+  let forcedRes: { val: SemVal, ctx: EvalCtx } = match (
+    forceSem(state.evalCtx, target)
+  ) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = target, ctx = state.evalCtx }
+  } in
+  let hm = semanticHasUnsolvedMeta(forcedRes.ctx, forcedRes.val) in
+  let st1 = stateWithEvalCtx(state, hm.ctx) in
+  if hm.hasMeta then
+    { status = ProofDefer, state = st1 }
+  else
+    let forced = forcedRes.val in
+    let unwrapped = unwrapSemMultiplicity(forced) in
+    let varTypes = kernelContextVariableTypes(ctx) in
+    let fromCtx = trySolveProofFromCtxLoop(
+      st1.evalCtx,
+      ctx,
+      ctx.bindings,
+      0,
+      depth,
+      forced,
+      unwrapped,
+      varTypes,
+      span
+    ) in
+    let st2 = stateWithEvalCtx(st1, fromCtx.ctx) in
+    match (fromCtx.proof) {
+      @Some(p) => { status = ProofSolved(p), state = st2 },
+      @None =>
+        let zonkedEv = filter<CoreTerm>(
+          mapList<CoreTerm, CoreTerm>(
+            evidence,
+            t => zonkCoreTermMaybe(t, st2, depth)
+          ),
+          t => !coreTermHasUnsolvedMeta(t, st2.evalCtx.metas)
+        ) in
+        let tCandsRes: {
+          cands: List(CoreTerm),
+          state: ElabState
+        } = match (st2.ensuresContracts) {
+          @[] => { cands = [], state = st2 },
+          _ =>
+            match (readbackValue(st2.evalCtx, unwrapped, depth)) {
+              @Err(_) => { cands = [], state = st2 },
+              @Ok(rb) =>
+                let st2b = stateWithEvalCtx(st2, rb.ctx) in
+                {
+                  cands = collectEnsuresCandidatesFromCore(
+                    st2b,
+                    rb.value,
+                    span
+                  ),
+                  state = st2b
+                }
+            }
+        } in
+        let bCandsRes: {
+          cands: List(CoreTerm),
+          state: ElabState
+        } = match (tCandsRes.state.ensuresContracts) {
+          @[] => { cands = [], state = tCandsRes.state },
+          _ =>
+            collectBindingDefEnsures(tCandsRes.state, ctx.bindings, depth, span)
+        } in
+        let allCands = appendList<CoreTerm>(
+          zonkedEv,
+          appendList<CoreTerm>(tCandsRes.cands, bCandsRes.cands)
+        ) in
+        let fromEv = trySolveProofCandidatesLoop(
+          bCandsRes.state.evalCtx,
+          ctx,
+          allCands,
+          forced,
+          unwrapped,
+          varTypes
+        ) in
+        let st3 = stateWithEvalCtx(bCandsRes.state, fromEv.ctx) in
+        match (fromEv.proof) {
+          @Some(p) => { status = ProofSolved(p), state = st3 },
+          @None =>
+            let fromRefl = trySolveProofGoalRefl(
+              st3.evalCtx,
+              ctx,
+              forced,
+              depth,
+              span
+            ) in
+            let st4 = stateWithEvalCtx(st3, fromRefl.ctx) in
+            match (fromRefl.proof) {
+              @Some(p) => { status = ProofSolved(p), state = st4 },
+              @None =>
+                let fromDec = trySolveProofGoalClosedDecide(
+                  st4,
+                  forced,
+                  ctx,
+                  depth,
+                  span
+                ) in
+                match (fromDec.proof) {
+                  @Some(p) => {
+                    status = ProofSolved(p),
+                    state = fromDec.state
+                  },
+                  @None => { status = ProofUnsolved, state = fromDec.state }
+                }
+            }
+        }
+    }
+
+natChoiceTypeP: (EvalCtx, SemVal) -> { ok: Bool, ctx: EvalCtx }
+natChoiceTypeP = (ctx, ty) =>
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, ty)) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = ty, ctx = ctx }
+  } in
+  let isNat = match (fRes.val) {
+    @SemChoiceType(_, _, _, nomOpt, _, _) =>
+      let byNom = match (nomOpt) {
+        @Some(s) => s == "std:Nat",
+        @None => False
+      } in
+      let bySrc = match (semChoiceSourceGlobalId(fRes.val)) {
+        @Some(s) => s == "std:Nat",
+        @None => False
+      } in
+      byNom || bySrc,
+    _ => False
+  } in
+  { ok = isNat, ctx = fRes.ctx }
+
+hasFinSpecUid: List(ConstructorSpec) -> Bool
+hasFinSpecUid <- specs =>
+  match (specs) {
+    @[] => False,
+    @[s, ...rest] =>
+      let matches = match (s.uniqueId) {
+        @Some(uid) => uid == "std:Fin:ctor:FZ" || uid == "std:Fin:ctor:FS",
+        @None => False
+      } in
+      if matches then True else hasFinSpecUid(rest)
+  }
+
+finChoiceTypeP: (EvalCtx, SemVal) -> { ok: Bool, ctx: EvalCtx }
+finChoiceTypeP = (ctx, ty) =>
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (forceSem(ctx, ty)) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = ty, ctx = ctx }
+  } in
+  let isFin = match (fRes.val) {
+    @SemChoiceType(_, _, _, nomOpt, _, _) =>
+      let byNom = match (nomOpt) {
+        @Some(s) => s == "std:Fin",
+        @None => False
+      } in
+      let bySrc = match (semChoiceSourceGlobalId(fRes.val)) {
+        @Some(s) => s == "std:Fin",
+        @None => False
+      } in
+      byNom || bySrc || hasFinSpecUid(semChoiceConstructorSpecs(fRes.val)),
+    _ => False
+  } in
+  { ok = isFin, ctx = fRes.ctx }
+
+buildNatLitRec: (CoreTerm, Int, Maybe(Span)) -> CoreTerm
+buildNatLitRec <- (owner, n, span) =>
+  if n == 0 then
+    Constructor(owner, "Z", Some("std:Nat:ctor:Z"), [], span)
+  else
+    Constructor(
+      owner,
+      "S",
+      Some("std:Nat:ctor:S"),
+      [buildNatLitRec(owner, n - 1, span)],
+      span
+    )
+
+buildNatLiteralCore: (ElabState, Int, SemVal, Int, Maybe(Span)) ->
+  ElabResult(CoreTerm)
+buildNatLiteralCore = (state, value, typeVal, depth, span) =>
+  if value < 0 then
+    elabFail<CoreTerm>(
+      state,
+      "negative-nat-literal",
+      "negative integer literal cannot have type Nat",
+      span
+    )
+  else
+    let @Ok(rb) = readbackValue(state.evalCtx, typeVal, depth)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = buildNatLitRec(rb.value, value, span),
+      state = stateWithEvalCtx(state, rb.ctx)
+    })
+
+findSpecByName: (List(ConstructorSpec), String) -> Maybe(ConstructorSpec)
+findSpecByName <- (specs, name) =>
+  match (specs) {
+    @[] => None,
+    @[s, ...rest] =>
+      if s.name == name then Some(s) else findSpecByName(rest, name)
+  }
+
+buildFinLitRec: (ElabState, Int, SemVal, Int, Maybe(Span)) ->
+  ElabResult(CoreTerm)
+buildFinLitRec <- (state, remaining, curType, depth, span) =>
+  let @Ok(f) = forceSem(state.evalCtx, curType) else! @Err(e) => Err(e) in
+  let st1 = stateWithEvalCtx(state, f.ctx) in
+  match (f.value) {
+    @SemChoiceType(_, _, _, _, _, _) =>
+      let specs = semChoiceConstructorSpecs(f.value) in
+      let @Ok(ownerRb) = readbackValue(st1.evalCtx, f.value, depth)
+        else! @Err(e) => Err(e) in
+      let st2 = stateWithEvalCtx(st1, ownerRb.ctx) in
+      if remaining == 0 then
+        match (findSpecByName(specs, "FZ")) {
+          @None =>
+            elabFail<CoreTerm>(
+              st2,
+              "fin-literal-out-of-bounds",
+              "integer literal is outside Fin bounds",
+              span
+            ),
+          @Some(spec) =>
+            Ok({
+              value = Constructor(ownerRb.value, "FZ", spec.uniqueId, [], span),
+              state = st2
+            })
+        }
+      else
+        match (findSpecByName(specs, "FS")) {
+          @None =>
+            elabFail<CoreTerm>(
+              st2,
+              "fin-literal-out-of-bounds",
+              "integer literal is outside Fin bounds",
+              span
+            ),
+          @Some(spec) =>
+            let @Ok(pt) = evalChoicePayloadTypes(st2.evalCtx, f.value, spec)
+              else! @Err(e) => Err(e) in
+            let st3 = stateWithEvalCtx(st2, pt.ctx) in
+            match (pt.value) {
+              @[nextType] =>
+                let @Ok(inner) = buildFinLitRec(
+                  st3,
+                  remaining - 1,
+                  nextType,
+                  depth,
+                  span
+                )
+                  else! @Err(e) => Err(e) in
+                Ok({
+                  value = Constructor(
+                    ownerRb.value,
+                    "FS",
+                    spec.uniqueId,
+                    [inner.value],
+                    span
+                  ),
+                  state = inner.state
+                }),
+              _ =>
+                elabFail<CoreTerm>(
+                  st3,
+                  "fin-literal-out-of-bounds",
+                  "Fin successor payload is malformed",
+                  span
+                )
+            }
+        },
+    _ =>
+      elabFail<CoreTerm>(
+        st1,
+        "fin-literal-out-of-bounds",
+        "integer literal is outside Fin bounds",
+        span
+      )
+  }
+
+buildFinLiteralCore: (ElabState, Int, SemVal, Int, Maybe(Span)) ->
+  ElabResult(CoreTerm)
+buildFinLiteralCore = (state, value, typeVal, depth, span) =>
+  if value < 0 then
+    elabFail<CoreTerm>(
+      state,
+      "negative-nat-literal",
+      "negative integer literal cannot have type Fin",
+      span
+    )
+  else
+    buildFinLitRec(state, value, typeVal, depth, span)
+
+pow2Int: Int -> Int
+pow2Int <- n => if n <= 0 then 1 else 2 * pow2Int(n - 1)
+
+fixedIntegerRange: (Int, Bool) -> { minVal: Int, maxVal: Int }
+fixedIntegerRange = (bits, signed) =>
+  if signed then
+    let half = pow2Int(bits - 1) in
+    { minVal = 0 - half, maxVal = half - 1 }
+  else
+    { minVal = 0, maxVal = pow2Int(bits) - 1 }
+
+findInterfaceMethodByName: (List(InterfaceMethod), String) ->
+  Maybe(InterfaceMethod)
+findInterfaceMethodByName <- (methods, name) =>
+  match (methods) {
+    @[] => None,
+    @[m, ...rest] =>
+      if m.name == name then Some(m) else findInterfaceMethodByName(rest, name)
+  }
+
+resolveNumLiteralCore: (ElabState, ElabCtx, Int, SemVal, Int, Maybe(Span)) -> {
+  core: Maybe(CoreTerm),
+  state: ElabState
+}
+resolveNumLiteralCore = (state, ctx, value, expected, depth, span) =>
+  match (lookupInterfaceByName(state, "Num")) {
+    @None => { core = None, state = state },
+    @Some(iface) =>
+      match (findInterfaceMethodByName(iface.methods, "fromInt")) {
+        @None => { core = None, state = state },
+        @Some(method) =>
+          let res = resolveConstraintGoal(
+            state,
+            iface.id,
+            [expected],
+            ctx,
+            depth
+          ) in
+          match (res.status) {
+            @GoalSolved(dictCore) =>
+              let call = AppGroup(
+                Projection(dictCore, method.name, span),
+                [Literal(IntVal(value), span)],
+                span
+              ) in
+              { core = Some(call), state = res.state },
+            _ => { core = None, state = res.state }
+          }
+      }
+  }
+
+resolveIntegerLiteralCore: (
+  ElabState,
+  ElabCtx,
+  Int,
+  SemVal,
+  Int,
+  Maybe(Span)
+) -> ElabResult(CoreTerm)
+resolveIntegerLiteralCore = (state, ctx, value, expectedType, depth, span) =>
+  let fRes: { val: SemVal, ctx: EvalCtx } = match (
+    forceSem(state.evalCtx, expectedType)
+  ) {
+    @Ok(r) => { val = r.value, ctx = r.ctx },
+    @Err(_) => { val = expectedType, ctx = state.evalCtx }
+  } in
+  let expected = fRes.val in
+  let natChk = natChoiceTypeP(fRes.ctx, expected) in
+  let st1 = stateWithEvalCtx(state, natChk.ctx) in
+  if natChk.ok then
+    buildNatLiteralCore(st1, value, expected, depth, span)
+  else
+    let finChk = finChoiceTypeP(st1.evalCtx, expected) in
+    let st2 = stateWithEvalCtx(st1, finChk.ctx) in
+    if finChk.ok then
+      buildFinLiteralCore(st2, value, expected, depth, span)
+    else
+      let primIdRes = semPrimitiveTypeId(st2.evalCtx, expected) in
+      let st3 = stateWithEvalCtx(st2, primIdRes.ctx) in
+      let descOpt = match (primIdRes.id) {
+        @Some(tid) => builtinNumericTypeById(tid),
+        @None => None
+      } in
+      match (descOpt) {
+        @Some(desc) =>
+          match (desc.kind) {
+            @NumInteger =>
+              match (desc.bits) {
+                @Some(bits) =>
+                  let rng = fixedIntegerRange(bits, desc.signed) in
+                  if value >= rng.minVal && value <= rng.maxVal then
+                    Ok({ value = Literal(IntVal(value), span), state = st3 })
+                  else
+                    elabFail<CoreTerm>(
+                      st3,
+                      "integer-literal-out-of-range",
+                      "integer literal "
+                        + show(value)
+                        + " is outside the range of "
+                        + desc.id,
+                      span
+                    ),
+                @None =>
+                  Ok({ value = Literal(IntVal(value), span), state = st3 })
+              },
+            @NumFloat =>
+              match (desc.fromIntOp) {
+                @Some(opId) =>
+                  Ok({
+                    value = AppGroup(
+                      Global(opId, span),
+                      [Literal(IntVal(value), span)],
+                      span
+                    ),
+                    state = st3
+                  }),
+                @None =>
+                  elabFail<CoreTerm>(
+                    st3,
+                    "type-mismatch",
+                    "integer literal cannot be converted to this float type",
+                    span
+                  )
+              }
+          },
+        @None =>
+          let @Ok(intTyRes) = kernelPrimitiveType(st3.evalCtx, "std:Int")
+            else! @Err(e) => Err(e) in
+          let conv = convertCanonical(
+            intTyRes.ctx,
+            expected,
+            intTyRes.value,
+            []
+          ) in
+          let st4 = stateWithEvalCtx(st3, conv.ctx) in
+          if conv.ok then
+            Ok({ value = Literal(IntVal(value), span), state = st4 })
+          else
+            let numRes = resolveNumLiteralCore(
+              st4,
+              ctx,
+              value,
+              expected,
+              depth,
+              span
+            ) in
+            match (numRes.core) {
+              @Some(c) => Ok({ value = c, state = numRes.state }),
+              @None =>
+                elabFail<CoreTerm>(
+                  numRes.state,
+                  "type-mismatch",
+                  "integer literal requires a concrete numeric type or a Num(A) constraint/instance",
+                  span
+                )
+            }
+      }
+
+metaIdSolved: (ElabState, Int) -> Bool
+metaIdSolved = (state, metaId) =>
+  match (evalCtxLookupMeta(state.evalCtx, metaId)) {
+    @Some(e) => metaEntrySolved(e),
+    @None => False
+  }
+
+solveElabConstraint: (ElabState, Constraint) -> ElabResult(ConstraintStep)
+solveElabConstraint = (state, constraint) =>
+  match (constraint) {
+    @ProofConstraint(target, ctx, depth, metaId, evidence, _, _, _, span, _) =>
+      if metaIdSolved(state, metaId) then
+        Ok({ value = StepDrop, state = state })
+      else
+        let res = trySolveProofGoal(
+          state,
+          target,
+          ctx,
+          depth,
+          span,
+          evidence
+        ) in
+        match (res.status) {
+          @ProofSolved(proofCore) =>
+            let @Ok(ev) = evalCore(
+              res.state.evalCtx,
+              proofCore,
+              kernelEnvForContext(ctx)
+            )
+              else! @Err(e) => Err(e) in
+            let st1 = stateWithEvalCtx(res.state, ev.ctx) in
+            let sm = solveMeta(
+              st1,
+              metaId,
+              ev.value,
+              ctx,
+              depth,
+              span,
+              Some(proofCore)
+            ) in
+            if sm.ok then
+              Ok({ value = StepSolved, state = sm.state })
+            else
+              elabFail<ConstraintStep>(
+                sm.state,
+                "meta-solution-failed",
+                "proof goal solution failed type check (" + sm.reason + ")",
+                span
+              ),
+          @ProofDefer => Ok({ value = StepDefer, state = res.state }),
+          @ProofUnsolved => Ok({ value = StepDefer, state = res.state })
+        },
+    @UnrestrictedConstraint(targetTy, ctx, depth, metaId, span, _) =>
+      if metaIdSolved(state, metaId) then
+        Ok({ value = StepDrop, state = state })
+      else
+        let res = resolveUnrestrictedGoal(state, [targetTy], ctx) in
+        match (res.status) {
+          @GoalSolved(dictCore) =>
+            let @Ok(ev) = evalCore(
+              res.state.evalCtx,
+              dictCore,
+              kernelEnvForDepth(depth)
+            )
+              else! @Err(e) => Err(e) in
+            let st1 = stateWithEvalCtx(res.state, ev.ctx) in
+            let sm = solveMeta(
+              st1,
+              metaId,
+              ev.value,
+              ctx,
+              depth,
+              span,
+              Some(dictCore)
+            ) in
+            if sm.ok then
+              Ok({ value = StepSolved, state = sm.state })
+            else
+              elabFail<ConstraintStep>(
+                sm.state,
+                "meta-solution-failed",
+                "Unrestricted solution failed type check (" + sm.reason + ")",
+                span
+              ),
+          @GoalDefer => Ok({ value = StepDefer, state = res.state }),
+          other =>
+            elabFail<ConstraintStep>(
+              res.state,
+              constraintStatusCode(other),
+              "could not resolve constraint std:Unrestricted",
+              span
+            )
+        },
+    @DictConstraint(interfaceId, args, ctx, depth, metaId, span, _) =>
+      if metaIdSolved(state, metaId) then
+        Ok({ value = StepDrop, state = state })
+      else
+        let res = resolveConstraintGoal(state, interfaceId, args, ctx, depth) in
+        match (res.status) {
+          @GoalSolved(dictCore) =>
+            let @Ok(ev) = evalCore(
+              res.state.evalCtx,
+              dictCore,
+              kernelEnvForDepth(depth)
+            )
+              else! @Err(e) => Err(e) in
+            let st1 = stateWithEvalCtx(res.state, ev.ctx) in
+            let sm = solveMeta(
+              st1,
+              metaId,
+              ev.value,
+              ctx,
+              depth,
+              span,
+              Some(dictCore)
+            ) in
+            if sm.ok then
+              Ok({ value = StepSolved, state = sm.state })
+            else
+              elabFail<ConstraintStep>(
+                sm.state,
+                "meta-solution-failed",
+                "dictionary solution failed type check (" + sm.reason + ")",
+                span
+              ),
+          @GoalDefer => Ok({ value = StepDefer, state = res.state }),
+          other =>
+            elabFail<ConstraintStep>(
+              res.state,
+              constraintStatusCode(other),
+              "could not resolve constraint " + interfaceId,
+              span
+            )
+        },
+    @DefaultNumericConstraint(typeVal, litVal, ctx, depth, metaId, span, _) =>
+      if metaIdSolved(state, metaId) then
+        Ok({ value = StepDrop, state = state })
+      else
+        let hm = semanticHasUnsolvedMeta(state.evalCtx, typeVal) in
+        let st1 = stateWithEvalCtx(state, hm.ctx) in
+        if hm.hasMeta then
+          Ok({ value = StepDefer, state = st1 })
+        else
+          let norm = elaborateNormalizeValue(st1.evalCtx, typeVal) in
+          let st2 = stateWithEvalCtx(st1, norm.ctx) in
+          let @Ok(litRes) = resolveIntegerLiteralCore(
+            st2,
+            ctx,
+            litVal,
+            norm.value,
+            depth,
+            span
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(ev) = evalCore(
+            litRes.state.evalCtx,
+            litRes.value,
+            kernelEnvForDepth(depth)
+          )
+            else! @Err(e) => Err(e) in
+          let st3 = stateWithEvalCtx(litRes.state, ev.ctx) in
+          let sm = solveMeta(
+            st3,
+            metaId,
+            ev.value,
+            ctx,
+            depth,
+            span,
+            Some(litRes.value)
+          ) in
+          if sm.ok then
+            Ok({ value = StepSolved, state = sm.state })
+          else
+            elabFail<ConstraintStep>(
+              sm.state,
+              "meta-solution-failed",
+              "integer literal type check failed (" + sm.reason + ")",
+              span
+            ),
+    @EqConstraint(left, right, ctx, depth, span, _) =>
+      let u = unifyElabValues(state, left, right, ctx, depth, span, None, []) in
+      if u.ok then
+        Ok({ value = StepSolved, state = u.state })
+      else
+        elabFail<ConstraintStep>(
+          u.state,
+          "type-mismatch",
+          "equality constraint failed (" + u.reason + ")",
+          span
+        )
+  }
+
+defaultPendingConstraint: (ElabState, Constraint) -> {
+  defaulted: Bool,
+  state: ElabState
+}
+defaultPendingConstraint = (state, constraint) =>
+  match (constraint) {
+    @DefaultNumericConstraint(typeVal, _, ctx, _, _, span, _) =>
+      let fRes: { val: SemVal, ctx: EvalCtx } = match (
+        forceSem(state.evalCtx, typeVal)
+      ) {
+        @Ok(r) => { val = r.value, ctx = r.ctx },
+        @Err(_) => { val = typeVal, ctx = state.evalCtx }
+      } in
+      let st1 = stateWithEvalCtx(state, fRes.ctx) in
+      match (fRes.val) {
+        @SemMeta(mId, _, _, _) =>
+          match (evalCtxLookupMeta(st1.evalCtx, mId)) {
+            @Some(entry) =>
+              if metaEntrySolved(entry) then
+                { defaulted = False, state = st1 }
+              else
+                match (kernelPrimitiveType(st1.evalCtx, "std:Int")) {
+                  @Err(_) => { defaulted = False, state = st1 },
+                  @Ok(intTy) =>
+                    let st2 = stateWithEvalCtx(st1, intTy.ctx) in
+                    let sm = solveMeta(
+                      st2,
+                      mId,
+                      intTy.value,
+                      ctx,
+                      entry.depth,
+                      span,
+                      None
+                    ) in
+                    { defaulted = sm.ok, state = sm.state }
+                },
+            @None => { defaulted = False, state = st1 }
+          },
+        _ => { defaulted = False, state = st1 }
+      },
+    _ => { defaulted = False, state = state }
+  }
+
+tryDefaultAnyLoop: (ElabState, List(Constraint)) -> {
+  defaulted: Bool,
+  state: ElabState
+}
+tryDefaultAnyLoop <- (state, constraints) =>
+  match (constraints) {
+    @[] => { defaulted = False, state = state },
+    @[c, ...rest] =>
+      let r = defaultPendingConstraint(state, c) in
+      if r.defaulted then r else tryDefaultAnyLoop(r.state, rest)
+  }
+
+solvePassLoop: (ElabState, List(Constraint), Bool, List(Constraint)) ->
+  Result(
+    { progress: Bool, remaining: List(Constraint), state: ElabState },
+    Diagnostic
+  )
+solvePassLoop <- (state, constraints, progress, revRem) =>
+  match (constraints) {
+    @[] =>
+      Ok({
+        progress = progress,
+        remaining = reverse<Constraint>(revRem),
+        state = state
+      }),
+    @[c, ...rest] =>
+      let @Ok(step) = solveElabConstraint(state, c) else! @Err(e) => Err(e) in
+      match (step.value) {
+        @StepSolved => solvePassLoop(step.state, rest, True, revRem),
+        @StepDrop => solvePassLoop(step.state, rest, True, revRem),
+        @StepDefer => solvePassLoop(step.state, rest, progress, [c, ...revRem])
+      }
+  }
+
+reportUnsolvedConstraint: (ElabState, Constraint) -> Diagnostic
+reportUnsolvedConstraint = (state, constraint) =>
+  match (constraint) {
+    @ProofConstraint(_, _, _, _, _, ctorOpt, ensOpt, decOpt, span, _) =>
+      let msg = match (decOpt) {
+        @Some(target) =>
+          "could not prove termination relation for recursive call to "
+            + target,
+        @None =>
+          match (ensOpt) {
+            @Some(target) => "could not prove ensures clause for " + target,
+            @None =>
+              match (ctorOpt) {
+                @Some(ctor) =>
+                  "could not prove proof obligation for constructor " + ctor,
+                @None => "could not prove proof obligation"
+              }
+          }
+      } in
+      elabErr("unsolved-proof-goal", msg, span, state.diagnosticPath),
+    @DictConstraint(ifaceId, _, _, _, _, span, _) =>
+      elabErr(
+        "unresolved-constraint",
+        "could not solve dictionary constraint " + ifaceId,
+        span,
+        state.diagnosticPath
+      ),
+    @UnrestrictedConstraint(_, _, _, _, span, _) =>
+      elabErr(
+        "no-instance",
+        "could not solve Unrestricted constraint",
+        span,
+        state.diagnosticPath
+      ),
+    @DefaultNumericConstraint(_, _, _, _, _, span, _) =>
+      elabErr(
+        "unresolved-constraint",
+        "could not solve numeric literal constraint",
+        span,
+        state.diagnosticPath
+      ),
+    @EqConstraint(_, _, _, _, span, _) =>
+      elabErr(
+        "unresolved-constraint",
+        "could not solve equality constraint",
+        span,
+        state.diagnosticPath
+      )
+  }
+
+solveConstraintsLoop: (ElabState, Int) -> ElabResult(Unit)
+solveConstraintsLoop <- (state, fuel) =>
+  if fuel <= 0 then
+    match (state.constraints) {
+      @[] => Ok({ value = {}, state = state }),
+      @[first, ..._] => Err(reportUnsolvedConstraint(state, first))
+    }
+  else
+    let @Ok(pass) = solvePassLoop(state, state.constraints, False, [])
+      else! @Err(e) => Err(e) in
+    let st1 = { ...pass.state, constraints = pass.remaining } in
+    match (pass.remaining) {
+      @[] => Ok({ value = {}, state = st1 }),
+      @[first, ..._] =>
+        if pass.progress then
+          solveConstraintsLoop(st1, fuel - 1)
+        else
+          let defRes = tryDefaultAnyLoop(st1, pass.remaining) in
+          if defRes.defaulted then
+            solveConstraintsLoop(defRes.state, fuel - 1)
+          else
+            Err(reportUnsolvedConstraint(defRes.state, first))
+    }
+
+solveConstraints: ElabState -> ElabResult(Unit)
+solveConstraints = state => solveConstraintsLoop(state, 256)
+
+solvePendingConstraints: ElabState -> ElabResult(Unit)
+solvePendingConstraints = solveConstraints
+
+resolveReadyLoop: (ElabState, List(Constraint), List(Constraint)) -> ElabState
+resolveReadyLoop <- (state, constraints, revRem) =>
+  match (constraints) {
+    @[] => { ...state, constraints = reverse<Constraint>(revRem) },
+    @[c, ...rest] =>
+      let snap = captureElabState(state) in
+      match (solveElabConstraint(state, c)) {
+        @Ok(step) =>
+          match (step.value) {
+            @StepSolved => resolveReadyLoop(step.state, rest, revRem),
+            @StepDrop => resolveReadyLoop(step.state, rest, revRem),
+            @StepDefer => resolveReadyLoop(step.state, rest, [c, ...revRem])
+          },
+        @Err(_) =>
+          resolveReadyLoop(restoreElabState(state, snap), rest, [c, ...revRem])
+      }
+  }
+
+resolveReadyConstraints: ElabState -> ElabState
+resolveReadyConstraints = state =>
+  resolveReadyLoop(state, state.constraints, [])
+
+reportElabHoles: ElabState -> Result(Unit, Diagnostic)
+reportElabHoles = state =>
+  match (reverse<ElabHole>(state.holes)) {
+    @[] => Ok({}),
+    @[hole, ..._] =>
+      let msg = match (hole.name) {
+        @None => "typed hole cannot be completed in a checked program",
+        @Some(n) =>
+          "typed hole ?" + n + " cannot be completed in a checked program"
+      } in
+      Err(elabErr("typed-hole", msg, hole.span, state.diagnosticPath))
+  }
+
+finalizeCoreDefinition: (ElabState, CoreDef) -> ElabResult(CoreDef)
+finalizeCoreDefinition = (state, def) =>
+  let solvedRes: Result(ElabState, Diagnostic) = match (
+    solvePendingConstraints(state)
+  ) {
+    @Ok(r) => Ok(r.state),
+    @Err(e) =>
+      match (state.holes) {
+        @[] => Err(e),
+        _ =>
+          let @Ok(_) = reportElabHoles(state) else! @Err(he) => Err(he) in
+          Err(e)
+      }
+  } in
+  let @Ok(st1) = solvedRes else! @Err(e) => Err(e) in
+  let @Ok(_) = reportElabHoles(st1) else! @Err(e) => Err(e) in
+  let @Ok(zonked) = zonkCoreDef(st1, def) else! @Err(e) => Err(e) in
+  let @Ok(chk) = checkCoreDefinition(st1.evalCtx, zonked)
+    else! @Err(e) => Err(e) in
+  Ok({ value = chk.value, state = stateWithEvalCtx(st1, chk.ctx) })
+
+export {
+  GoalStatus,
+  GoalOut,
+  PatternMatchStatus,
+  PatternMatchOut,
+  ConstraintStep,
+  ProofGoalStatus,
+  SourceTypeInfo,
+  constraintStatusCode,
+  patternVarIndex,
+  sourceTypeInfo,
+  typeArgumentsSize,
+  matchInstancePattern,
+  matchInstanceHead,
+  patternsOverlapP,
+  instanceHeadsOverlapP,
+  superEvidenceFor,
+  lookupLexicalDictionary,
+  resolveUnrestrictedGoal,
+  resolveInterfaceGoal,
+  resolveConstraintGoal,
+  coreTermHasFreeVarP,
+  resolveCanonicalGlobalId,
+  coreCallHeadCanonicalId,
+  coreAppSpineParts,
+  buildCoreAppSpine,
+  collectEnsuresCandidatesFromCore,
+  trySolveProofGoal,
+  natChoiceTypeP,
+  finChoiceTypeP,
+  buildNatLiteralCore,
+  buildFinLiteralCore,
+  fixedIntegerRange,
+  resolveNumLiteralCore,
+  resolveIntegerLiteralCore,
+  solveElabConstraint,
+  defaultPendingConstraint,
+  solveConstraints,
+  solvePendingConstraints,
+  resolveReadyConstraints,
+  reportElabHoles,
+  finalizeCoreDefinition
+}

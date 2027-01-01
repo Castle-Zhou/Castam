@@ -1,0 +1,957 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+M = import("std:map")
+@{ Span, Diagnostic, pointSpan } = import("frontend/span")
+import impl "frontend/span"
+@{
+  SurfaceLitVal,
+  MultKind,
+  Param,
+  PatParam,
+  CtorDecl,
+  SurfacePattern,
+  SurfaceItem,
+  SurfaceExpr,
+  exprSpan
+} = import("frontend/ast")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  makeBinder,
+  makeEqualTypeApplication,
+  lookupCoreDef,
+  registerCoreDef
+} = import("core/ast")
+import impl "core/ast"
+@{ standardCoreEnv } = import("core/builtins")
+@{ SemVal, EvalCtx, makeSemNeutralVar } = import("core/value")
+import impl "core/value"
+@{ evalCore, forceSem, readbackValue } = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  emptyKernelContext,
+  kernelExtendDict,
+  kernelExtendLocal,
+  kernelEvaluateType,
+  kernelPrimitiveType
+} = import("core/context")
+@{ unrestrictedInterfaceId } = import("core/multiplicity")
+@{
+  ElabCtx,
+  ElabState,
+  ElabResult,
+  InferOut,
+  TypeOut,
+  ElabHooks,
+  ModuleInterface,
+  elabFail,
+  emptyElabHooks,
+  makeElabState,
+  stateWithEvalCtx,
+  stateRegisterDef,
+  stateRegisterName,
+  lookupSurfaceGlobal,
+  lookupBuiltinTypeName,
+  elabCtxLookup,
+  lookupInterfaceByName
+} = import("elaborate/state")
+@{
+  GoalStatus,
+  resolveUnrestrictedGoal,
+  resolveConstraintGoal,
+  solveConstraints
+} = import("elaborate/solver")
+@{
+  elaborateInterfaceDefinition,
+  elaborateToplevelInstanceBinding,
+  elaborateMethodReference,
+  mergeModuleInterfaceIntoState,
+  collectExportedInstances
+} = import("elaborate/interface")
+@{
+  elaborateLiteralCheck,
+  elaborateNegativeIntegerLiteralCheck,
+  elaborateSequenceCheck,
+  resolveIntegerLiteralCore
+} = import("elaborate/literal")
+@{
+  elaborateSurfaceType,
+  elaborateFunctionTypeCore,
+  elaborateChoiceType,
+  elaborateNewtypeType,
+  elaborateConstructorCheck,
+  elaborateInferredConstructorTerm
+} = import("elaborate/types")
+
+sp0: Span = pointSpan(1, 1)
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+mkMiniHooks: () -> ElabHooks
+mkMiniHooks <- () =>
+  let recInfer: (ElabState, ElabCtx, SurfaceExpr) -> ElabResult(InferOut) = (
+    st,
+    ctx,
+    expr
+  ) =>
+    match (expr) {
+      @EVar(name, s) =>
+        if name == "Type" then
+          let @Ok(t1) = evalCore(
+            st.evalCtx,
+            Universe(
+              AppGroup(Global("std:S", None), [Global("std:Z", None)], None),
+              None
+            ),
+            []
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = { core = typeZero, type = t1.value },
+            state = stateWithEvalCtx(st, t1.ctx)
+          })
+        else
+          match (elabCtxLookup(ctx, name)) {
+            @Some(found) =>
+              Ok({
+                value = {
+                  core = Var(found.index, Some(s)),
+                  type = found.binding.type
+                },
+                state = st
+              }),
+            @None =>
+              let gidOpt = match (lookupSurfaceGlobal(st, name)) {
+                @Some(id) => Some(id),
+                @None => lookupBuiltinTypeName(name)
+              } in
+              match (gidOpt) {
+                @Some(gid) =>
+                  match (lookupCoreDef(st.evalCtx.globals, gid)) {
+                    @Some(def) =>
+                      let @Ok(ev) = evalCore(st.evalCtx, def.signature, [])
+                        else! @Err(e) => Err(e) in
+                      Ok({
+                        value = {
+                          core = Global(gid, Some(s)),
+                          type = ev.value
+                        },
+                        state = stateWithEvalCtx(st, ev.ctx)
+                      }),
+                    @None =>
+                      elabFail<InferOut>(
+                        st,
+                        "unknown-name",
+                        "unknown " + name,
+                        Some(s)
+                      )
+                  },
+                @None =>
+                  elabFail<InferOut>(
+                    st,
+                    "unknown-name",
+                    "unknown " + name,
+                    Some(s)
+                  )
+              }
+          },
+      @ELit(@LitValInt(lex), s) =>
+        let @Ok(intTy) = kernelPrimitiveType(st.evalCtx, "std:Int")
+          else! @Err(e) => Err(e) in
+        let @Ok(litCore) = elaborateLiteralCheck(
+          stateWithEvalCtx(st, intTy.ctx),
+          ctx,
+          LitValInt(lex),
+          intTy.value,
+          Some(s)
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = { core = litCore.value, type = intTy.value },
+          state = litCore.state
+        }),
+      @EFnType(ips, ics, ps, res, s) =>
+        let hooks = mkMiniHooks() in
+        let @Ok(piCore) = elaborateFunctionTypeCore(
+          hooks,
+          st,
+          ctx,
+          ips,
+          ics,
+          ps,
+          res,
+          Some(s)
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(t0) = evalCore(piCore.state.evalCtx, typeZero, [])
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = { core = piCore.value, type = t0.value },
+          state = stateWithEvalCtx(piCore.state, t0.ctx)
+        }),
+      @EApp(@EVar(fnName, fs), @[arg1], s) =>
+        let hooks = mkMiniHooks() in
+        let @Ok(fnRes) = hooks.elaborateInfer(st, ctx, EVar(fnName, fs))
+          else! @Err(e) => Err(e) in
+        let @Ok(argRes) = hooks.elaborateInfer(fnRes.state, ctx, arg1)
+          else! @Err(e) => Err(e) in
+        let @Ok(t1) = evalCore(
+          argRes.state.evalCtx,
+          Universe(
+            AppGroup(Global("std:S", None), [Global("std:Z", None)], None),
+            None
+          ),
+          []
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = {
+            core = AppGroup(fnRes.value.core, [argRes.value.core], Some(s)),
+            type = t1.value
+          },
+          state = stateWithEvalCtx(argRes.state, t1.ctx)
+        }),
+      @EApp(@EVar("Equal", _), @[tyExpr, lExpr, rExpr], s) =>
+        let hooks = mkMiniHooks() in
+        let @Ok(tyR) = hooks.elaborateInfer(st, ctx, tyExpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(lR) = hooks.elaborateInfer(tyR.state, ctx, lExpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(rR) = hooks.elaborateInfer(lR.state, ctx, rExpr)
+          else! @Err(e) => Err(e) in
+        let @Ok(t0) = evalCore(rR.state.evalCtx, typeZero, [])
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = {
+            core = makeEqualTypeApplication(
+              tyR.value.core,
+              lR.value.core,
+              rR.value.core,
+              Some(s)
+            ),
+            type = t0.value
+          },
+          state = stateWithEvalCtx(rR.state, t0.ctx)
+        }),
+      @ELam(@[], @[], @[p1, p2], @None, @EVar("True", bs), _, s) =>
+        let intCore = Global("std:Int", None) in
+        let binders = [
+          makeBinder(
+            Some("x"),
+            intCore,
+            Default,
+            Explicit,
+            NoneRole,
+            Some(p1.span)
+          ),
+          makeBinder(
+            Some("y"),
+            intCore,
+            Default,
+            Explicit,
+            NoneRole,
+            Some(p2.span)
+          )
+        ] in
+        let body = Constructor(
+          Global("std:Bool", None),
+          "True",
+          Some("std:True"),
+          [],
+          Some(bs)
+        ) in
+        let piTy = PiGroup(
+          binders,
+          Global("std:Bool", None),
+          False,
+          Default,
+          Default,
+          Some(s)
+        ) in
+        let @Ok(piSem) = evalCore(st.evalCtx, piTy, [])
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = {
+            core = LamGroup(binders, body, Some(s)),
+            type = piSem.value
+          },
+          state = stateWithEvalCtx(st, piSem.ctx)
+        }),
+      _ =>
+        elabFail<InferOut>(
+          st,
+          "unsupported-test-expr",
+          "unsupported expr in mini hooks",
+          Some(exprSpan(expr))
+        )
+    } in
+  let recCheck: (ElabState, ElabCtx, SurfaceExpr, SemVal) ->
+    ElabResult(CoreTerm) = (st, ctx, expr, expTy) =>
+    match (expr) {
+      @ELit(lv, s) => elaborateLiteralCheck(st, ctx, lv, expTy, Some(s)),
+      _ =>
+        let @Ok(inf) = recInfer(st, ctx, expr) else! @Err(e) => Err(e) in
+        Ok({ value = inf.value.core, state = inf.state })
+    } in
+  {
+    ...emptyElabHooks(),
+    elaborateInfer = recInfer,
+    elaborateCheck = recCheck,
+    elaborateType = (st, ctx, expr) =>
+      elaborateSurfaceType(mkMiniHooks(), st, ctx, expr)
+  }
+
+defineEqAndOrd: ElabState -> Result(ElabState, Diagnostic)
+defineEqAndOrd = st0 =>
+  let hooks = mkMiniHooks() in
+  let paramA: Param = {
+    name = Some("A"),
+    annotation = EVar("Type", sp0),
+    span = sp0
+  } in
+  let eqSig: SurfaceItem = ItemSignature(
+    "eq",
+    EFnType(
+      [],
+      [],
+      [
+        { name = None, annotation = EVar("A", sp0), span = sp0 },
+        { name = None, annotation = EVar("A", sp0), span = sp0 }
+      ],
+      EVar("Bool", sp0),
+      sp0
+    ),
+    sp0
+  ) in
+  let @Ok(eqRes) = elaborateInterfaceDefinition(
+    hooks,
+    st0,
+    "Eq",
+    [paramA],
+    [],
+    ECombinationType([eqSig], sp0),
+    Some(sp0)
+  )
+    else! @Err(e) => Err(e) in
+  let ltSig: SurfaceItem = ItemSignature(
+    "lt",
+    EFnType(
+      [],
+      [],
+      [
+        { name = None, annotation = EVar("A", sp0), span = sp0 },
+        { name = None, annotation = EVar("A", sp0), span = sp0 }
+      ],
+      EVar("Bool", sp0),
+      sp0
+    ),
+    sp0
+  ) in
+  let @Ok(ordRes) = elaborateInterfaceDefinition(
+    hooks,
+    eqRes.state,
+    "Ord",
+    [paramA],
+    [EApp(EVar("Eq", sp0), [EVar("A", sp0)], sp0)],
+    ECombinationType([ltSig], sp0),
+    Some(sp0)
+  )
+    else! @Err(e) => Err(e) in
+  Ok(ordRes.state)
+
+testInterfaceImplAndSuperclassResolution: () -> TestResult
+testInterfaceImplAndSuperclassResolution = () =>
+  let hooks = mkMiniHooks() in
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(st1) = defineEqAndOrd(st0) else! @Err(e) => fail(e.message) in
+  let lamTrue = ELam(
+    [],
+    [],
+    [
+      { pattern = PVar("x", sp0), annotation = None, span = sp0 },
+      { pattern = PVar("y", sp0), annotation = None, span = sp0 }
+    ],
+    None,
+    EVar("True", sp0),
+    False,
+    sp0
+  ) in
+  let eqImplBody = ECombination(
+    [ItemBinding("eq", None, lamTrue, False, sp0)],
+    sp0
+  ) in
+  let @Ok(eqImpl) = elaborateToplevelInstanceBinding(
+    hooks,
+    st1,
+    EApp(EVar("Eq", sp0), [EVar("Int", sp0)], sp0),
+    [],
+    [],
+    eqImplBody,
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let ordImplBody = ECombination(
+    [ItemBinding("lt", None, lamTrue, False, sp0)],
+    sp0
+  ) in
+  let @Ok(ordImpl) = elaborateToplevelInstanceBinding(
+    hooks,
+    eqImpl.state,
+    EApp(EVar("Ord", sp0), [EVar("Int", sp0)], sp0),
+    [],
+    [],
+    ordImplBody,
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let @Ok(intTy) = kernelPrimitiveType(ordImpl.state.evalCtx, "std:Int")
+    else! @Err(e) => fail(e.message) in
+  let st2 = stateWithEvalCtx(ordImpl.state, intTy.ctx) in
+  let eqGoal = resolveConstraintGoal(
+    st2,
+    "test:Eq",
+    [intTy.value],
+    emptyKernelContext(),
+    0
+  ) in
+  let eqResolvedOk = match (eqGoal.status) {
+    @GoalSolved(@Global(gid, _)) => gid == eqImpl.value.id,
+    _ => False
+  } in
+  let @Ok(t0Sem) = evalCore(eqGoal.state.evalCtx, typeZero, [])
+    else! @Err(e) => fail(e.message) in
+  let ctxA = kernelExtendLocal(
+    emptyKernelContext(),
+    Some("A"),
+    t0Sem.value,
+    Erased,
+    Implicit,
+    None,
+    None
+  ) in
+  let aVar = makeSemNeutralVar(0) in
+  let @Ok(ordATy) = kernelEvaluateType(
+    t0Sem.ctx,
+    ctxA,
+    AppGroup(Global("test:Ord", None), [Var(0, None)], None)
+  )
+    else! @Err(e) => fail(e.message) in
+  let ctxOrdA = kernelExtendDict(
+    ctxA,
+    Some("$dOrd1"),
+    ordATy.value,
+    Default,
+    Implicit,
+    None,
+    Some("test:Ord"),
+    [aVar],
+    None
+  ) in
+  let superGoal = resolveConstraintGoal(
+    stateWithEvalCtx(eqGoal.state, ordATy.ctx),
+    "test:Eq",
+    [aVar],
+    ctxOrdA,
+    2
+  ) in
+  let superProjected = match (superGoal.status) {
+    @GoalSolved(@Projection(@Var(0, _), "$d1:Eq", _)) => True,
+    _ => False
+  } in
+  let @Ok(methRef) = elaborateMethodReference(
+    superGoal.state,
+    emptyKernelContext(),
+    "eq",
+    None,
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let methFound = isSome(methRef.value) in
+  expectAll([
+    expectTrue(eqResolvedOk),
+    expectTrue(superProjected),
+    expectTrue(methFound)
+  ])
+
+testSealedUnrestrictedRejection: () -> TestResult
+testSealedUnrestrictedRejection = () =>
+  let hooks = mkMiniHooks() in
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let res = elaborateToplevelInstanceBinding(
+    hooks,
+    st0,
+    EApp(EVar("Unrestricted", sp0), [EVar("Int", sp0)], sp0),
+    [],
+    [],
+    ECombination([], sp0),
+    Some(sp0)
+  ) in
+  let code = match (res) {
+    @Err(e) => e.code,
+    @Ok(_) => "unexpected-ok"
+  } in
+  expectEq<String>(code, "sealed-constraint")
+
+testStructuralUnrestrictedSolving: () -> TestResult
+testStructuralUnrestrictedSolving = () =>
+  let mkOpaqueDef: (String, Bool) -> CoreDef = (id, isUnr) => {
+    id = id,
+    kind = DefOracle,
+    signature = typeZero,
+    body = None,
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = isUnr,
+    runtimeRepresentation = ReprOpaqueHandle,
+    mutualGroupId = None,
+    span = None
+  } in
+  let @Ok(e1) = registerCoreDef(
+    standardCoreEnv(),
+    mkOpaqueDef("std:ReadSlice", True)
+  )
+    else! @Err(e) => fail(e.message) in
+  let @Ok(e2) = registerCoreDef(e1, mkOpaqueDef("std:AtomicU64", True))
+    else! @Err(e) => fail(e.message) in
+  let @Ok(e3) = registerCoreDef(e2, mkOpaqueDef("std:MutArray", False))
+    else! @Err(e) => fail(e.message) in
+  let @Ok(e4) = registerCoreDef(e3, mkOpaqueDef("std:MutSlice", False))
+    else! @Err(e) => fail(e.message) in
+  let st0 = makeElabState("test", e4, False) in
+  let ctx = emptyKernelContext() in
+  let checkUnr: (ElabState, CoreTerm) -> Bool = (st, tyCore) =>
+    match (evalCore(st.evalCtx, tyCore, [])) {
+      @Err(_) => False,
+      @Ok(ev) =>
+        let r = resolveUnrestrictedGoal(
+          stateWithEvalCtx(st, ev.ctx),
+          [ev.value],
+          ctx
+        ) in
+        match (r.status) {
+          @GoalSolved(_) => True,
+          _ => False
+        }
+    } in
+  let unrRec = RecordType(
+    [
+      {
+        name = "x",
+        type = Global("std:Int", None),
+        multiplicity = Default,
+        span = None
+      },
+      {
+        name = "y",
+        type = Global("std:Bool", None),
+        multiplicity = Default,
+        span = None
+      }
+    ],
+    None
+  ) in
+  let linRec = RecordType(
+    [
+      {
+        name = "buf",
+        type = Global("std:MutArray", None),
+        multiplicity = Linear,
+        span = None
+      }
+    ],
+    None
+  ) in
+  expectAll([
+    expectTrue(checkUnr(st0, Global("std:Int", None))),
+    expectTrue(checkUnr(st0, Global("std:ReadSlice", None))),
+    expectTrue(checkUnr(st0, Global("std:AtomicU64", None))),
+    expectTrue(checkUnr(st0, unrRec)),
+    expectFalse(checkUnr(st0, Global("std:MutArray", None))),
+    expectFalse(checkUnr(st0, Global("std:MutSlice", None))),
+    expectFalse(checkUnr(st0, linRec))
+  ])
+
+testNumericNatFinAndSequenceLiterals: () -> TestResult
+testNumericNatFinAndSequenceLiterals = () =>
+  let natChoice: CoreTerm = Choice(
+    Some("std:Nat"),
+    [
+      {
+        name = "Z",
+        uniqueId = Some("std:Nat:ctor:Z"),
+        payloadTypes = [],
+        payloadMultiplicities = [],
+        payloadNames = [],
+        proofBinders = [],
+        span = None
+      },
+      {
+        name = "S",
+        uniqueId = Some("std:Nat:ctor:S"),
+        payloadTypes = [Global("std:Nat", None)],
+        payloadMultiplicities = [Default],
+        payloadNames = [None],
+        proofBinders = [],
+        span = None
+      }
+    ],
+    None
+  ) in
+  let fin0Choice: CoreTerm = Choice(Some("std:Fin"), [], None) in
+  let fin1Choice: CoreTerm = Choice(
+    Some("std:Fin"),
+    [
+      {
+        name = "FZ",
+        uniqueId = Some("std:Fin:ctor:FZ"),
+        payloadTypes = [],
+        payloadMultiplicities = [],
+        payloadNames = [],
+        proofBinders = [],
+        span = None
+      }
+    ],
+    None
+  ) in
+  let fin2Choice: CoreTerm = Choice(
+    Some("std:Fin"),
+    [
+      {
+        name = "FZ",
+        uniqueId = Some("std:Fin:ctor:FZ"),
+        payloadTypes = [],
+        payloadMultiplicities = [],
+        payloadNames = [],
+        proofBinders = [],
+        span = None
+      },
+      {
+        name = "FS",
+        uniqueId = Some("std:Fin:ctor:FS"),
+        payloadTypes = [fin1Choice],
+        payloadMultiplicities = [Default],
+        payloadNames = [None],
+        proofBinders = [],
+        span = None
+      }
+    ],
+    None
+  ) in
+  let listIntChoice: CoreTerm = Choice(
+    Some("std:List"),
+    [
+      {
+        name = "Nil",
+        uniqueId = None,
+        payloadTypes = [],
+        payloadMultiplicities = [],
+        payloadNames = [],
+        proofBinders = [],
+        span = None
+      },
+      {
+        name = "Cons",
+        uniqueId = None,
+        payloadTypes = [Global("std:Int", None), Global("test:ListInt", None)],
+        payloadMultiplicities = [Default, Default],
+        payloadNames = [None, None],
+        proofBinders = [],
+        span = None
+      }
+    ],
+    None
+  ) in
+  let listDef: CoreDef = {
+    id = "test:ListInt",
+    kind = DefInductive,
+    signature = typeZero,
+    body = Some(listIntChoice),
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    mutualGroupId = None,
+    span = None
+  } in
+  let @Ok(env1) = registerCoreDef(standardCoreEnv(), listDef)
+    else! @Err(e) => fail(e.message) in
+  let st0 = makeElabState("test", env1, False) in
+  let ctx = emptyKernelContext() in
+  let @Ok(i8Ty) = kernelPrimitiveType(st0.evalCtx, "std:Int8")
+    else! @Err(e) => fail(e.message) in
+  let @Ok(u8Ty) = kernelPrimitiveType(i8Ty.ctx, "std:UInt8")
+    else! @Err(e) => fail(e.message) in
+  let @Ok(natSem) = evalCore(u8Ty.ctx, natChoice, [])
+    else! @Err(e) => fail(e.message) in
+  let @Ok(fin2Sem) = evalCore(natSem.ctx, fin2Choice, [])
+    else! @Err(e) => fail(e.message) in
+  let @Ok(listSem) = evalCore(fin2Sem.ctx, Global("test:ListInt", None), [])
+    else! @Err(e) => fail(e.message) in
+  let st1 = stateWithEvalCtx(st0, listSem.ctx) in
+  let isOkRes: ElabResult(CoreTerm) -> Bool = r =>
+    match (r) {
+      @Ok(_) => True,
+      @Err(_) => False
+    } in
+  let i8Ok = isOkRes(
+    resolveIntegerLiteralCore(st1, ctx, 127, i8Ty.value, 0, None)
+  ) in
+  let i8NegOk = isOkRes(
+    elaborateNegativeIntegerLiteralCheck(st1, ctx, "128", i8Ty.value, None)
+  ) in
+  let i8Overflow = match (
+    resolveIntegerLiteralCore(st1, ctx, 128, i8Ty.value, 0, None)
+  ) {
+    @Err(e) => e.code == "integer-literal-out-of-range",
+    @Ok(_) => False
+  } in
+  let u8NegFail = match (
+    resolveIntegerLiteralCore(st1, ctx, -1, u8Ty.value, 0, None)
+  ) {
+    @Err(e) => e.code == "integer-literal-out-of-range",
+    @Ok(_) => False
+  } in
+  let nat2Ok = match (
+    resolveIntegerLiteralCore(st1, ctx, 2, natSem.value, 0, None)
+  ) {
+    @Ok(r) =>
+      match (r.value) {
+        @Constructor(
+          _,
+          "S",
+          _,
+          @[@Constructor(_, "S", _, @[@Constructor(_, "Z", _, @[], _)], _)],
+          _
+        ) =>
+          True,
+        _ => False
+      },
+    @Err(_) => False
+  } in
+  let natNegFail = match (
+    resolveIntegerLiteralCore(st1, ctx, -1, natSem.value, 0, None)
+  ) {
+    @Err(e) => e.code == "negative-nat-literal",
+    @Ok(_) => False
+  } in
+  let fin1Ok = match (
+    resolveIntegerLiteralCore(st1, ctx, 1, fin2Sem.value, 0, None)
+  ) {
+    @Ok(r) =>
+      match (r.value) {
+        @Constructor(_, "FS", _, @[@Constructor(_, "FZ", _, @[], _)], _) =>
+          True,
+        _ => False
+      },
+    @Err(_) => False
+  } in
+  let finOobFail = match (
+    resolveIntegerLiteralCore(st1, ctx, 2, fin2Sem.value, 0, None)
+  ) {
+    @Err(e) => e.code == "fin-literal-out-of-bounds",
+    @Ok(_) => False
+  } in
+  let hooks = mkMiniHooks() in
+  let seqOk = match (
+    elaborateSequenceCheck(
+      hooks,
+      st1,
+      ctx,
+      [ELit(LitValInt("10"), sp0), ELit(LitValInt("20"), sp0)],
+      None,
+      listSem.value,
+      Some(sp0)
+    )
+  ) {
+    @Ok(r) =>
+      match (r.value) {
+        @Constructor(
+          _,
+          "Cons",
+          _,
+          @[
+            @Literal(@IntVal(10), _),
+            @Constructor(
+              _,
+              "Cons",
+              _,
+              @[@Literal(@IntVal(20), _), @Constructor(_, "Nil", _, @[], _)],
+              _
+            )
+          ],
+          _
+        ) =>
+          True,
+        _ => False
+      },
+    @Err(_) => False
+  } in
+  expectAll([
+    expectTrue(i8Ok),
+    expectTrue(i8NegOk),
+    expectTrue(i8Overflow),
+    expectTrue(u8NegFail),
+    expectTrue(nat2Ok),
+    expectTrue(natNegFail),
+    expectTrue(fin1Ok),
+    expectTrue(finOobFail),
+    expectTrue(seqOk)
+  ])
+
+testChoiceAndNewtypeElaboration: () -> TestResult
+testChoiceAndNewtypeElaboration = () =>
+  let hooks = mkMiniHooks() in
+  let st0 = {
+    ...makeElabState("test", standardCoreEnv(), False),
+    currentDefinitionId = Some("test:Witnessed")
+  } in
+  let ctx = emptyKernelContext() in
+  let ctorDecl: CtorDecl = {
+    name = "MkWit",
+    payloadTypes = [EVar("Int", sp0)],
+    payloadNames = [Some("n")],
+    payloadNameSpans = [Some(sp0)],
+    proofTypes = [
+      EApp(
+        EVar("Equal", sp0),
+        [EVar("Int", sp0), EVar("n", sp0), EVar("n", sp0)],
+        sp0
+      )
+    ],
+    unique = True,
+    span = sp0
+  } in
+  let @Ok(chRes) = elaborateChoiceType(
+    hooks,
+    st0,
+    ctx,
+    [ctorDecl],
+    Some("test:Witnessed"),
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let hasProofBinder = match (chRes.value) {
+    @Choice(@Some("test:Witnessed"), @[spec], _) =>
+      spec.name == "MkWit" && natToInt(lengthList(spec.proofBinders)) == 1,
+    _ => False
+  } in
+  let witDef: CoreDef = {
+    id = "test:Witnessed",
+    kind = DefInductive,
+    signature = typeZero,
+    body = Some(chRes.value),
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    mutualGroupId = None,
+    span = None
+  } in
+  let st1 = stateRegisterDef(chRes.state, witDef) in
+  let @Ok(ctorRes) = elaborateInferredConstructorTerm(
+    hooks,
+    st1,
+    ctx,
+    "MkWit",
+    "test:Witnessed",
+    Some("test:Witnessed:ctor:MkWit"),
+    [ELit(LitValInt("5"), sp0)],
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let @Ok(solved) = solveConstraints(ctorRes.state)
+    else! @Err(e) => fail(e.message) in
+  let @Ok(ntRes) = elaborateNewtypeType(
+    hooks,
+    { ...solved.state, currentDefinitionId = Some("test:Token") },
+    ctx,
+    EChoice(
+      [
+        {
+          name = "MkToken",
+          payloadTypes = [EVar("Int", sp0)],
+          payloadNames = [None],
+          payloadNameSpans = [None],
+          proofTypes = [],
+          unique = False,
+          span = sp0
+        }
+      ],
+      sp0
+    ),
+    Some("test:Token"),
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let isNewtypeChoice = match (ntRes.value) {
+    @Newtype(@Some("test:Token"), @Choice(@Some("test:Token"), @[s], _), _) =>
+      s.name == "MkToken",
+    _ => False
+  } in
+  let exportNotImported = match (
+    collectExportedInstances(ntRes.state, "test", ["missing/mod"], Some(sp0))
+  ) {
+    @Err(e) => e.code == "impl-not-imported",
+    @Ok(_) => False
+  } in
+  expectAll([
+    expectTrue(hasProofBinder),
+    expectTrue(isNewtypeChoice),
+    expectTrue(exportNotImported)
+  ])
+
+tests: List(Test) = [
+  suite(
+    "elaborate/interface",
+    [
+      test(
+        "interface/impl elaboration, superclass Ord(A) => Eq(A) projection, and method lookup",
+        testInterfaceImplAndSuperclassResolution
+      ),
+      test(
+        "sealed Unrestricted user impl is rejected",
+        testSealedUnrestrictedRejection
+      ),
+      test(
+        "structural Unrestricted accepts Int/ReadSlice/AtomicU64/record and rejects MutArray/MutSlice/linear record",
+        testStructuralUnrestrictedSolving
+      ),
+      test(
+        "fixed-width Int8/UInt8, Nat, Fin bounds, and List sequence literals",
+        testNumericNatFinAndSequenceLiterals
+      ),
+      test(
+        "choice with dependent proofBinders, newtype choice, constructor elaboration, and export impl check",
+        testChoiceAndNewtypeElaboration
+      )
+    ]
+  )
+]
+
+export { tests }
