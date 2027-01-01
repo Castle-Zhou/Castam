@@ -2332,6 +2332,137 @@ static void test_par_threadpool(void) {
   assert(live_after == live_before);
 }
 
+static ctm_val_t par_wait_bool_and_set_apply(const ctm_val_t* argv) {
+  /* env: [wait_flag, set_flag] */
+  ctm_val_t wait_flag = argv[0];
+  ctm_val_t set_flag = argv[1];
+  ctm_val_t mo = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  for (;;) {
+    ctm_val_t ld = ctm_op_atomicBoolLoad(wait_flag, mo, CTM_IO);
+    bool ready = ctm_bool_val(ctm_proj(ld, 0));
+    ctm_dec(ld);
+    if (ready) {
+      break;
+    }
+  }
+  assert(ctm_op_atomicBoolStore(set_flag, CTM_TRUE, mo, CTM_IO) == CTM_IO);
+  ctm_dec(mo);
+  ctm_dec(wait_flag);
+  ctm_dec(set_flag);
+  return ctm_make_small_int(10);
+}
+
+static ctm_val_t par_inner_left_wait_apply(const ctm_val_t* argv) {
+  /* env: [inner_right_done] */
+  ctm_val_t flag = argv[0];
+  ctm_val_t mo = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  for (;;) {
+    ctm_val_t ld = ctm_op_atomicBoolLoad(flag, mo, CTM_IO);
+    bool ready = ctm_bool_val(ctm_proj(ld, 0));
+    ctm_dec(ld);
+    if (ready) {
+      break;
+    }
+  }
+  ctm_dec(mo);
+  ctm_dec(flag);
+  return ctm_make_small_int(30);
+}
+
+static ctm_val_t par_inner_right_signal_apply(const ctm_val_t* argv) {
+  /* env: [inner_right_done] */
+  ctm_val_t flag = argv[0];
+  ctm_val_t mo = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  assert(ctm_op_atomicBoolStore(flag, CTM_TRUE, mo, CTM_IO) == CTM_IO);
+  ctm_dec(mo);
+  ctm_dec(flag);
+  return ctm_make_small_int(2);
+}
+
+static ctm_val_t par_outer_right_nested_apply(const ctm_val_t* argv) {
+  /* env: [outer_right_started, outer_left_done] */
+  ctm_val_t started = argv[0];
+  ctm_val_t left_done = argv[1];
+  ctm_val_t mo = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  assert(ctm_op_atomicBoolStore(started, CTM_TRUE, mo, CTM_IO) == CTM_IO);
+  for (;;) {
+    ctm_val_t ld = ctm_op_atomicBoolLoad(left_done, mo, CTM_IO);
+    bool ready = ctm_bool_val(ctm_proj(ld, 0));
+    ctm_dec(ld);
+    if (ready) {
+      break;
+    }
+  }
+  /* Let the main thread park on done_cv before submitting the nested task. */
+  struct timespec ts = { .tv_sec = 0, .tv_nsec = 2000000L };
+  (void)nanosleep(&ts, NULL);
+
+  ctm_val_t ir_rec = ctm_op_atomicBoolNew(CTM_FALSE, CTM_IO);
+  ctm_val_t inner_done = ctm_proj(ir_rec, 0);
+  ctm_inc(inner_done, 1);
+  ctm_dec(ir_rec);
+
+  ctm_inc(inner_done, 1);
+  ctm_val_t il_fn = ctm_alloc_closure(par_inner_left_wait_apply, 1, 1, &inner_done);
+  ctm_val_t ir_fn = ctm_alloc_closure(par_inner_right_signal_apply, 1, 1, &inner_done);
+  ctm_val_t inner = ctm_op_parJoin(il_fn, ir_fn, CTM_IO);
+  int64_t sum = ctm_small_int_val(ctm_proj(inner, 0)) + ctm_small_int_val(ctm_proj(inner, 1));
+  ctm_dec(inner);
+  ctm_dec(mo);
+  ctm_dec(started);
+  ctm_dec(left_done);
+  return ctm_make_small_int(sum);
+}
+
+static void test_par_await_wakeup_under_busy_workers(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  ctm_conc_shutdown();
+
+  const char* prev_env = getenv("CTM_NUM_THREADS");
+  char saved_env[64];
+  bool had_env = false;
+  if (prev_env != NULL) {
+    (void)snprintf(saved_env, sizeof(saved_env), "%s", prev_env);
+    had_env = true;
+  }
+  assert(setenv("CTM_NUM_THREADS", "2", 1) == 0);
+
+  ctm_val_t st_rec = ctm_op_atomicBoolNew(CTM_FALSE, CTM_IO);
+  ctm_val_t started = ctm_proj(st_rec, 0);
+  ctm_inc(started, 1);
+  ctm_dec(st_rec);
+
+  ctm_val_t ld_rec = ctm_op_atomicBoolNew(CTM_FALSE, CTM_IO);
+  ctm_val_t left_done = ctm_proj(ld_rec, 0);
+  ctm_inc(left_done, 1);
+  ctm_dec(ld_rec);
+
+  ctm_inc(started, 1);
+  ctm_inc(left_done, 1);
+  ctm_val_t lenv[2] = { started, left_done };
+  ctm_val_t renv[2] = { started, left_done };
+  ctm_val_t lfn = ctm_alloc_closure(par_wait_bool_and_set_apply, 2, 2, lenv);
+  ctm_val_t rfn = ctm_alloc_closure(par_outer_right_nested_apply, 2, 2, renv);
+
+  /* With 2 threads total, outer_left exits first and main parks on done_cv;
+     outer_right (on the only worker) submits an inner parJoin whose left spins
+     on inner_right. ctm_par_submit must wake main on done_cv to steal inner_right. */
+  ctm_val_t outer = ctm_op_parJoin(lfn, rfn, CTM_IO);
+  assert(ctm_small_int_val(ctm_proj(outer, 0)) == 10);
+  assert(ctm_small_int_val(ctm_proj(outer, 1)) == 32);
+  ctm_dec(outer);
+
+  ctm_conc_shutdown();
+  if (had_env) {
+    assert(setenv("CTM_NUM_THREADS", saved_env, 1) == 0);
+  } else {
+    assert(unsetenv("CTM_NUM_THREADS") == 0);
+  }
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -2350,6 +2481,7 @@ int main(void) {
   test_concurrency_and_mt_core();
   test_atomics_and_mt_sync();
   test_par_threadpool();
+  test_par_await_wakeup_under_busy_workers();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
   assert(live == 0);

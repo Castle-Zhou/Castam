@@ -921,6 +921,7 @@ typedef struct {
   pthread_t* threads;
   uint32_t total_threads;
   uint32_t num_bg;
+  uint32_t await_waiters;
   bool initialized;
   bool shutdown;
   ctm_par_task_t* head;
@@ -934,6 +935,7 @@ static ctm_par_pool_t ctm_par_pool = {
   .threads = NULL,
   .total_threads = 0,
   .num_bg = 0,
+  .await_waiters = 0,
   .initialized = false,
   .shutdown = false,
   .head = NULL,
@@ -1062,6 +1064,7 @@ static uint32_t ctm_par_pool_ensure_started(void) {
     ctm_par_pool.shutdown = false;
     ctm_par_pool.total_threads = total;
     ctm_par_pool.num_bg = bg;
+    ctm_par_pool.await_waiters = 0;
     ctm_par_pool.head = NULL;
     ctm_par_pool.tail = NULL;
     if (bg > 0U) {
@@ -1125,6 +1128,9 @@ static void ctm_par_submit(ctm_par_task_t* task) {
   task->state = CTM_PAR_QUEUED;
   ctm_par_queue_push_back(task);
   (void)pthread_cond_signal(&ctm_par_pool.work_cv);
+  if (ctm_par_pool.await_waiters > 0U) {
+    (void)pthread_cond_signal(&ctm_par_pool.done_cv);
+  }
   (void)pthread_mutex_unlock(&ctm_par_pool.mu);
 }
 
@@ -1159,7 +1165,9 @@ static void ctm_par_await(ctm_par_task_t* task) {
       other->state = CTM_PAR_DONE;
       (void)pthread_cond_broadcast(&ctm_par_pool.done_cv);
     } else {
+      ctm_par_pool.await_waiters++;
       (void)pthread_cond_wait(&ctm_par_pool.done_cv, &ctm_par_pool.mu);
+      ctm_par_pool.await_waiters--;
     }
   }
   (void)pthread_mutex_unlock(&ctm_par_pool.mu);
