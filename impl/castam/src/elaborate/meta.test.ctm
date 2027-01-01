@@ -523,6 +523,208 @@ testProofGoalSolvedByRefl = () =>
   } in
   expectTrue(isRefl)
 
+testProofMetaSolvedUnderEqualType: () -> TestResult
+testProofMetaSolvedUnderEqualType = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let eqTerm = makeEqualTypeApplication(
+    intTy,
+    Literal(IntVal(7), None),
+    Literal(IntVal(7), None),
+    None
+  ) in
+  let @Ok(eqSem) = evalInState(st0, eqTerm) else! @Err(m) => fail(m) in
+  let reflTerm = CoreRefl(intTy, Literal(IntVal(7), None), None) in
+  let @Ok(reflSem) = evalInState(eqSem.state, reflTerm)
+    else! @Err(m) => fail(m) in
+  let ctx = emptyKernelContext() in
+  let @Ok(fm) = freshMeta(reflSem.state, eqSem.val, ctx, None, Some("prf-meta"))
+    else! @Err(e) => fail(e.message) in
+  let u = unifyElabValues(
+    fm.state,
+    fm.value,
+    reflSem.val,
+    ctx,
+    0,
+    None,
+    Some(eqSem.val),
+    []
+  ) in
+  let solvedNow = match (evalCtxLookupMeta(u.state.evalCtx, fm.id)) {
+    @Some(entry) => metaEntrySolved(entry),
+    @None => False
+  } in
+  let zonkedRefl = match (zonkCoreTerm(fm.core, u.state, 0)) {
+    @Ok(@CoreRefl(@Global("std:Int", _), @Literal(@IntVal(7), _), _)) => True,
+    _ => False
+  } in
+  let ctxWithPrf = kernelExtendLocal(
+    ctx,
+    Some("p"),
+    eqSem.val,
+    Erased,
+    Explicit,
+    None,
+    None
+  ) in
+  let uIrrel = unifyElabValues(
+    u.state,
+    makeSemNeutralVar(0),
+    reflSem.val,
+    ctxWithPrf,
+    1,
+    None,
+    Some(eqSem.val),
+    []
+  ) in
+  expectAll([
+    expectTrue(u.ok),
+    expectTrue(solvedNow),
+    expectTrue(zonkedRefl),
+    expectTrue(uIrrel.ok)
+  ])
+
+testSourcedEtaRejectsOutOfScopeNonPositionArg: () -> TestResult
+testSourcedEtaRejectsOutOfScopeNonPositionArg = () =>
+  let natTy = Global("std:Nat", None) in
+  let tagBinder = makeBinder(
+    Some("tag"),
+    natTy,
+    Erased,
+    Explicit,
+    NoneRole,
+    None
+  ) in
+  let aBinder = makeBinder(
+    Some("A"),
+    typeZero,
+    Erased,
+    Explicit,
+    NoneRole,
+    None
+  ) in
+  let pairBoxSig = PiGroup(
+    [tagBinder, aBinder],
+    typeZero,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let pairBoxBody = LamGroup(
+    [tagBinder, aBinder],
+    Choice(
+      Some("test:PairBox"),
+      [
+        {
+          name = "MkPairBox",
+          uniqueId = None,
+          payloadTypes = [Var(0, None)],
+          payloadMultiplicities = [Default],
+          payloadNames = [None],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ),
+    None
+  ) in
+  let pairBoxDef: CoreDef = {
+    id = "test:PairBox",
+    kind = DefInductive,
+    signature = pairBoxSig,
+    body = Some(pairBoxBody),
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    mutualGroupId = None,
+    span = None
+  } in
+  let @Ok(env1) = registerCoreDef(standardCoreEnv(), pairBoxDef)
+    else! @Err(e) => fail(e.message) in
+  let st0 = makeElabState("test", env1, False) in
+  let typeToType = PiGroup(
+    [makeBinder(Some("A"), typeZero, Erased, Explicit, NoneRole, None)],
+    typeZero,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let @Ok(fTyRes) = evalInState(st0, typeToType) else! @Err(m) => fail(m) in
+  let @Ok(natRes) = evalInState(fTyRes.state, natTy) else! @Err(m) => fail(m) in
+  let @Ok(intRes) = evalInState(natRes.state, intTy) else! @Err(m) => fail(m) in
+  let outerCtx = emptyKernelContext() in
+  let @Ok(fmBad) = freshMeta(
+    intRes.state,
+    fTyRes.val,
+    outerCtx,
+    None,
+    Some("sourced-eta-bad")
+  )
+    else! @Err(e) => fail(e.message) in
+  let innerCtx = kernelExtendLocal(
+    outerCtx,
+    Some("s"),
+    natRes.val,
+    Erased,
+    Implicit,
+    None,
+    None
+  ) in
+  let scopedTargetTerm = AppGroup(
+    Global("test:PairBox", None),
+    [Var(0, None), intTy],
+    None
+  ) in
+  let @Ok(scopedTarget) = evalInCtx(
+    fmBad.state,
+    [makeSemNeutralVar(0)],
+    scopedTargetTerm
+  )
+    else! @Err(m) => fail(m) in
+  let badRes = trySolveMetaPattern(
+    scopedTarget.state,
+    fmBad.id,
+    [intRes.val],
+    scopedTarget.val,
+    innerCtx,
+    1,
+    None
+  ) in
+  let @Ok(fmGood) = freshMeta(
+    badRes.state,
+    fTyRes.val,
+    outerCtx,
+    None,
+    Some("sourced-eta-good")
+  )
+    else! @Err(e) => fail(e.message) in
+  let goodTargetTerm = AppGroup(
+    Global("test:PairBox", None),
+    [Global("std:Z", None), intTy],
+    None
+  ) in
+  let @Ok(goodTarget) = evalInState(fmGood.state, goodTargetTerm)
+    else! @Err(m) => fail(m) in
+  let goodRes = trySolveMetaPattern(
+    goodTarget.state,
+    fmGood.id,
+    [intRes.val],
+    goodTarget.val,
+    outerCtx,
+    0,
+    None
+  ) in
+  expectAll([
+    expectFalse(badRes.ok),
+    expectEq<String>(badRes.reason, "meta-scope-violation"),
+    expectTrue(goodRes.ok)
+  ])
+
 tests: List(Test) = [
   suite(
     "elaborate/meta",
@@ -559,6 +761,14 @@ tests: List(Test) = [
       test(
         "proof goal Equal(Int, 7, 7) solved by Refl",
         testProofGoalSolvedByRefl
+      ),
+      test(
+        "unifying unsolved metavariable against Refl at Equal type solves meta",
+        testProofMetaSolvedUnderEqualType
+      ),
+      test(
+        "sourced eta meta pattern rejects out-of-scope non-position argument",
+        testSourcedEtaRejectsOutOfScopeNonPositionArg
       )
     ]
   )

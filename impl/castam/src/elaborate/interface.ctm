@@ -89,6 +89,7 @@ import impl "core/nbe"
   registerInterfaceInfo,
   stateInterfaceList,
   registerInstanceInfo,
+  registerUniqueConstructor,
   registerLexicalConstructor,
   strMember,
   resolveModuleSpecId,
@@ -2346,6 +2347,31 @@ elaborateInstanceBindingBody = (hooks, state, header) =>
       })
   }
 
+finalizeInstanceInfoForEnv: (ElabState, InstanceHeader, GlobalEnv) ->
+  ElabResult(InstanceInfo)
+finalizeInstanceInfoForEnv = (state, header, env) =>
+  let savedEvalCtx = state.evalCtx in
+  let stEnv = stateWithGlobals(state, env) in
+  let @Ok(headRes) = evalZonkedListLoop(
+    stEnv,
+    header.headArgCores,
+    header.contextDepth
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(subRes) = instanceBinderSubgoalsLoop(
+    headRes.state,
+    header.implicitBinders,
+    0
+  )
+    else! @Err(e) => Err(e) in
+  let info: InstanceInfo = {
+    ...header.instanceInfo,
+    id = header.id,
+    headArgs = headRes.value,
+    subgoals = subRes.value
+  } in
+  Ok({ value = info, state = stateWithEvalCtx(subRes.state, savedEvalCtx) })
+
 elaborateToplevelInstanceBinding: (
   ElabHooks,
   ElabState,
@@ -2380,13 +2406,22 @@ elaborateToplevelInstanceBinding = (
     else! @Err(e) => Err(e) in
   let @Ok(tot) = hooks.finalizeTotality(fin.state, fin.value)
     else! @Err(e) => Err(e) in
-  let @Ok(nextGlobals) = registerCoreDef(tot.state.evalCtx.globals, tot.value)
+  let @Ok(infoRes) = finalizeInstanceInfoForEnv(
+    tot.state,
+    hdr.value,
+    tot.state.evalCtx.globals
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(nextGlobals) = registerCoreDef(
+    infoRes.state.evalCtx.globals,
+    tot.value
+  )
     else! @Err(e) => Err(e) in
   let st1 = stateRegisterDef(
-    stateWithGlobals(tot.state, nextGlobals),
+    stateWithGlobals(infoRes.state, nextGlobals),
     tot.value
   ) in
-  let st2 = registerInstanceInfo(st1, hdr.value.instanceInfo) in
+  let st2 = registerInstanceInfo(st1, infoRes.value) in
   Ok({ value = tot.value, state = st2 })
 
 dropCharsIntLocal: (List(Char), Int) -> List(Char)
@@ -2514,6 +2549,26 @@ mergeInstancesLoop <- (state, incoming, span) =>
           mergeInstancesLoop(registerInstanceInfo(st1, inst), rest, span)
   }
 
+mergeUniqueConstructorsLoop: (
+  ElabState,
+  List(UniqueConstructorEntry),
+  Maybe(Span)
+) -> Result(ElabState, Diagnostic)
+mergeUniqueConstructorsLoop <- (state, entries, span) =>
+  match (entries) {
+    @[] => Ok(state),
+    @[u, ...rest] =>
+      let @Ok(r) = registerUniqueConstructor(
+        state,
+        u.name,
+        u.choiceId,
+        u.uniqueId,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      mergeUniqueConstructorsLoop(r.state, rest, span)
+  }
+
 mergeModuleInterfaceIntoState: (
   ElabState,
   ModuleInterface,
@@ -2539,25 +2594,12 @@ mergeModuleInterfaceIntoState = (state, modIface, namesP, instancesP, span) =>
         else
           registerInterfaceInfo(st, iface)
     ) in
-    let s3 = foldl<UniqueConstructorEntry, ElabState>(
-      modIface.uniqueConstructors,
+    let @Ok(s3) = mergeUniqueConstructorsLoop(
       s2,
-      (st, u) =>
-        if M.member<String, UniqueConstructorEntry>(
-          st.uniqueConstructors,
-          u.name
-        ) then
-          st
-        else
-          {
-            ...st,
-            uniqueConstructors = M.insert<String, UniqueConstructorEntry>(
-              st.uniqueConstructors,
-              u.name,
-              u
-            )
-          }
-    ) in
+      modIface.uniqueConstructors,
+      span
+    )
+      else! @Err(e) => Err(e) in
     let s4 = foldl<LexicalConstructorEntry, ElabState>(
       modIface.lexicalConstructors,
       s3,
@@ -2753,6 +2795,7 @@ export {
   instanceHeadLocalP,
   elaborateInstanceBindingHeader,
   elaborateInstanceBindingBody,
+  finalizeInstanceInfoForEnv,
   elaborateToplevelInstanceBinding,
   modulePrefixP,
   mergeModuleInterfaceIntoState,

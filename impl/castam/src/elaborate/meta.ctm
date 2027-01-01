@@ -730,98 +730,103 @@ mutual {
                 { hasMeta = True, ctx = ctx1 },
             @None => { hasMeta = True, ctx = ctx1 }
           },
-        _ =>
-          let srcRes = semHasUnsolvedList(
-            ctx1,
-            semTypeSourceArgs(val),
-            seen,
-            fuel - 1
-          ) in
-          if srcRes.hasMeta then
-            srcRes
+        _ => semHasUnsolvedNonMeta(ctx1, val, seen, fuel)
+      }
+
+  semHasUnsolvedNonMeta: (EvalCtx, SemVal, M.Map(Int, Bool), Int) -> {
+    hasMeta: Bool,
+    ctx: EvalCtx
+  }
+  semHasUnsolvedNonMeta <- (ctx1, val, seen, fuel) =>
+    let srcRes = semHasUnsolvedList(
+      ctx1,
+      semTypeSourceArgs(val),
+      seen,
+      fuel - 1
+    ) in
+    if srcRes.hasMeta then
+      srcRes
+    else
+      let ctx2 = srcRes.ctx in
+      match (val) {
+        @SemNeutral(head, spine, _, _) =>
+          let hRes: { hasMeta: Bool, ctx: EvalCtx } = match (head) {
+            @NeutralBlocked(inner) =>
+              semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
+            _ => { hasMeta = False, ctx = ctx2 }
+          } in
+          if hRes.hasMeta then
+            hRes
           else
-            let ctx2 = srcRes.ctx in
-            match (val) {
-              @SemNeutral(head, spine, _, _) =>
-                let hRes: { hasMeta: Bool, ctx: EvalCtx } = match (head) {
-                  @NeutralBlocked(inner) =>
-                    semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
-                  _ => { hasMeta = False, ctx = ctx2 }
-                } in
-                if hRes.hasMeta then
-                  hRes
-                else
-                  semHasUnsolvedSpine(hRes.ctx, spine, seen, fuel - 1),
-              @SemPiGroup(piTerm, env, _, _, _) =>
-                let hasInBinders = match (piTerm) {
-                  @PiGroup(bs, _, _, _, _, _) =>
-                    anyBinderHasUnsolvedMeta(bs, ctx2),
-                  _ => False
-                } in
-                if hasInBinders then
-                  { hasMeta = True, ctx = ctx2 }
-                else
-                  semHasUnsolvedList(ctx2, env, seen, fuel - 1),
-              @SemRecordType(recTerm, env, _, _, _) =>
-                let hasInFields = match (recTerm) {
-                  @RecordType(ks, _) => anyKeyHasUnsolvedMeta(ks, ctx2),
-                  _ => False
-                } in
-                if hasInFields then
-                  { hasMeta = True, ctx = ctx2 }
-                else
-                  semHasUnsolvedList(ctx2, env, seen, fuel - 1),
-              @SemChoiceType(_, env, _, _, _, _) =>
-                let envRes = semHasUnsolvedList(ctx2, env, seen, fuel - 1) in
-                if envRes.hasMeta then
-                  envRes
-                else
-                  match (semChoiceSourceGlobalId(val)) {
-                    @Some(_) => envRes,
-                    @None =>
-                      semHasUnsolvedChoiceSpecs(
-                        envRes.ctx,
-                        val,
-                        semChoiceConstructorSpecs(val),
-                        seen,
-                        fuel - 1
-                      )
-                  },
-              @SemMultiplicityType(_, inner, _, _, _) =>
-                semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
-              @SemNewtypeType(_, env, _, _, underlying, _, _) =>
-                let r1 = semHasUnsolvedLoop(ctx2, underlying, seen, fuel - 1) in
-                if r1.hasMeta then
-                  r1
-                else
-                  semHasUnsolvedList(r1.ctx, env, seen, fuel - 1),
-              @SemLamGroup(_, _, env, _, _, _) =>
-                semHasUnsolvedList(ctx2, env, seen, fuel - 1),
-              @SemConstructor(owner, _, _, _, args, _, _) =>
-                let r1 = semHasUnsolvedLoop(ctx2, owner, seen, fuel - 1) in
-                if r1.hasMeta then
-                  r1
-                else
-                  semHasUnsolvedList(r1.ctx, args, seen, fuel - 1),
-              @SemRecordValue(entries, _, _) =>
-                semHasUnsolvedEntries(ctx2, entries, seen, fuel - 1),
-              @SemEqualType(ty, l, r, _, _, _) =>
-                semHasUnsolvedList(ctx2, [ty, l, r], seen, fuel - 1),
-              @SemRefl(ty, v, _, _) =>
-                semHasUnsolvedList(ctx2, [ty, v], seen, fuel - 1),
-              @SemBlockedRewrite(m, p, v, _, _) =>
-                semHasUnsolvedList(ctx2, [m, p, v], seen, fuel - 1),
-              @SemAccType(tys, rel, idxs, _, _, _) =>
-                semHasUnsolvedList(
-                  ctx2,
-                  appendList<SemVal>(tys, [rel, ...idxs]),
+            semHasUnsolvedSpine(hRes.ctx, spine, seen, fuel - 1),
+        @SemPiGroup(piTerm, env, _, _, _) =>
+          let hasInBinders = match (piTerm) {
+            @PiGroup(bs, _, _, _, _, _) => anyBinderHasUnsolvedMeta(bs, ctx2),
+            _ => False
+          } in
+          if hasInBinders then
+            { hasMeta = True, ctx = ctx2 }
+          else
+            semHasUnsolvedList(ctx2, env, seen, fuel - 1),
+        @SemRecordType(recTerm, env, _, _, _) =>
+          let hasInFields = match (recTerm) {
+            @RecordType(ks, _) => anyKeyHasUnsolvedMeta(ks, ctx2),
+            _ => False
+          } in
+          if hasInFields then
+            { hasMeta = True, ctx = ctx2 }
+          else
+            semHasUnsolvedList(ctx2, env, seen, fuel - 1),
+        @SemChoiceType(_, env, _, _, _, _) =>
+          let envRes = semHasUnsolvedList(ctx2, env, seen, fuel - 1) in
+          if envRes.hasMeta then
+            envRes
+          else
+            match (semChoiceSourceGlobalId(val)) {
+              @Some(_) => envRes,
+              @None =>
+                semHasUnsolvedChoiceSpecs(
+                  envRes.ctx,
+                  val,
+                  semChoiceConstructorSpecs(val),
                   seen,
                   fuel - 1
-                ),
-              @SemBlockedWfRec(ev, step, idxs, _, _) =>
-                semHasUnsolvedList(ctx2, [ev, step, ...idxs], seen, fuel - 1),
-              _ => { hasMeta = False, ctx = ctx2 }
-            }
+                )
+            },
+        @SemMultiplicityType(_, inner, _, _, _) =>
+          semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
+        @SemNewtypeType(_, env, _, _, underlying, _, _) =>
+          let r1 = semHasUnsolvedLoop(ctx2, underlying, seen, fuel - 1) in
+          if r1.hasMeta then
+            r1
+          else
+            semHasUnsolvedList(r1.ctx, env, seen, fuel - 1),
+        @SemLamGroup(_, _, env, _, _, _) =>
+          semHasUnsolvedList(ctx2, env, seen, fuel - 1),
+        @SemConstructor(owner, _, _, _, args, _, _) =>
+          let r1 = semHasUnsolvedLoop(ctx2, owner, seen, fuel - 1) in
+          if r1.hasMeta then
+            r1
+          else
+            semHasUnsolvedList(r1.ctx, args, seen, fuel - 1),
+        @SemRecordValue(entries, _, _) =>
+          semHasUnsolvedEntries(ctx2, entries, seen, fuel - 1),
+        @SemEqualType(ty, l, r, _, _, _) =>
+          semHasUnsolvedList(ctx2, [ty, l, r], seen, fuel - 1),
+        @SemRefl(ty, v, _, _) =>
+          semHasUnsolvedList(ctx2, [ty, v], seen, fuel - 1),
+        @SemBlockedRewrite(m, p, v, _, _) =>
+          semHasUnsolvedList(ctx2, [m, p, v], seen, fuel - 1),
+        @SemAccType(tys, rel, idxs, _, _, _) =>
+          semHasUnsolvedList(
+            ctx2,
+            appendList<SemVal>(tys, [rel, ...idxs]),
+            seen,
+            fuel - 1
+          ),
+        @SemBlockedWfRec(ev, step, idxs, _, _) =>
+          semHasUnsolvedList(ctx2, [ev, step, ...idxs], seen, fuel - 1),
+        _ => { hasMeta = False, ctx = ctx2 }
       }
 }
 
@@ -1526,285 +1531,306 @@ mutual {
               fuel - 1
             ),
         _ =>
-          let srcRes = semOutOfScopeList(
+          semOutOfScopeNonMeta(
             ctx1,
-            semTypeSourceArgs(val),
+            val,
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel
+          )
+      }
+
+  semOutOfScopeNonMeta: (EvalCtx, SemVal, Int, List(Int), List(Int), Int) -> {
+    outOfScope: Bool,
+    ctx: EvalCtx
+  }
+  semOutOfScopeNonMeta <- (
+    ctx1,
+    val,
+    limit,
+    localAllowed,
+    forbiddenRigid,
+    fuel
+  ) =>
+    let srcRes = semOutOfScopeList(
+      ctx1,
+      semTypeSourceArgs(val),
+      limit,
+      localAllowed,
+      forbiddenRigid,
+      fuel - 1
+    ) in
+    if srcRes.outOfScope then
+      srcRes
+    else
+      let ctx2 = srcRes.ctx in
+      match (val) {
+        @SemPiGroup(piTerm, _, _, src, _) =>
+          match (src) {
+            @[] =>
+              match (piTerm) {
+                @PiGroup(bs, _, _, _, _, _) =>
+                  let count = listLenInt<Binder>(bs) in
+                  let alloc = if count > 0 then
+                    allocateSyntheticLevels(ctx2, count)
+                  else
+                    { base = 0, ctx = ctx2 } in
+                  semOutOfScopePiLoop(
+                    alloc.ctx,
+                    val,
+                    0,
+                    count,
+                    alloc.base,
+                    [],
+                    limit,
+                    localAllowed,
+                    forbiddenRigid,
+                    fuel - 1
+                  ),
+                _ => { outOfScope = False, ctx = ctx2 }
+              },
+            _ => { outOfScope = False, ctx = ctx2 }
+          },
+        @SemRecordType(recTerm, _, _, src, _) =>
+          match (src) {
+            @[] =>
+              match (recTerm) {
+                @RecordType(ks, _) =>
+                  let count = listLenInt<Key>(ks) in
+                  let alloc = if count > 0 then
+                    allocateSyntheticLevels(ctx2, count)
+                  else
+                    { base = 0, ctx = ctx2 } in
+                  semOutOfScopeRecLoop(
+                    alloc.ctx,
+                    val,
+                    0,
+                    count,
+                    alloc.base,
+                    [],
+                    limit,
+                    localAllowed,
+                    forbiddenRigid,
+                    fuel - 1
+                  ),
+                _ => { outOfScope = False, ctx = ctx2 }
+              },
+            _ => { outOfScope = False, ctx = ctx2 }
+          },
+        @SemChoiceType(_, cEnv, cGlobals, _, _, _) =>
+          match (semChoiceSourceGlobalId(val)) {
+            @Some(_) => { outOfScope = False, ctx = ctx2 },
+            @None =>
+              semOutOfScopeChoiceSpecs(
+                ctx2,
+                val,
+                cEnv,
+                cGlobals,
+                semChoiceConstructorSpecs(val),
+                limit,
+                localAllowed,
+                forbiddenRigid,
+                fuel - 1
+              )
+          },
+        @SemNewtypeType(_, _, _, _, underlying, _, _) =>
+          semOutOfScopeLoop(
+            ctx2,
+            underlying,
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemMultiplicityType(_, inner, _, _, _) =>
+          semOutOfScopeLoop(
+            ctx2,
+            inner,
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemLamGroup(bs, body, env, _, _, _) =>
+          let r1 = semOutOfScopeLamBinders(
+            ctx2,
+            bs,
+            env,
+            0,
             limit,
             localAllowed,
             forbiddenRigid,
             fuel - 1
           ) in
-          if srcRes.outOfScope then
-            srcRes
+          if r1.outOfScope then
+            r1
           else
-            let ctx2 = srcRes.ctx in
-            match (val) {
-              @SemPiGroup(piTerm, _, _, src, _) =>
-                match (src) {
-                  @[] =>
-                    match (piTerm) {
-                      @PiGroup(bs, _, _, _, _, _) =>
-                        let count = listLenInt<Binder>(bs) in
-                        let alloc = if count > 0 then
-                          allocateSyntheticLevels(ctx2, count)
-                        else
-                          { base = 0, ctx = ctx2 } in
-                        semOutOfScopePiLoop(
-                          alloc.ctx,
-                          val,
-                          0,
-                          count,
-                          alloc.base,
-                          [],
-                          limit,
-                          localAllowed,
-                          forbiddenRigid,
-                          fuel - 1
-                        ),
-                      _ => { outOfScope = False, ctx = ctx2 }
-                    },
-                  _ => { outOfScope = False, ctx = ctx2 }
-                },
-              @SemRecordType(recTerm, _, _, src, _) =>
-                match (src) {
-                  @[] =>
-                    match (recTerm) {
-                      @RecordType(ks, _) =>
-                        let count = listLenInt<Key>(ks) in
-                        let alloc = if count > 0 then
-                          allocateSyntheticLevels(ctx2, count)
-                        else
-                          { base = 0, ctx = ctx2 } in
-                        semOutOfScopeRecLoop(
-                          alloc.ctx,
-                          val,
-                          0,
-                          count,
-                          alloc.base,
-                          [],
-                          limit,
-                          localAllowed,
-                          forbiddenRigid,
-                          fuel - 1
-                        ),
-                      _ => { outOfScope = False, ctx = ctx2 }
-                    },
-                  _ => { outOfScope = False, ctx = ctx2 }
-                },
-              @SemChoiceType(_, cEnv, cGlobals, _, _, _) =>
-                match (semChoiceSourceGlobalId(val)) {
-                  @Some(_) => { outOfScope = False, ctx = ctx2 },
-                  @None =>
-                    semOutOfScopeChoiceSpecs(
-                      ctx2,
-                      val,
-                      cEnv,
-                      cGlobals,
-                      semChoiceConstructorSpecs(val),
-                      limit,
-                      localAllowed,
-                      forbiddenRigid,
-                      fuel - 1
-                    )
-                },
-              @SemNewtypeType(_, _, _, _, underlying, _, _) =>
-                semOutOfScopeLoop(
-                  ctx2,
-                  underlying,
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemMultiplicityType(_, inner, _, _, _) =>
-                semOutOfScopeLoop(
-                  ctx2,
-                  inner,
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemLamGroup(bs, body, env, _, _, _) =>
-                let r1 = semOutOfScopeLamBinders(
-                  ctx2,
-                  bs,
+            termRefsOutOfScope(
+              r1.ctx,
+              body,
+              env,
+              limit,
+              localAllowed,
+              forbiddenRigid,
+              listLenInt<Binder>(bs),
+              fuel - 1
+            ),
+        @SemConstructor(owner, _, _, _, args, _, _) =>
+          let r1 = semOutOfScopeLoop(
+            ctx2,
+            owner,
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ) in
+          if r1.outOfScope then
+            r1
+          else
+            semOutOfScopeList(
+              r1.ctx,
+              args,
+              limit,
+              localAllowed,
+              forbiddenRigid,
+              fuel - 1
+            ),
+        @SemRecordValue(entries, _, _) =>
+          semOutOfScopeEntries(
+            ctx2,
+            entries,
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemBlockedCase(term, scr, env, _, _) =>
+          let r1 = semOutOfScopeLoop(
+            ctx2,
+            scr,
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ) in
+          if r1.outOfScope then
+            r1
+          else
+            match (term) {
+              @Case(_, scrTy, resTy, motiveOpt, alts, _) =>
+                let r2 = termRefsOutOfScope(
+                  r1.ctx,
+                  scrTy,
                   env,
-                  0,
                   limit,
                   localAllowed,
                   forbiddenRigid,
+                  0,
                   fuel - 1
                 ) in
-                if r1.outOfScope then
-                  r1
+                if r2.outOfScope then
+                  r2
                 else
-                  termRefsOutOfScope(
-                    r1.ctx,
-                    body,
+                  let r3 = termRefsOutOfScope(
+                    r2.ctx,
+                    resTy,
                     env,
                     limit,
                     localAllowed,
                     forbiddenRigid,
-                    listLenInt<Binder>(bs),
+                    0,
                     fuel - 1
-                  ),
-              @SemConstructor(owner, _, _, _, args, _, _) =>
-                let r1 = semOutOfScopeLoop(
-                  ctx2,
-                  owner,
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ) in
-                if r1.outOfScope then
-                  r1
-                else
-                  semOutOfScopeList(
-                    r1.ctx,
-                    args,
-                    limit,
-                    localAllowed,
-                    forbiddenRigid,
-                    fuel - 1
-                  ),
-              @SemRecordValue(entries, _, _) =>
-                semOutOfScopeEntries(
-                  ctx2,
-                  entries,
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemBlockedCase(term, scr, env, _, _) =>
-                let r1 = semOutOfScopeLoop(
-                  ctx2,
-                  scr,
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ) in
-                if r1.outOfScope then
-                  r1
-                else
-                  match (term) {
-                    @Case(_, scrTy, resTy, motiveOpt, alts, _) =>
-                      let r2 = termRefsOutOfScope(
-                        r1.ctx,
-                        scrTy,
-                        env,
-                        limit,
-                        localAllowed,
-                        forbiddenRigid,
-                        0,
-                        fuel - 1
-                      ) in
-                      if r2.outOfScope then
-                        r2
-                      else
-                        let r3 = termRefsOutOfScope(
-                          r2.ctx,
-                          resTy,
+                  ) in
+                  if r3.outOfScope then
+                    r3
+                  else
+                    let r4: {
+                      outOfScope: Bool,
+                      ctx: EvalCtx
+                    } = match (motiveOpt) {
+                      @None => { outOfScope = False, ctx = r3.ctx },
+                      @Some(mot) =>
+                        termRefsOutOfScope(
+                          r3.ctx,
+                          mot,
                           env,
                           limit,
                           localAllowed,
                           forbiddenRigid,
                           0,
                           fuel - 1
-                        ) in
-                        if r3.outOfScope then
-                          r3
-                        else
-                          let r4: {
-                            outOfScope: Bool,
-                            ctx: EvalCtx
-                          } = match (motiveOpt) {
-                            @None => { outOfScope = False, ctx = r3.ctx },
-                            @Some(mot) =>
-                              termRefsOutOfScope(
-                                r3.ctx,
-                                mot,
-                                env,
-                                limit,
-                                localAllowed,
-                                forbiddenRigid,
-                                0,
-                                fuel - 1
-                              )
-                          } in
-                          if r4.outOfScope then
-                            r4
-                          else
-                            semOutOfScopeCaseAlts(
-                              r4.ctx,
-                              alts,
-                              env,
-                              limit,
-                              localAllowed,
-                              forbiddenRigid,
-                              fuel - 1
-                            ),
-                    _ => { outOfScope = False, ctx = r1.ctx }
-                  },
-              @SemEqualType(ty, l, r, _, _, _) =>
-                semOutOfScopeList(
-                  ctx2,
-                  [ty, l, r],
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemRefl(ty, v, _, _) =>
-                semOutOfScopeList(
-                  ctx2,
-                  [ty, v],
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemBlockedRewrite(m, p, v, _, _) =>
-                semOutOfScopeList(
-                  ctx2,
-                  [m, p, v],
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemAccType(tys, rel, idxs, _, _, _) =>
-                semOutOfScopeList(
-                  ctx2,
-                  appendList<SemVal>(tys, [rel, ...idxs]),
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemAccIntro(tys, rel, idxs, below, _, _) =>
-                semOutOfScopeList(
-                  ctx2,
-                  appendList<SemVal>(tys, [rel, below, ...idxs]),
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              @SemBlockedWfRec(ev, step, idxs, _, _) =>
-                semOutOfScopeList(
-                  ctx2,
-                  [ev, step, ...idxs],
-                  limit,
-                  localAllowed,
-                  forbiddenRigid,
-                  fuel - 1
-                ),
-              _ => { outOfScope = False, ctx = ctx2 }
-            }
+                        )
+                    } in
+                    if r4.outOfScope then
+                      r4
+                    else
+                      semOutOfScopeCaseAlts(
+                        r4.ctx,
+                        alts,
+                        env,
+                        limit,
+                        localAllowed,
+                        forbiddenRigid,
+                        fuel - 1
+                      ),
+              _ => { outOfScope = False, ctx = r1.ctx }
+            },
+        @SemEqualType(ty, l, r, _, _, _) =>
+          semOutOfScopeList(
+            ctx2,
+            [ty, l, r],
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemRefl(ty, v, _, _) =>
+          semOutOfScopeList(
+            ctx2,
+            [ty, v],
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemBlockedRewrite(m, p, v, _, _) =>
+          semOutOfScopeList(
+            ctx2,
+            [m, p, v],
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemAccType(tys, rel, idxs, _, _, _) =>
+          semOutOfScopeList(
+            ctx2,
+            appendList<SemVal>(tys, [rel, ...idxs]),
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemAccIntro(tys, rel, idxs, below, _, _) =>
+          semOutOfScopeList(
+            ctx2,
+            appendList<SemVal>(tys, [rel, below, ...idxs]),
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        @SemBlockedWfRec(ev, step, idxs, _, _) =>
+          semOutOfScopeList(
+            ctx2,
+            [ev, step, ...idxs],
+            limit,
+            localAllowed,
+            forbiddenRigid,
+            fuel - 1
+          ),
+        _ => { outOfScope = False, ctx = ctx2 }
       }
 }
 
@@ -2148,6 +2174,7 @@ buildSourcedBodyArgsLoop: (
   List(Int),
   Int,
   Int,
+  List(Int),
   Maybe(Span)
 ) -> Result({ args: List(CoreTerm), ctx: EvalCtx }, Diagnostic)
 buildSourcedBodyArgsLoop <- (
@@ -2157,6 +2184,7 @@ buildSourcedBodyArgsLoop <- (
   positions,
   metaDepth,
   arity,
+  rigidLevels,
   span
 ) =>
   match (srcArgs) {
@@ -2172,24 +2200,43 @@ buildSourcedBodyArgsLoop <- (
             positions,
             metaDepth,
             arity,
+            rigidLevels,
             span
           )
             else! @Err(e) => Err(e) in
           Ok({ args = [varTerm, ...tail.args], ctx = tail.ctx }),
         @None =>
-          let @Ok(rb) = readbackValue(ctx, sArg, metaDepth + arity)
-            else! @Err(e) => Err(e) in
-          let @Ok(tail) = buildSourcedBodyArgsLoop(
-            rb.ctx,
-            rest,
-            srcIdx + 1,
-            positions,
+          let scope = semanticContainsOutOfScopeLevel(
+            ctx,
+            sArg,
             metaDepth,
-            arity,
-            span
-          )
-            else! @Err(e) => Err(e) in
-          Ok({ args = [rb.value, ...tail.args], ctx = tail.ctx })
+            [],
+            rigidLevels
+          ) in
+          if scope.outOfScope then
+            Err(
+              elabErr(
+                "meta-scope-violation",
+                "sourced eta meta solution references an out-of-scope or rigid variable",
+                span,
+                None
+              )
+            )
+          else
+            let @Ok(rb) = readbackValue(scope.ctx, sArg, metaDepth + arity)
+              else! @Err(e) => Err(e) in
+            let @Ok(tail) = buildSourcedBodyArgsLoop(
+              rb.ctx,
+              rest,
+              srcIdx + 1,
+              positions,
+              metaDepth,
+              arity,
+              rigidLevels,
+              span
+            )
+              else! @Err(e) => Err(e) in
+            Ok({ args = [rb.value, ...tail.args], ctx = tail.ctx })
       }
   }
 
@@ -2220,157 +2267,406 @@ bindersMultVisMatch <- (ls, rs) =>
       }
   }
 
-mutual {
-  unifySourcedPositionsArgs: (
-    ElabState,
-    List(SemVal),
-    List(Int),
-    List(SemVal),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifySourcedPositionsArgs <- (
-    state,
-    args,
-    positions,
-    srcArgs,
-    ctx,
-    depth,
-    span
-  ) =>
-    match (args) {
-      @[] => { ok = True, reason = "equal", state = state },
-      @[arg, ...restArgs] =>
-        match (positions) {
-          @[] => {
-            ok = False,
-            reason = "source-argument-mismatch",
-            state = state
-          },
-          @[pos, ...restPos] =>
-            match (listGetInt<SemVal>(srcArgs, pos)) {
-              @None => {
-                ok = False,
-                reason = "source-argument-mismatch",
-                state = state
+UnifyValuesFn = (
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+
+unifyTypesVia: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyTypesVia = (unifyFn, state, left, right, ctx, depth, span) =>
+  unifyFn(state, left, right, ctx, depth, span, None, [])
+
+unifyTypesCompatVia: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyTypesCompatVia = (unifyFn, state, actual, expected, ctx, depth, span) =>
+  let res = unifyTypesVia(unifyFn, state, actual, expected, ctx, depth, span) in
+  if res.ok then
+    res
+  else
+    let aNorm = elaborateNormalizeValue(res.state.evalCtx, actual) in
+    let eNorm = elaborateNormalizeValue(aNorm.ctx, expected) in
+    let st1 = stateWithEvalCtx(res.state, eNorm.ctx) in
+    match (aNorm.value) {
+      @SemUniverse(aLvl, _, _, _) =>
+        match (eNorm.value) {
+          @SemUniverse(eLvl, _, _, _) =>
+            let cmp = levelLeq(st1.evalCtx, aLvl, eLvl) in
+            let st2 = stateWithEvalCtx(st1, cmp.ctx) in
+            match (cmp.order) {
+              @LevelYes => {
+                ok = True,
+                reason = "universe-level",
+                state = st2
               },
-              @Some(sArg) =>
-                let r = unifyElabValues(
-                  state,
-                  arg,
-                  sArg,
-                  ctx,
-                  depth,
-                  span,
-                  None,
-                  []
-                ) in
-                if !r.ok then
-                  r
-                else
-                  unifySourcedPositionsArgs(
-                    r.state,
-                    restArgs,
-                    restPos,
-                    srcArgs,
-                    ctx,
-                    depth,
-                    span
-                  )
-            }
-        }
+              _ => { ok = False, reason = res.reason, state = st2 }
+            },
+          _ => { ok = False, reason = res.reason, state = st1 }
+        },
+      _ => { ok = False, reason = res.reason, state = st1 }
     }
 
-  trySourcedCandidateLoop: (
-    ElabState,
-    MetaEntry,
-    SemVal,
-    List(Binder),
-    String,
-    List(SemVal),
-    List(SemVal),
-    List(List(Int)),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  trySourcedCandidateLoop <- (
-    state,
-    entry,
-    typeSem,
-    lamBinders,
-    srcId,
-    srcArgs,
-    arguments,
-    positionsList,
-    ctx,
-    depth,
-    span
-  ) =>
-    match (positionsList) {
-      @[] => { ok = False, reason = "source-argument-mismatch", state = state },
-      @[positions, ...restPos] =>
-        let arity = listLenInt<Binder>(lamBinders) in
-        let metaDepth = entry.depth in
-        match (
-          buildSourcedBodyArgsLoop(
-            state.evalCtx,
-            srcArgs,
-            0,
-            positions,
-            metaDepth,
-            arity,
-            span
-          )
-        ) {
-          @Err(_) =>
-            trySourcedCandidateLoop(
-              state,
-              entry,
-              typeSem,
-              lamBinders,
-              srcId,
-              srcArgs,
-              arguments,
-              restPos,
+fallbackConvert: (
+  ElabState,
+  SemVal,
+  SemVal,
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+fallbackConvert = (state, left, right, typeOpt, varTypes) =>
+  let conv: ConvertResult = match (typeOpt) {
+    @Some(ty) => convertValue(state.evalCtx, ty, left, right, varTypes),
+    @None => convertCanonical(state.evalCtx, left, right, varTypes)
+  } in
+  {
+    ok = conv.ok,
+    reason = if conv.ok then "equal" else "unify-failed",
+    state = stateWithEvalCtx(state, conv.ctx)
+  }
+
+extendChoiceUnifyCtxLoop: (ElabCtx, List(SemVal), Int) -> ElabCtx
+extendChoiceUnifyCtxLoop <- (ctx, tys, idx) =>
+  match (tys) {
+    @[] => ctx,
+    @[ty, ...rest] =>
+      let next = kernelExtendLocal(
+        ctx,
+        Some("$unify-p" + show(idx)),
+        ty,
+        Default,
+        Explicit,
+        None,
+        None
+      ) in
+      extendChoiceUnifyCtxLoop(next, rest, idx + 1)
+  }
+
+unifyValueLists: (
+  UnifyValuesFn,
+  ElabState,
+  List(SemVal),
+  List(SemVal),
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  String,
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifyValueLists <- (
+  unifyFn,
+  state,
+  ls,
+  rs,
+  ctx,
+  depth,
+  span,
+  errReason,
+  varTypes
+) =>
+  match (ls) {
+    @[] =>
+      match (rs) {
+        @[] => { ok = True, reason = "equal", state = state },
+        _ => { ok = False, reason = errReason, state = state }
+      },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => { ok = False, reason = errReason, state = state },
+        @[r, ...rrest] =>
+          let res = unifyFn(state, l, r, ctx, depth, span, None, varTypes) in
+          if !res.ok then
+            {
+              ok = False,
+              reason = if res.reason == "" then errReason else res.reason,
+              state = res.state
+            }
+          else
+            unifyValueLists(
+              unifyFn,
+              res.state,
+              lrest,
+              rrest,
               ctx,
               depth,
-              span
-            ),
-          @Ok(bArgs) =>
-            let bodyCore = AppGroup(Global(srcId, span), bArgs.args, span) in
-            let solCore = LamGroup(lamBinders, bodyCore, span) in
-            let cellGlobals = match (entry.globals) {
-              @Some(g) => g,
-              @None => bArgs.ctx.globals
-            } in
-            let cellCtx = match (
-              M.lookup<Int, ElabCtx>(state.metaContexts, entry.id)
-            ) {
-              @Some(c) => c,
-              @None => ctx
-            } in
-            let evalC = enterCapturedGlobals(bArgs.ctx, cellGlobals) in
-            match (evalCore(evalC, solCore, kernelEnvForDepth(metaDepth))) {
-              @Err(_) =>
-                trySourcedCandidateLoop(
-                  state,
-                  entry,
-                  typeSem,
-                  lamBinders,
-                  srcId,
-                  srcArgs,
-                  arguments,
+              span,
+              errReason,
+              varTypes
+            )
+      }
+  }
+
+unifyTypedValueLists: (
+  UnifyValuesFn,
+  ElabState,
+  List(SemVal),
+  List(SemVal),
+  List(SemVal),
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  String,
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifyTypedValueLists <- (
+  unifyFn,
+  state,
+  tys,
+  ls,
+  rs,
+  ctx,
+  depth,
+  span,
+  errReason,
+  varTypes
+) =>
+  match (ls) {
+    @[] => { ok = True, reason = "equal", state = state },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => { ok = False, reason = errReason, state = state },
+        @[r, ...rrest] =>
+          let tyOpt = match (tys) {
+            @[t, ..._] => Some(t),
+            @[] => None
+          } in
+          let nextTys: List(SemVal) = match (tys) {
+            @[_, ...trest] => trest,
+            @[] => []
+          } in
+          let res = unifyFn(state, l, r, ctx, depth, span, tyOpt, varTypes) in
+          if !res.ok then
+            {
+              ok = False,
+              reason = if res.reason == "" then errReason else res.reason,
+              state = res.state
+            }
+          else
+            unifyTypedValueLists(
+              unifyFn,
+              res.state,
+              nextTys,
+              lrest,
+              rrest,
+              ctx,
+              depth,
+              span,
+              errReason,
+              varTypes
+            )
+      }
+  }
+
+unifySourcedPositionsArgs: (
+  UnifyValuesFn,
+  ElabState,
+  List(SemVal),
+  List(Int),
+  List(SemVal),
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifySourcedPositionsArgs <- (
+  unifyFn,
+  state,
+  args,
+  positions,
+  srcArgs,
+  ctx,
+  depth,
+  span
+) =>
+  match (args) {
+    @[] => { ok = True, reason = "equal", state = state },
+    @[arg, ...restArgs] =>
+      match (positions) {
+        @[] => {
+          ok = False,
+          reason = "source-argument-mismatch",
+          state = state
+        },
+        @[pos, ...restPos] =>
+          match (listGetInt<SemVal>(srcArgs, pos)) {
+            @None => {
+              ok = False,
+              reason = "source-argument-mismatch",
+              state = state
+            },
+            @Some(sArg) =>
+              let r = unifyFn(state, arg, sArg, ctx, depth, span, None, []) in
+              if !r.ok then
+                r
+              else
+                unifySourcedPositionsArgs(
+                  unifyFn,
+                  r.state,
+                  restArgs,
                   restPos,
+                  srcArgs,
                   ctx,
                   depth,
                   span
-                ),
-              @Ok(solEv) =>
-                match (inferCore(solEv.ctx, cellCtx, solCore)) {
-                  @Err(_) =>
+                )
+          }
+      }
+  }
+
+trySourcedCandidateLoop: (
+  UnifyValuesFn,
+  ElabState,
+  MetaEntry,
+  SemVal,
+  List(Binder),
+  String,
+  List(SemVal),
+  List(SemVal),
+  List(List(Int)),
+  Bool,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+trySourcedCandidateLoop <- (
+  unifyFn,
+  state,
+  entry,
+  typeSem,
+  lamBinders,
+  srcId,
+  srcArgs,
+  arguments,
+  positionsList,
+  sawScopeViolation,
+  ctx,
+  depth,
+  span
+) =>
+  match (positionsList) {
+    @[] => {
+      ok = False,
+      reason = if sawScopeViolation then
+        "meta-scope-violation"
+      else
+        "source-argument-mismatch",
+      state = state
+    },
+    @[positions, ...restPos] =>
+      let arity = listLenInt<Binder>(lamBinders) in
+      let metaDepth = entry.depth in
+      match (
+        buildSourcedBodyArgsLoop(
+          state.evalCtx,
+          srcArgs,
+          0,
+          positions,
+          metaDepth,
+          arity,
+          entry.rigidLevels,
+          span
+        )
+      ) {
+        @Err(e) =>
+          trySourcedCandidateLoop(
+            unifyFn,
+            state,
+            entry,
+            typeSem,
+            lamBinders,
+            srcId,
+            srcArgs,
+            arguments,
+            restPos,
+            sawScopeViolation || e.code == "meta-scope-violation",
+            ctx,
+            depth,
+            span
+          ),
+        @Ok(bArgs) =>
+          let bodyCore = AppGroup(Global(srcId, span), bArgs.args, span) in
+          let solCore = LamGroup(lamBinders, bodyCore, span) in
+          let cellGlobals = match (entry.globals) {
+            @Some(g) => g,
+            @None => bArgs.ctx.globals
+          } in
+          let cellCtx = match (
+            M.lookup<Int, ElabCtx>(state.metaContexts, entry.id)
+          ) {
+            @Some(c) => c,
+            @None => ctx
+          } in
+          let evalC = enterCapturedGlobals(bArgs.ctx, cellGlobals) in
+          match (evalCore(evalC, solCore, kernelEnvForDepth(metaDepth))) {
+            @Err(_) =>
+              trySourcedCandidateLoop(
+                unifyFn,
+                state,
+                entry,
+                typeSem,
+                lamBinders,
+                srcId,
+                srcArgs,
+                arguments,
+                restPos,
+                sawScopeViolation,
+                ctx,
+                depth,
+                span
+              ),
+            @Ok(solEv) =>
+              match (inferCore(solEv.ctx, cellCtx, solCore)) {
+                @Err(_) =>
+                  trySourcedCandidateLoop(
+                    unifyFn,
+                    state,
+                    entry,
+                    typeSem,
+                    lamBinders,
+                    srcId,
+                    srcArgs,
+                    arguments,
+                    restPos,
+                    sawScopeViolation,
+                    ctx,
+                    depth,
+                    span
+                  ),
+                @Ok(tyEv) =>
+                  let st1 = stateWithEvalCtx(
+                    state,
+                    exitCapturedGlobals(bArgs.ctx, tyEv.ctx)
+                  ) in
+                  let tyOk = unifyTypesCompatVia(
+                    unifyFn,
+                    st1,
+                    tyEv.value,
+                    typeSem,
+                    ctx,
+                    depth,
+                    span
+                  ) in
+                  if !tyOk.ok then
                     trySourcedCandidateLoop(
+                      unifyFn,
                       state,
                       entry,
                       typeSem,
@@ -2379,25 +2675,37 @@ mutual {
                       srcArgs,
                       arguments,
                       restPos,
+                      sawScopeViolation,
                       ctx,
                       depth,
                       span
-                    ),
-                  @Ok(tyEv) =>
-                    let st1 = stateWithEvalCtx(
-                      state,
-                      exitCapturedGlobals(bArgs.ctx, tyEv.ctx)
-                    ) in
-                    let tyOk = unifyElabTypesCompatible(
-                      st1,
-                      tyEv.value,
-                      typeSem,
+                    )
+                  else
+                    let argsOk = unifySourcedPositionsArgs(
+                      unifyFn,
+                      tyOk.state,
+                      arguments,
+                      positions,
+                      srcArgs,
                       ctx,
                       depth,
                       span
                     ) in
-                    if !tyOk.ok then
+                    if argsOk.ok then
+                      let solvedEvalCtx = evalCtxSolveMeta(
+                        argsOk.state.evalCtx,
+                        entry.id,
+                        Some(solCore),
+                        solEv.value
+                      ) in
+                      {
+                        ok = True,
+                        reason = "solved",
+                        state = stateWithEvalCtx(argsOk.state, solvedEvalCtx)
+                      }
+                    else
                       trySourcedCandidateLoop(
+                        unifyFn,
                         state,
                         entry,
                         typeSem,
@@ -2406,1113 +2714,1021 @@ mutual {
                         srcArgs,
                         arguments,
                         restPos,
+                        sawScopeViolation,
                         ctx,
                         depth,
                         span
                       )
-                    else
-                      let argsOk = unifySourcedPositionsArgs(
-                        tyOk.state,
-                        arguments,
-                        positions,
-                        srcArgs,
-                        ctx,
-                        depth,
-                        span
-                      ) in
-                      if argsOk.ok then
-                        let solvedEvalCtx = evalCtxSolveMeta(
-                          argsOk.state.evalCtx,
-                          entry.id,
-                          Some(solCore),
-                          solEv.value
-                        ) in
-                        {
-                          ok = True,
-                          reason = "solved",
-                          state = stateWithEvalCtx(argsOk.state, solvedEvalCtx)
-                        }
-                      else
-                        trySourcedCandidateLoop(
-                          state,
-                          entry,
-                          typeSem,
-                          lamBinders,
-                          srcId,
-                          srcArgs,
-                          arguments,
-                          restPos,
-                          ctx,
-                          depth,
-                          span
-                        )
-                }
-            }
-        }
-    }
-
-  trySolveSourcedEtaMetaPattern: (
-    ElabState,
-    MetaEntry,
-    List(SemVal),
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  trySolveSourcedEtaMetaPattern <- (
-    state,
-    entry,
-    arguments,
-    value,
-    ctx,
-    depth,
-    span
-  ) =>
-    match (entry.typeSemantic) {
-      @None => {
-        ok = False,
-        reason = "higher-order-unification",
-        state = state
-      },
-      @Some(rawTy) =>
-        let tyRes: { val: SemVal, ctx: EvalCtx } = match (
-          forceSem(state.evalCtx, rawTy)
-        ) {
-          @Ok(r) => { val = r.value, ctx = r.ctx },
-          @Err(_) => { val = rawTy, ctx = state.evalCtx }
-        } in
-        let valRes: { val: SemVal, ctx: EvalCtx } = match (
-          forceSem(tyRes.ctx, value)
-        ) {
-          @Ok(r) => { val = r.value, ctx = r.ctx },
-          @Err(_) => { val = value, ctx = tyRes.ctx }
-        } in
-        let st1 = stateWithEvalCtx(state, valRes.ctx) in
-        match (sourcedTypeInfo(valRes.val)) {
-          @None => {
-            ok = False,
-            reason = "higher-order-unification",
-            state = st1
-          },
-          @Some(src) =>
-            match (tyRes.val) {
-              @SemPiGroup(piTerm, _, _, _, _) =>
-                let occ = semanticContainsMetaId(
-                  st1.evalCtx,
-                  valRes.val,
-                  entry.id
-                ) in
-                let st2 = stateWithEvalCtx(st1, occ.ctx) in
-                if occ.found then
-                  { ok = False, reason = "occurs-check", state = st2 }
-                else
-                  let arity = match (piTerm) {
-                    @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
-                    _ => 0
-                  } in
-                  let argCount = listLenInt<SemVal>(arguments) in
-                  let srcCount = listLenInt<SemVal>(src.args) in
-                  let canMatch = arity == argCount && arity == srcCount
-                    || arity == 1 && argCount == 1 && srcCount > 1 in
-                  if !canMatch then
-                    {
-                      ok = False,
-                      reason = "higher-order-unification",
-                      state = st2
-                    }
-                  else
-                    match (readbackValue(st2.evalCtx, tyRes.val, entry.depth)) {
-                      @Err(_) => {
-                        ok = False,
-                        reason = "higher-order-unification",
-                        state = st2
-                      },
-                      @Ok(tpl) =>
-                        let st3 = stateWithEvalCtx(st2, tpl.ctx) in
-                        match (tpl.value) {
-                          @PiGroup(lamBinders, _, _, _, _, _) =>
-                            let posList = if srcCount == arity then
-                              [mapRangeInt(0, arity)]
-                            else
-                              singletonPositionsLoop(0, srcCount) in
-                            trySourcedCandidateLoop(
-                              st3,
-                              entry,
-                              tyRes.val,
-                              lamBinders,
-                              src.id,
-                              src.args,
-                              arguments,
-                              posList,
-                              ctx,
-                              depth,
-                              span
-                            ),
-                          _ => {
-                            ok = False,
-                            reason = "higher-order-unification",
-                            state = st3
-                          }
-                        }
-                    },
-              _ => {
-                ok = False,
-                reason = "higher-order-unification",
-                state = st1
               }
-            }
-        }
-    }
+          }
+      }
+  }
 
-  trySolveMetaPattern: (
-    ElabState,
-    Int,
-    List(SemVal),
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  trySolveMetaPattern <- (state, metaId, arguments, value, ctx, depth, span) =>
-    match (evalCtxLookupMeta(state.evalCtx, metaId)) {
-      @None => { ok = False, reason = "unknown-meta", state = state },
-      @Some(entry) =>
-        match (entry.typeSemantic) {
-          @None => {
-            ok = False,
-            reason = "higher-order-unification",
-            state = state
-          },
-          @Some(rawTy) =>
-            let tyRes: { val: SemVal, ctx: EvalCtx } = match (
-              forceSem(state.evalCtx, rawTy)
-            ) {
-              @Ok(r) => { val = r.value, ctx = r.ctx },
-              @Err(_) => { val = rawTy, ctx = state.evalCtx }
-            } in
-            let st1 = stateWithEvalCtx(state, tyRes.ctx) in
-            match (tyRes.val) {
-              @SemPiGroup(piTerm, _, _, _, _) =>
+trySolveSourcedEtaMetaPattern: (
+  UnifyValuesFn,
+  ElabState,
+  MetaEntry,
+  List(SemVal),
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+trySolveSourcedEtaMetaPattern <- (
+  unifyFn,
+  state,
+  entry,
+  arguments,
+  value,
+  ctx,
+  depth,
+  span
+) =>
+  match (entry.typeSemantic) {
+    @None => { ok = False, reason = "higher-order-unification", state = state },
+    @Some(rawTy) =>
+      let tyRes: { val: SemVal, ctx: EvalCtx } = match (
+        forceSem(state.evalCtx, rawTy)
+      ) {
+        @Ok(r) => { val = r.value, ctx = r.ctx },
+        @Err(_) => { val = rawTy, ctx = state.evalCtx }
+      } in
+      let valRes: { val: SemVal, ctx: EvalCtx } = match (
+        forceSem(tyRes.ctx, value)
+      ) {
+        @Ok(r) => { val = r.value, ctx = r.ctx },
+        @Err(_) => { val = value, ctx = tyRes.ctx }
+      } in
+      let st1 = stateWithEvalCtx(state, valRes.ctx) in
+      match (sourcedTypeInfo(valRes.val)) {
+        @None => {
+          ok = False,
+          reason = "higher-order-unification",
+          state = st1
+        },
+        @Some(src) =>
+          match (tyRes.val) {
+            @SemPiGroup(piTerm, _, _, _, _) =>
+              let occ = semanticContainsMetaId(
+                st1.evalCtx,
+                valRes.val,
+                entry.id
+              ) in
+              let st2 = stateWithEvalCtx(st1, occ.ctx) in
+              if occ.found then
+                { ok = False, reason = "occurs-check", state = st2 }
+              else
                 let arity = match (piTerm) {
                   @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
                   _ => 0
                 } in
-                if arity != listLenInt<SemVal>(arguments) then
+                let argCount = listLenInt<SemVal>(arguments) in
+                let srcCount = listLenInt<SemVal>(src.args) in
+                let canMatch = arity == argCount && arity == srcCount
+                  || arity == 1 && argCount == 1 && srcCount > 1 in
+                if !canMatch then
                   {
                     ok = False,
                     reason = "higher-order-unification",
-                    state = st1
+                    state = st2
                   }
                 else
-                  let lvls = extractMillerLevelsLoop(
-                    st1.evalCtx,
-                    arguments,
-                    []
-                  ) in
-                  let st2 = stateWithEvalCtx(st1, lvls.ctx) in
-                  if !lvls.ok then
-                    trySolveSourcedEtaMetaPattern(
-                      st2,
-                      entry,
-                      arguments,
-                      value,
-                      ctx,
-                      depth,
-                      span
-                    )
-                  else
-                    let occ = semanticContainsMetaId(
-                      st2.evalCtx,
-                      value,
-                      metaId
-                    ) in
-                    let st3 = stateWithEvalCtx(st2, occ.ctx) in
-                    if occ.found then
-                      { ok = False, reason = "occurs-check", state = st3 }
-                    else
-                      let scope = semanticContainsOutOfScopeLevel(
-                        st3.evalCtx,
-                        value,
-                        entry.depth,
-                        lvls.levels,
-                        entry.rigidLevels
-                      ) in
-                      let st4 = stateWithEvalCtx(st3, scope.ctx) in
-                      if scope.outOfScope then
-                        {
-                          ok = False,
-                          reason = "meta-scope-violation",
-                          state = st4
-                        }
-                      else
-                        let metaDepth = entry.depth in
-                        let levelMap = buildLevelMapLoop(lvls.levels, 0) in
-                        let patBindings = buildPatternBindingsLoop(
-                          metaDepth,
-                          0,
-                          arity,
-                          M.empty<Int, SemVal>()
-                        ) in
-                        match (
-                          readbackValue(st4.evalCtx, tyRes.val, metaDepth)
-                        ) {
-                          @Err(_) => {
-                            ok = False,
-                            reason = "higher-order-unification",
-                            state = st4
-                          },
-                          @Ok(tpl) =>
-                            let binderList: List(Binder) = match (tpl.value) {
-                              @PiGroup(bs, _, _, _, _, _) => bs,
-                              _ => []
-                            } in
-                            let subRes = substituteSemanticPattern(
-                              tpl.ctx,
-                              value,
-                              levelMap,
-                              patBindings
-                            ) in
-                            match (
-                              readbackValue(
-                                subRes.ctx,
-                                subRes.value,
-                                metaDepth + arity
-                              )
-                            ) {
-                              @Err(_) => {
-                                ok = False,
-                                reason = "higher-order-unification",
-                                state = stateWithEvalCtx(st4, subRes.ctx)
-                              },
-                              @Ok(bodyRb) =>
-                                let solCore = LamGroup(
-                                  binderList,
-                                  bodyRb.value,
-                                  span
-                                ) in
-                                let cellGlobals = match (entry.globals) {
-                                  @Some(g) => g,
-                                  @None => bodyRb.ctx.globals
-                                } in
-                                let cellCtx = match (
-                                  M.lookup<Int, ElabCtx>(
-                                    st4.metaContexts,
-                                    metaId
-                                  )
-                                ) {
-                                  @Some(c) => c,
-                                  @None => ctx
-                                } in
-                                let evalC = enterCapturedGlobals(
-                                  bodyRb.ctx,
-                                  cellGlobals
-                                ) in
-                                match (
-                                  evalCore(
-                                    evalC,
-                                    solCore,
-                                    kernelEnvForDepth(metaDepth)
-                                  )
-                                ) {
-                                  @Err(_) => {
-                                    ok = False,
-                                    reason = "meta-type-mismatch",
-                                    state = stateWithEvalCtx(st4, bodyRb.ctx)
-                                  },
-                                  @Ok(solEv) =>
-                                    match (
-                                      inferCore(solEv.ctx, cellCtx, solCore)
-                                    ) {
-                                      @Err(_) => {
-                                        ok = False,
-                                        reason = "meta-type-mismatch",
-                                        state = stateWithEvalCtx(
-                                          st4,
-                                          bodyRb.ctx
-                                        )
-                                      },
-                                      @Ok(tyEv) =>
-                                        let st5 = stateWithEvalCtx(
-                                          st4,
-                                          exitCapturedGlobals(
-                                            bodyRb.ctx,
-                                            tyEv.ctx
-                                          )
-                                        ) in
-                                        let tyOk = unifyElabTypesCompatible(
-                                          st5,
-                                          tyEv.value,
-                                          tyRes.val,
-                                          ctx,
-                                          depth,
-                                          span
-                                        ) in
-                                        if !tyOk.ok then
-                                          {
-                                            ok = False,
-                                            reason = if tyOk.reason == "" then
-                                              "meta-type-mismatch"
-                                            else
-                                              tyOk.reason,
-                                            state = tyOk.state
-                                          }
-                                        else
-                                          let solvedEvalCtx = evalCtxSolveMeta(
-                                            tyOk.state.evalCtx,
-                                            metaId,
-                                            Some(solCore),
-                                            solEv.value
-                                          ) in
-                                          {
-                                            ok = True,
-                                            reason = "solved",
-                                            state = stateWithEvalCtx(
-                                              tyOk.state,
-                                              solvedEvalCtx
-                                            )
-                                          }
-                                    }
-                                }
-                            }
-                        },
-              _ => {
-                ok = False,
-                reason = "higher-order-unification",
-                state = st1
-              }
-            }
-        }
-    }
-
-  solveMeta: (
-    ElabState,
-    Int,
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    Maybe(CoreTerm)
-  ) -> UnifyOut
-  solveMeta <- (state, metaId, value, ctx, depth, span, valueCoreOpt) =>
-    match (evalCtxLookupMeta(state.evalCtx, metaId)) {
-      @None => { ok = False, reason = "unknown-meta", state = state },
-      @Some(entry) =>
-        if metaEntrySolved(entry) then
-          match (entry.solutionValue) {
-            @Some(solVal) =>
-              unifyElabValues(state, solVal, value, ctx, depth, span, None, []),
-            @None => { ok = False, reason = "meta-mismatch", state = state }
-          }
-        else if isSolvingMeta(state, metaId) then
-          { ok = False, reason = "meta-cycle", state = state }
-        else
-          let occ = semanticContainsMetaId(state.evalCtx, value, metaId) in
-          let st1 = stateWithEvalCtx(state, occ.ctx) in
-          if occ.found then
-            { ok = False, reason = "occurs-check", state = st1 }
-          else
-            let scope = semanticContainsOutOfScopeLevel(
-              st1.evalCtx,
-              value,
-              entry.depth,
-              [],
-              entry.rigidLevels
-            ) in
-            let st2 = stateWithEvalCtx(st1, scope.ctx) in
-            if scope.outOfScope then
-              { ok = False, reason = "meta-scope-violation", state = st2 }
-            else if eqMaybeStr(entry.reason, Some("ephemeral-placeholder")) then
-              let rbCore: {
-                core: Maybe(CoreTerm),
-                ctx: EvalCtx
-              } = match (valueCoreOpt) {
-                @Some(c) => { core = Some(c), ctx = st2.evalCtx },
-                @None =>
-                  match (readbackValue(st2.evalCtx, value, depth)) {
-                    @Ok(r) => { core = Some(r.value), ctx = r.ctx },
-                    @Err(_) => { core = None, ctx = st2.evalCtx }
-                  }
-              } in
-              let solvedCtx = evalCtxSolveMeta(
-                rbCore.ctx,
-                metaId,
-                rbCore.core,
-                value
-              ) in
-              {
-                ok = True,
-                reason = "equal",
-                state = stateWithEvalCtx(st2, solvedCtx)
-              }
-            else
-              let metaDepth = entry.depth in
-              let rbRes: Result(
-                { core: CoreTerm, ctx: EvalCtx },
-                Diagnostic
-              ) = match (valueCoreOpt) {
-                @Some(c) => Ok({ core = c, ctx = st2.evalCtx }),
-                @None =>
-                  match (readbackValue(st2.evalCtx, value, metaDepth)) {
-                    @Ok(r) => Ok({ core = r.value, ctx = r.ctx }),
-                    @Err(e) => Err(e)
-                  }
-              } in
-              match (rbRes) {
-                @Err(_) => {
-                  ok = False,
-                  reason = "meta-scope-violation",
-                  state = st2
-                },
-                @Ok(valInfo) =>
-                  let st3 = stateWithEvalCtx(st2, valInfo.ctx) in
-                  if hasEphemeralPlaceholder(valInfo.core, st3.evalCtx) then
-                    { ok = False, reason = "meta-scope-violation", state = st3 }
-                  else
-                    let cellGlobals = match (entry.globals) {
-                      @Some(g) => g,
-                      @None => st3.evalCtx.globals
-                    } in
-                    let cellCtx = match (
-                      M.lookup<Int, ElabCtx>(st3.metaContexts, metaId)
-                    ) {
-                      @Some(c) => c,
-                      @None => ctx
-                    } in
-                    let evalC = enterCapturedGlobals(
-                      st3.evalCtx,
-                      cellGlobals
-                    ) in
-                    match (inferCore(evalC, cellCtx, valInfo.core)) {
-                      @Err(e) => {
-                        ok = False,
-                        reason = if e.code == "" then
-                          "meta-type-mismatch"
-                        else
-                          e.code,
-                        state = st3
-                      },
-                      @Ok(candTy) =>
-                        let st4 = stateWithEvalCtx(
-                          st3,
-                          exitCapturedGlobals(st3.evalCtx, candTy.ctx)
-                        ) in
-                        let st5 = pushSolvingMeta(st4, metaId) in
-                        let tyCompat: UnifyOut = match (entry.typeSemantic) {
-                          @None => { ok = True, reason = "equal", state = st5 },
-                          @Some(expTy) =>
-                            unifyElabTypesCompatible(
-                              st5,
-                              candTy.value,
-                              expTy,
-                              cellCtx,
-                              metaDepth,
-                              span
-                            )
-                        } in
-                        let st6 = popSolvingMeta(tyCompat.state) in
-                        if !tyCompat.ok then
-                          {
-                            ok = False,
-                            reason = if tyCompat.reason == "" then
-                              "meta-type-mismatch"
-                            else
-                              tyCompat.reason,
-                            state = st6
-                          }
-                        else
-                          let solvedCtx = evalCtxSolveMeta(
-                            st6.evalCtx,
-                            metaId,
-                            Some(valInfo.core),
-                            value
-                          ) in
-                          {
-                            ok = True,
-                            reason = "solved",
-                            state = stateWithEvalCtx(st6, solvedCtx)
-                          }
-                    }
-              }
-    }
-
-  unifyValueLists: (
-    ElabState,
-    List(SemVal),
-    List(SemVal),
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    String,
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  unifyValueLists <- (state, ls, rs, ctx, depth, span, errReason, varTypes) =>
-    match (ls) {
-      @[] =>
-        match (rs) {
-          @[] => { ok = True, reason = "equal", state = state },
-          _ => { ok = False, reason = errReason, state = state }
-        },
-      @[l, ...lrest] =>
-        match (rs) {
-          @[] => { ok = False, reason = errReason, state = state },
-          @[r, ...rrest] =>
-            let res = unifyElabValues(
-              state,
-              l,
-              r,
-              ctx,
-              depth,
-              span,
-              None,
-              varTypes
-            ) in
-            if !res.ok then
-              {
-                ok = False,
-                reason = if res.reason == "" then errReason else res.reason,
-                state = res.state
-              }
-            else
-              unifyValueLists(
-                res.state,
-                lrest,
-                rrest,
-                ctx,
-                depth,
-                span,
-                errReason,
-                varTypes
-              )
-        }
-    }
-
-  unifyTypedValueLists: (
-    ElabState,
-    List(SemVal),
-    List(SemVal),
-    List(SemVal),
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    String,
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  unifyTypedValueLists <- (
-    state,
-    tys,
-    ls,
-    rs,
-    ctx,
-    depth,
-    span,
-    errReason,
-    varTypes
-  ) =>
-    match (ls) {
-      @[] => { ok = True, reason = "equal", state = state },
-      @[l, ...lrest] =>
-        match (rs) {
-          @[] => { ok = False, reason = errReason, state = state },
-          @[r, ...rrest] =>
-            let tyOpt = match (tys) {
-              @[t, ..._] => Some(t),
-              @[] => None
-            } in
-            let nextTys: List(SemVal) = match (tys) {
-              @[_, ...trest] => trest,
-              @[] => []
-            } in
-            let res = unifyElabValues(
-              state,
-              l,
-              r,
-              ctx,
-              depth,
-              span,
-              tyOpt,
-              varTypes
-            ) in
-            if !res.ok then
-              {
-                ok = False,
-                reason = if res.reason == "" then errReason else res.reason,
-                state = res.state
-              }
-            else
-              unifyTypedValueLists(
-                res.state,
-                nextTys,
-                lrest,
-                rrest,
-                ctx,
-                depth,
-                span,
-                errReason,
-                varTypes
-              )
-        }
-    }
-
-  unifyMetaValues: (
-    ElabState,
-    Int,
-    List(SemVal),
-    SemVal,
-    Int,
-    List(SemVal),
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyMetaValues <- (
-    state,
-    lId,
-    lArgs,
-    leftVal,
-    rId,
-    rArgs,
-    rightVal,
-    ctx,
-    depth,
-    span
-  ) =>
-    if lId == rId && listLenInt<SemVal>(lArgs) == listLenInt<SemVal>(rArgs) then
-      unifyValueLists(
-        state,
-        lArgs,
-        rArgs,
-        ctx,
-        depth,
-        span,
-        "meta-argument-mismatch",
-        []
-      )
-    else
-      let lEntry = evalCtxLookupMeta(state.evalCtx, lId) in
-      let rEntry = evalCtxLookupMeta(state.evalCtx, rId) in
-      let lUnsolved = match (lEntry) {
-        @Some(e) => !metaEntrySolved(e),
-        @None => False
-      } in
-      let rUnsolved = match (rEntry) {
-        @Some(e) => !metaEntrySolved(e),
-        @None => False
-      } in
-      let lNoArgs = match (lArgs) {
-        @[] => True,
-        _ => False
-      } in
-      let rNoArgs = match (rArgs) {
-        @[] => True,
-        _ => False
-      } in
-      if lNoArgs && lUnsolved then
-        if rNoArgs && rUnsolved then
-          let lDepth = match (lEntry) {
-            @Some(e) => e.depth,
-            @None => 0
-          } in
-          let rDepth = match (rEntry) {
-            @Some(e) => e.depth,
-            @None => 0
-          } in
-          if lDepth >= rDepth then
-            solveMeta(state, lId, rightVal, ctx, depth, span, None)
-          else
-            solveMeta(state, rId, leftVal, ctx, depth, span, None)
-        else
-          solveMeta(state, lId, rightVal, ctx, depth, span, None)
-      else if rNoArgs && rUnsolved then
-        solveMeta(state, rId, leftVal, ctx, depth, span, None)
-      else if !lNoArgs then
-        trySolveMetaPattern(state, lId, lArgs, rightVal, ctx, depth, span)
-      else if !rNoArgs then
-        trySolveMetaPattern(state, rId, rArgs, leftVal, ctx, depth, span)
-      else
-        { ok = False, reason = "higher-order-unification", state = state }
-
-  unifyPiLoop: (
-    ElabState,
-    SemVal,
-    SemVal,
-    Int,
-    Int,
-    List(SemVal),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyPiLoop <- (
-    state,
-    left,
-    right,
-    idx,
-    count,
-    priorVals,
-    ctx,
-    depth,
-    span
-  ) =>
-    if idx >= count then
-      match (instantiatePiResult(state.evalCtx, left, priorVals)) {
-        @Err(_) => { ok = False, reason = "pi-result-mismatch", state = state },
-        @Ok(lRes) =>
-          match (instantiatePiResult(lRes.ctx, right, priorVals)) {
-            @Err(_) => {
-              ok = False,
-              reason = "pi-result-mismatch",
-              state = stateWithEvalCtx(state, lRes.ctx)
-            },
-            @Ok(rRes) =>
-              unifyElabTypes(
-                stateWithEvalCtx(state, rRes.ctx),
-                lRes.value,
-                rRes.value,
-                ctx,
-                depth,
-                span
-              )
-          }
-      }
-    else
-      match (instantiatePiDomain(state.evalCtx, left, priorVals)) {
-        @Err(_) => { ok = False, reason = "pi-domain-mismatch", state = state },
-        @Ok(lDom) =>
-          match (instantiatePiDomain(lDom.ctx, right, priorVals)) {
-            @Err(_) => {
-              ok = False,
-              reason = "pi-domain-mismatch",
-              state = stateWithEvalCtx(state, lDom.ctx)
-            },
-            @Ok(rDom) =>
-              let st1 = stateWithEvalCtx(state, rDom.ctx) in
-              let domRes = unifyElabTypes(
-                st1,
-                lDom.value,
-                rDom.value,
-                ctx,
-                depth,
-                span
-              ) in
-              if !domRes.ok then
-                {
-                  ok = False,
-                  reason = if domRes.reason == "" then
-                    "pi-domain-mismatch"
-                  else
-                    domRes.reason,
-                  state = domRes.state
-                }
-              else
-                let alloc = allocateSyntheticLevels(domRes.state.evalCtx, 1) in
-                unifyPiLoop(
-                  stateWithEvalCtx(domRes.state, alloc.ctx),
-                  left,
-                  right,
-                  idx + 1,
-                  count,
-                  appendList<SemVal>(
-                    priorVals,
-                    [makeSemNeutralVar(alloc.base)]
-                  ),
-                  ctx,
-                  depth,
-                  span
-                )
-          }
-      }
-
-  unifyRecordTypeLoop: (
-    ElabState,
-    SemVal,
-    SemVal,
-    List(Key),
-    List(Key),
-    Int,
-    List(SemVal),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyRecordTypeLoop <- (
-    state,
-    left,
-    right,
-    lFields,
-    rFields,
-    idx,
-    priorVals,
-    ctx,
-    depth,
-    span
-  ) =>
-    match (lFields) {
-      @[] => { ok = True, reason = "equal", state = state },
-      @[lf, ...lrest] =>
-        match (rFields) {
-          @[] => { ok = False, reason = "field-mismatch", state = state },
-          @[rf, ...rrest] =>
-            if lf.name != rf.name then
-              { ok = False, reason = "field-mismatch", state = state }
-            else
-              match (
-                instantiateRecordFieldType(state.evalCtx, left, idx, priorVals)
-              ) {
-                @Err(_) => {
-                  ok = False,
-                  reason = "field-type-mismatch",
-                  state = state
-                },
-                @Ok(lt) =>
-                  match (
-                    instantiateRecordFieldType(lt.ctx, right, idx, priorVals)
-                  ) {
+                  match (readbackValue(st2.evalCtx, tyRes.val, entry.depth)) {
                     @Err(_) => {
                       ok = False,
-                      reason = "field-type-mismatch",
-                      state = stateWithEvalCtx(state, lt.ctx)
+                      reason = "higher-order-unification",
+                      state = st2
                     },
-                    @Ok(rt) =>
-                      let st1 = stateWithEvalCtx(state, rt.ctx) in
-                      let u = unifyElabTypes(
-                        st1,
-                        lt.value,
-                        rt.value,
-                        ctx,
-                        depth,
-                        span
+                    @Ok(tpl) =>
+                      let st3 = stateWithEvalCtx(st2, tpl.ctx) in
+                      match (tpl.value) {
+                        @PiGroup(lamBinders, _, _, _, _, _) =>
+                          let posList = if srcCount == arity then
+                            [mapRangeInt(0, arity)]
+                          else
+                            singletonPositionsLoop(0, srcCount) in
+                          trySourcedCandidateLoop(
+                            unifyFn,
+                            st3,
+                            entry,
+                            tyRes.val,
+                            lamBinders,
+                            src.id,
+                            src.args,
+                            arguments,
+                            posList,
+                            False,
+                            ctx,
+                            depth,
+                            span
+                          ),
+                        _ => {
+                          ok = False,
+                          reason = "higher-order-unification",
+                          state = st3
+                        }
+                      }
+                  },
+            _ => {
+              ok = False,
+              reason = "higher-order-unification",
+              state = st1
+            }
+          }
+      }
+  }
+
+trySolveMetaPatternVia: (
+  UnifyValuesFn,
+  ElabState,
+  Int,
+  List(SemVal),
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+trySolveMetaPatternVia <- (
+  unifyFn,
+  state,
+  metaId,
+  arguments,
+  value,
+  ctx,
+  depth,
+  span
+) =>
+  match (evalCtxLookupMeta(state.evalCtx, metaId)) {
+    @None => { ok = False, reason = "unknown-meta", state = state },
+    @Some(entry) =>
+      match (entry.typeSemantic) {
+        @None => {
+          ok = False,
+          reason = "higher-order-unification",
+          state = state
+        },
+        @Some(rawTy) =>
+          let tyRes: { val: SemVal, ctx: EvalCtx } = match (
+            forceSem(state.evalCtx, rawTy)
+          ) {
+            @Ok(r) => { val = r.value, ctx = r.ctx },
+            @Err(_) => { val = rawTy, ctx = state.evalCtx }
+          } in
+          let st1 = stateWithEvalCtx(state, tyRes.ctx) in
+          match (tyRes.val) {
+            @SemPiGroup(piTerm, _, _, _, _) =>
+              let arity = match (piTerm) {
+                @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
+                _ => 0
+              } in
+              if arity != listLenInt<SemVal>(arguments) then
+                { ok = False, reason = "higher-order-unification", state = st1 }
+              else
+                let lvls = extractMillerLevelsLoop(
+                  st1.evalCtx,
+                  arguments,
+                  []
+                ) in
+                let st2 = stateWithEvalCtx(st1, lvls.ctx) in
+                if !lvls.ok then
+                  trySolveSourcedEtaMetaPattern(
+                    unifyFn,
+                    st2,
+                    entry,
+                    arguments,
+                    value,
+                    ctx,
+                    depth,
+                    span
+                  )
+                else
+                  let occ = semanticContainsMetaId(
+                    st2.evalCtx,
+                    value,
+                    metaId
+                  ) in
+                  let st3 = stateWithEvalCtx(st2, occ.ctx) in
+                  if occ.found then
+                    { ok = False, reason = "occurs-check", state = st3 }
+                  else
+                    let scope = semanticContainsOutOfScopeLevel(
+                      st3.evalCtx,
+                      value,
+                      entry.depth,
+                      lvls.levels,
+                      entry.rigidLevels
+                    ) in
+                    let st4 = stateWithEvalCtx(st3, scope.ctx) in
+                    if scope.outOfScope then
+                      {
+                        ok = False,
+                        reason = "meta-scope-violation",
+                        state = st4
+                      }
+                    else
+                      let metaDepth = entry.depth in
+                      let levelMap = buildLevelMapLoop(lvls.levels, 0) in
+                      let patBindings = buildPatternBindingsLoop(
+                        metaDepth,
+                        0,
+                        arity,
+                        M.empty<Int, SemVal>()
                       ) in
-                      if !u.ok then
+                      match (readbackValue(st4.evalCtx, tyRes.val, metaDepth)) {
+                        @Err(_) => {
+                          ok = False,
+                          reason = "higher-order-unification",
+                          state = st4
+                        },
+                        @Ok(tpl) =>
+                          let binderList: List(Binder) = match (tpl.value) {
+                            @PiGroup(bs, _, _, _, _, _) => bs,
+                            _ => []
+                          } in
+                          let subRes = substituteSemanticPattern(
+                            tpl.ctx,
+                            value,
+                            levelMap,
+                            patBindings
+                          ) in
+                          match (
+                            readbackValue(
+                              subRes.ctx,
+                              subRes.value,
+                              metaDepth + arity
+                            )
+                          ) {
+                            @Err(_) => {
+                              ok = False,
+                              reason = "higher-order-unification",
+                              state = stateWithEvalCtx(st4, subRes.ctx)
+                            },
+                            @Ok(bodyRb) =>
+                              let solCore = LamGroup(
+                                binderList,
+                                bodyRb.value,
+                                span
+                              ) in
+                              let cellGlobals = match (entry.globals) {
+                                @Some(g) => g,
+                                @None => bodyRb.ctx.globals
+                              } in
+                              let cellCtx = match (
+                                M.lookup<Int, ElabCtx>(st4.metaContexts, metaId)
+                              ) {
+                                @Some(c) => c,
+                                @None => ctx
+                              } in
+                              let evalC = enterCapturedGlobals(
+                                bodyRb.ctx,
+                                cellGlobals
+                              ) in
+                              match (
+                                evalCore(
+                                  evalC,
+                                  solCore,
+                                  kernelEnvForDepth(metaDepth)
+                                )
+                              ) {
+                                @Err(_) => {
+                                  ok = False,
+                                  reason = "meta-type-mismatch",
+                                  state = stateWithEvalCtx(st4, bodyRb.ctx)
+                                },
+                                @Ok(solEv) =>
+                                  match (
+                                    inferCore(solEv.ctx, cellCtx, solCore)
+                                  ) {
+                                    @Err(_) => {
+                                      ok = False,
+                                      reason = "meta-type-mismatch",
+                                      state = stateWithEvalCtx(st4, bodyRb.ctx)
+                                    },
+                                    @Ok(tyEv) =>
+                                      let st5 = stateWithEvalCtx(
+                                        st4,
+                                        exitCapturedGlobals(
+                                          bodyRb.ctx,
+                                          tyEv.ctx
+                                        )
+                                      ) in
+                                      let tyOk = unifyTypesCompatVia(
+                                        unifyFn,
+                                        st5,
+                                        tyEv.value,
+                                        tyRes.val,
+                                        ctx,
+                                        depth,
+                                        span
+                                      ) in
+                                      if !tyOk.ok then
+                                        {
+                                          ok = False,
+                                          reason = if tyOk.reason == "" then
+                                            "meta-type-mismatch"
+                                          else
+                                            tyOk.reason,
+                                          state = tyOk.state
+                                        }
+                                      else
+                                        let solvedEvalCtx = evalCtxSolveMeta(
+                                          tyOk.state.evalCtx,
+                                          metaId,
+                                          Some(solCore),
+                                          solEv.value
+                                        ) in
+                                        {
+                                          ok = True,
+                                          reason = "solved",
+                                          state = stateWithEvalCtx(
+                                            tyOk.state,
+                                            solvedEvalCtx
+                                          )
+                                        }
+                                  }
+                              }
+                          }
+                      },
+            _ => {
+              ok = False,
+              reason = "higher-order-unification",
+              state = st1
+            }
+          }
+      }
+  }
+
+solveMetaVia: (
+  UnifyValuesFn,
+  ElabState,
+  Int,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(CoreTerm)
+) -> UnifyOut
+solveMetaVia <- (
+  unifyFn,
+  state,
+  metaId,
+  value,
+  ctx,
+  depth,
+  span,
+  valueCoreOpt
+) =>
+  match (evalCtxLookupMeta(state.evalCtx, metaId)) {
+    @None => { ok = False, reason = "unknown-meta", state = state },
+    @Some(entry) =>
+      if metaEntrySolved(entry) then
+        match (entry.solutionValue) {
+          @Some(solVal) =>
+            unifyFn(state, solVal, value, ctx, depth, span, None, []),
+          @None => { ok = False, reason = "meta-mismatch", state = state }
+        }
+      else if isSolvingMeta(state, metaId) then
+        { ok = False, reason = "meta-cycle", state = state }
+      else
+        let occ = semanticContainsMetaId(state.evalCtx, value, metaId) in
+        let st1 = stateWithEvalCtx(state, occ.ctx) in
+        if occ.found then
+          { ok = False, reason = "occurs-check", state = st1 }
+        else
+          let scope = semanticContainsOutOfScopeLevel(
+            st1.evalCtx,
+            value,
+            entry.depth,
+            [],
+            entry.rigidLevels
+          ) in
+          let st2 = stateWithEvalCtx(st1, scope.ctx) in
+          if scope.outOfScope then
+            { ok = False, reason = "meta-scope-violation", state = st2 }
+          else if eqMaybeStr(entry.reason, Some("ephemeral-placeholder")) then
+            let rbCore: {
+              core: Maybe(CoreTerm),
+              ctx: EvalCtx
+            } = match (valueCoreOpt) {
+              @Some(c) => { core = Some(c), ctx = st2.evalCtx },
+              @None =>
+                match (readbackValue(st2.evalCtx, value, depth)) {
+                  @Ok(r) => { core = Some(r.value), ctx = r.ctx },
+                  @Err(_) => { core = None, ctx = st2.evalCtx }
+                }
+            } in
+            let solvedCtx = evalCtxSolveMeta(
+              rbCore.ctx,
+              metaId,
+              rbCore.core,
+              value
+            ) in
+            {
+              ok = True,
+              reason = "equal",
+              state = stateWithEvalCtx(st2, solvedCtx)
+            }
+          else
+            let metaDepth = entry.depth in
+            let rbRes: Result(
+              { core: CoreTerm, ctx: EvalCtx },
+              Diagnostic
+            ) = match (valueCoreOpt) {
+              @Some(c) => Ok({ core = c, ctx = st2.evalCtx }),
+              @None =>
+                match (readbackValue(st2.evalCtx, value, metaDepth)) {
+                  @Ok(r) => Ok({ core = r.value, ctx = r.ctx }),
+                  @Err(e) => Err(e)
+                }
+            } in
+            match (rbRes) {
+              @Err(_) => {
+                ok = False,
+                reason = "meta-scope-violation",
+                state = st2
+              },
+              @Ok(valInfo) =>
+                let st3 = stateWithEvalCtx(st2, valInfo.ctx) in
+                if hasEphemeralPlaceholder(valInfo.core, st3.evalCtx) then
+                  { ok = False, reason = "meta-scope-violation", state = st3 }
+                else
+                  let cellGlobals = match (entry.globals) {
+                    @Some(g) => g,
+                    @None => st3.evalCtx.globals
+                  } in
+                  let cellCtx = match (
+                    M.lookup<Int, ElabCtx>(st3.metaContexts, metaId)
+                  ) {
+                    @Some(c) => c,
+                    @None => ctx
+                  } in
+                  let evalC = enterCapturedGlobals(st3.evalCtx, cellGlobals) in
+                  match (inferCore(evalC, cellCtx, valInfo.core)) {
+                    @Err(e) => {
+                      ok = False,
+                      reason = if e.code == "" then
+                        "meta-type-mismatch"
+                      else
+                        e.code,
+                      state = st3
+                    },
+                    @Ok(candTy) =>
+                      let st4 = stateWithEvalCtx(
+                        st3,
+                        exitCapturedGlobals(st3.evalCtx, candTy.ctx)
+                      ) in
+                      let st5 = pushSolvingMeta(st4, metaId) in
+                      let tyCompat: UnifyOut = match (entry.typeSemantic) {
+                        @None => { ok = True, reason = "equal", state = st5 },
+                        @Some(expTy) =>
+                          unifyTypesCompatVia(
+                            unifyFn,
+                            st5,
+                            candTy.value,
+                            expTy,
+                            cellCtx,
+                            metaDepth,
+                            span
+                          )
+                      } in
+                      let st6 = popSolvingMeta(tyCompat.state) in
+                      if !tyCompat.ok then
                         {
                           ok = False,
-                          reason = if u.reason == "" then
-                            "field-type-mismatch"
+                          reason = if tyCompat.reason == "" then
+                            "meta-type-mismatch"
                           else
-                            u.reason,
-                          state = u.state
+                            tyCompat.reason,
+                          state = st6
                         }
                       else
-                        let alloc = allocateSyntheticLevels(
-                          u.state.evalCtx,
-                          1
+                        let solvedCtx = evalCtxSolveMeta(
+                          st6.evalCtx,
+                          metaId,
+                          Some(valInfo.core),
+                          value
                         ) in
-                        unifyRecordTypeLoop(
-                          stateWithEvalCtx(u.state, alloc.ctx),
-                          left,
-                          right,
-                          lrest,
-                          rrest,
-                          idx + 1,
-                          appendList<SemVal>(
-                            priorVals,
-                            [makeSemNeutralVar(alloc.base)]
-                          ),
-                          ctx,
-                          depth,
-                          span
-                        )
+                        {
+                          ok = True,
+                          reason = "solved",
+                          state = stateWithEvalCtx(st6, solvedCtx)
+                        }
                   }
+            }
+  }
+
+unifyMetaValues: (
+  UnifyValuesFn,
+  ElabState,
+  Int,
+  List(SemVal),
+  SemVal,
+  Int,
+  List(SemVal),
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyMetaValues <- (
+  unifyFn,
+  state,
+  lId,
+  lArgs,
+  leftVal,
+  rId,
+  rArgs,
+  rightVal,
+  ctx,
+  depth,
+  span
+) =>
+  if lId == rId && listLenInt<SemVal>(lArgs) == listLenInt<SemVal>(rArgs) then
+    unifyValueLists(
+      unifyFn,
+      state,
+      lArgs,
+      rArgs,
+      ctx,
+      depth,
+      span,
+      "meta-argument-mismatch",
+      []
+    )
+  else
+    let lEntry = evalCtxLookupMeta(state.evalCtx, lId) in
+    let rEntry = evalCtxLookupMeta(state.evalCtx, rId) in
+    let lUnsolved = match (lEntry) {
+      @Some(e) => !metaEntrySolved(e),
+      @None => False
+    } in
+    let rUnsolved = match (rEntry) {
+      @Some(e) => !metaEntrySolved(e),
+      @None => False
+    } in
+    let lNoArgs = match (lArgs) {
+      @[] => True,
+      _ => False
+    } in
+    let rNoArgs = match (rArgs) {
+      @[] => True,
+      _ => False
+    } in
+    if lNoArgs && lUnsolved then
+      if rNoArgs && rUnsolved then
+        let lDepth = match (lEntry) {
+          @Some(e) => e.depth,
+          @None => 0
+        } in
+        let rDepth = match (rEntry) {
+          @Some(e) => e.depth,
+          @None => 0
+        } in
+        if lDepth >= rDepth then
+          solveMetaVia(unifyFn, state, lId, rightVal, ctx, depth, span, None)
+        else
+          solveMetaVia(unifyFn, state, rId, leftVal, ctx, depth, span, None)
+      else
+        solveMetaVia(unifyFn, state, lId, rightVal, ctx, depth, span, None)
+    else if rNoArgs && rUnsolved then
+      solveMetaVia(unifyFn, state, rId, leftVal, ctx, depth, span, None)
+    else if !lNoArgs then
+      trySolveMetaPatternVia(
+        unifyFn,
+        state,
+        lId,
+        lArgs,
+        rightVal,
+        ctx,
+        depth,
+        span
+      )
+    else if !rNoArgs then
+      trySolveMetaPatternVia(
+        unifyFn,
+        state,
+        rId,
+        rArgs,
+        leftVal,
+        ctx,
+        depth,
+        span
+      )
+    else
+      { ok = False, reason = "higher-order-unification", state = state }
+
+unifyPiLoop: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  Int,
+  Int,
+  List(SemVal),
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyPiLoop <- (
+  unifyFn,
+  state,
+  left,
+  right,
+  idx,
+  count,
+  priorVals,
+  ctx,
+  depth,
+  span
+) =>
+  if idx >= count then
+    match (instantiatePiResult(state.evalCtx, left, priorVals)) {
+      @Err(_) => { ok = False, reason = "pi-result-mismatch", state = state },
+      @Ok(lRes) =>
+        match (instantiatePiResult(lRes.ctx, right, priorVals)) {
+          @Err(_) => {
+            ok = False,
+            reason = "pi-result-mismatch",
+            state = stateWithEvalCtx(state, lRes.ctx)
+          },
+          @Ok(rRes) =>
+            unifyTypesVia(
+              unifyFn,
+              stateWithEvalCtx(state, rRes.ctx),
+              lRes.value,
+              rRes.value,
+              ctx,
+              depth,
+              span
+            )
+        }
+    }
+  else
+    match (instantiatePiDomain(state.evalCtx, left, priorVals)) {
+      @Err(_) => { ok = False, reason = "pi-domain-mismatch", state = state },
+      @Ok(lDom) =>
+        match (instantiatePiDomain(lDom.ctx, right, priorVals)) {
+          @Err(_) => {
+            ok = False,
+            reason = "pi-domain-mismatch",
+            state = stateWithEvalCtx(state, lDom.ctx)
+          },
+          @Ok(rDom) =>
+            let st1 = stateWithEvalCtx(state, rDom.ctx) in
+            let domRes = unifyTypesVia(
+              unifyFn,
+              st1,
+              lDom.value,
+              rDom.value,
+              ctx,
+              depth,
+              span
+            ) in
+            if !domRes.ok then
+              {
+                ok = False,
+                reason = if domRes.reason == "" then
+                  "pi-domain-mismatch"
+                else
+                  domRes.reason,
+                state = domRes.state
               }
+            else
+              let alloc = allocateSyntheticLevels(domRes.state.evalCtx, 1) in
+              unifyPiLoop(
+                unifyFn,
+                stateWithEvalCtx(domRes.state, alloc.ctx),
+                left,
+                right,
+                idx + 1,
+                count,
+                appendList<SemVal>(priorVals, [makeSemNeutralVar(alloc.base)]),
+                ctx,
+                depth,
+                span
+              )
         }
     }
 
-  extendChoiceUnifyCtxLoop: (ElabCtx, List(SemVal), Int) -> ElabCtx
-  extendChoiceUnifyCtxLoop <- (ctx, tys, idx) =>
-    match (tys) {
-      @[] => ctx,
-      @[ty, ...rest] =>
-        let next = kernelExtendLocal(
-          ctx,
-          Some("$unify-p" + show(idx)),
-          ty,
-          Default,
-          Explicit,
-          None,
-          None
-        ) in
-        extendChoiceUnifyCtxLoop(next, rest, idx + 1)
-    }
-
-  unifyChoiceProofBindersLoop: (
-    ElabState,
-    List(Binder),
-    List(Binder),
-    SemEnv,
-    SemEnv,
-    GlobalEnv,
-    GlobalEnv,
-    ElabCtx,
-    Int,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyChoiceProofBindersLoop <- (
-    state,
-    lProofs,
-    rProofs,
-    lEnv,
-    rEnv,
-    lGenv,
-    rGenv,
-    innerCtx,
-    baseDepth,
-    j,
-    span
-  ) =>
-    match (lProofs) {
-      @[] => { ok = True, reason = "equal", state = state },
-      @[lp, ...lrest] =>
-        match (rProofs) {
-          @[] => { ok = False, reason = "constructor-arity", state = state },
-          @[rp, ...rrest] =>
-            let lc = enterCapturedGlobals(state.evalCtx, lGenv) in
-            match (evalCore(lc, lp.type, lEnv)) {
+unifyRecordTypeLoop: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  List(Key),
+  List(Key),
+  Int,
+  List(SemVal),
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyRecordTypeLoop <- (
+  unifyFn,
+  state,
+  left,
+  right,
+  lFields,
+  rFields,
+  idx,
+  priorVals,
+  ctx,
+  depth,
+  span
+) =>
+  match (lFields) {
+    @[] => { ok = True, reason = "equal", state = state },
+    @[lf, ...lrest] =>
+      match (rFields) {
+        @[] => { ok = False, reason = "field-mismatch", state = state },
+        @[rf, ...rrest] =>
+          if lf.name != rf.name then
+            { ok = False, reason = "field-mismatch", state = state }
+          else
+            match (
+              instantiateRecordFieldType(state.evalCtx, left, idx, priorVals)
+            ) {
               @Err(_) => {
                 ok = False,
-                reason = "constructor-proof",
+                reason = "field-type-mismatch",
                 state = state
               },
-              @Ok(lev) =>
-                let ctx1 = exitCapturedGlobals(state.evalCtx, lev.ctx) in
-                let rc = enterCapturedGlobals(ctx1, rGenv) in
-                match (evalCore(rc, rp.type, rEnv)) {
+              @Ok(lt) =>
+                match (
+                  instantiateRecordFieldType(lt.ctx, right, idx, priorVals)
+                ) {
                   @Err(_) => {
                     ok = False,
-                    reason = "constructor-proof",
-                    state = stateWithEvalCtx(state, ctx1)
+                    reason = "field-type-mismatch",
+                    state = stateWithEvalCtx(state, lt.ctx)
                   },
-                  @Ok(rev) =>
-                    let ctx2 = exitCapturedGlobals(ctx1, rev.ctx) in
-                    let st1 = stateWithEvalCtx(state, ctx2) in
-                    let u = unifyElabTypes(
+                  @Ok(rt) =>
+                    let st1 = stateWithEvalCtx(state, rt.ctx) in
+                    let u = unifyTypesVia(
+                      unifyFn,
                       st1,
-                      lev.value,
-                      rev.value,
-                      innerCtx,
-                      baseDepth + j,
+                      lt.value,
+                      rt.value,
+                      ctx,
+                      depth,
                       span
                     ) in
                     if !u.ok then
                       {
                         ok = False,
                         reason = if u.reason == "" then
-                          "constructor-proof"
+                          "field-type-mismatch"
                         else
                           u.reason,
                         state = u.state
                       }
                     else
-                      let fresh = makeSemNeutralVar(baseDepth + j) in
-                      let nextCtx = kernelExtendLocal(
-                        innerCtx,
-                        Some("$unify-pr" + show(j)),
-                        lev.value,
-                        Erased,
-                        Implicit,
-                        None,
-                        None
-                      ) in
-                      unifyChoiceProofBindersLoop(
-                        u.state,
+                      let alloc = allocateSyntheticLevels(u.state.evalCtx, 1) in
+                      unifyRecordTypeLoop(
+                        unifyFn,
+                        stateWithEvalCtx(u.state, alloc.ctx),
+                        left,
+                        right,
                         lrest,
                         rrest,
-                        semEnvExtend(lEnv, [fresh]),
-                        semEnvExtend(rEnv, [fresh]),
-                        lGenv,
-                        rGenv,
-                        nextCtx,
-                        baseDepth,
-                        j + 1,
+                        idx + 1,
+                        appendList<SemVal>(
+                          priorVals,
+                          [makeSemNeutralVar(alloc.base)]
+                        ),
+                        ctx,
+                        depth,
                         span
                       )
                 }
             }
-        }
-    }
+      }
+  }
 
-  unifyChoiceSpecsLoop: (
-    ElabState,
-    SemVal,
-    SemVal,
-    SemEnv,
-    SemEnv,
-    GlobalEnv,
-    GlobalEnv,
-    List(ConstructorSpec),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyChoiceSpecsLoop <- (
-    state,
-    left,
-    right,
-    lEnv,
-    rEnv,
-    lGenv,
-    rGenv,
-    lSpecs,
-    ctx,
-    depth,
-    span
-  ) =>
-    match (lSpecs) {
-      @[] => { ok = True, reason = "equal", state = state },
-      @[lSpec, ...rest] =>
-        match (
-          findChoiceConstructorSpecByKey(right, lSpec.name, lSpec.uniqueId)
-        ) {
-          @None => {
-            ok = False,
-            reason = "constructor-mismatch",
-            state = state
-          },
-          @Some(rSpec) =>
-            match (evalChoicePayloadTypes(state.evalCtx, left, lSpec)) {
-              @Err(_) => {
-                ok = False,
-                reason = "constructor-payload",
-                state = state
-              },
-              @Ok(lp) =>
-                match (evalChoicePayloadTypes(lp.ctx, right, rSpec)) {
-                  @Err(_) => {
-                    ok = False,
-                    reason = "constructor-payload",
-                    state = stateWithEvalCtx(state, lp.ctx)
-                  },
-                  @Ok(rp) =>
-                    let st1 = stateWithEvalCtx(state, rp.ctx) in
-                    if listLenInt<SemVal>(lp.value)
-                      != listLenInt<SemVal>(rp.value) then
-                      { ok = False, reason = "constructor-arity", state = st1 }
-                    else
-                      let payRes = unifyValueLists(
-                        st1,
-                        lp.value,
-                        rp.value,
-                        ctx,
-                        depth,
-                        span,
-                        "constructor-payload",
-                        []
-                      ) in
-                      if !payRes.ok then
-                        payRes
-                      else if listLenInt<Binder>(lSpec.proofBinders)
-                        != listLenInt<Binder>(rSpec.proofBinders) then
-                        {
-                          ok = False,
-                          reason = "constructor-arity",
-                          state = payRes.state
-                        }
+unifyChoiceProofBindersLoop: (
+  UnifyValuesFn,
+  ElabState,
+  List(Binder),
+  List(Binder),
+  SemEnv,
+  SemEnv,
+  GlobalEnv,
+  GlobalEnv,
+  ElabCtx,
+  Int,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyChoiceProofBindersLoop <- (
+  unifyFn,
+  state,
+  lProofs,
+  rProofs,
+  lEnv,
+  rEnv,
+  lGenv,
+  rGenv,
+  innerCtx,
+  baseDepth,
+  j,
+  span
+) =>
+  match (lProofs) {
+    @[] => { ok = True, reason = "equal", state = state },
+    @[lp, ...lrest] =>
+      match (rProofs) {
+        @[] => { ok = False, reason = "constructor-arity", state = state },
+        @[rp, ...rrest] =>
+          let lc = enterCapturedGlobals(state.evalCtx, lGenv) in
+          match (evalCore(lc, lp.type, lEnv)) {
+            @Err(_) => {
+              ok = False,
+              reason = "constructor-proof",
+              state = state
+            },
+            @Ok(lev) =>
+              let ctx1 = exitCapturedGlobals(state.evalCtx, lev.ctx) in
+              let rc = enterCapturedGlobals(ctx1, rGenv) in
+              match (evalCore(rc, rp.type, rEnv)) {
+                @Err(_) => {
+                  ok = False,
+                  reason = "constructor-proof",
+                  state = stateWithEvalCtx(state, ctx1)
+                },
+                @Ok(rev) =>
+                  let ctx2 = exitCapturedGlobals(ctx1, rev.ctx) in
+                  let st1 = stateWithEvalCtx(state, ctx2) in
+                  let u = unifyTypesVia(
+                    unifyFn,
+                    st1,
+                    lev.value,
+                    rev.value,
+                    innerCtx,
+                    baseDepth + j,
+                    span
+                  ) in
+                  if !u.ok then
+                    {
+                      ok = False,
+                      reason = if u.reason == "" then
+                        "constructor-proof"
                       else
-                        match (lSpec.proofBinders) {
-                          @[] =>
+                        u.reason,
+                      state = u.state
+                    }
+                  else
+                    let fresh = makeSemNeutralVar(baseDepth + j) in
+                    let nextCtx = kernelExtendLocal(
+                      innerCtx,
+                      Some("$unify-pr" + show(j)),
+                      lev.value,
+                      Erased,
+                      Implicit,
+                      None,
+                      None
+                    ) in
+                    unifyChoiceProofBindersLoop(
+                      unifyFn,
+                      u.state,
+                      lrest,
+                      rrest,
+                      semEnvExtend(lEnv, [fresh]),
+                      semEnvExtend(rEnv, [fresh]),
+                      lGenv,
+                      rGenv,
+                      nextCtx,
+                      baseDepth,
+                      j + 1,
+                      span
+                    )
+              }
+          }
+      }
+  }
+
+unifyChoiceSpecsLoop: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  SemEnv,
+  SemEnv,
+  GlobalEnv,
+  GlobalEnv,
+  List(ConstructorSpec),
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyChoiceSpecsLoop <- (
+  unifyFn,
+  state,
+  left,
+  right,
+  lEnv,
+  rEnv,
+  lGenv,
+  rGenv,
+  lSpecs,
+  ctx,
+  depth,
+  span
+) =>
+  match (lSpecs) {
+    @[] => { ok = True, reason = "equal", state = state },
+    @[lSpec, ...rest] =>
+      match (
+        findChoiceConstructorSpecByKey(right, lSpec.name, lSpec.uniqueId)
+      ) {
+        @None => { ok = False, reason = "constructor-mismatch", state = state },
+        @Some(rSpec) =>
+          match (evalChoicePayloadTypes(state.evalCtx, left, lSpec)) {
+            @Err(_) => {
+              ok = False,
+              reason = "constructor-payload",
+              state = state
+            },
+            @Ok(lp) =>
+              match (evalChoicePayloadTypes(lp.ctx, right, rSpec)) {
+                @Err(_) => {
+                  ok = False,
+                  reason = "constructor-payload",
+                  state = stateWithEvalCtx(state, lp.ctx)
+                },
+                @Ok(rp) =>
+                  let st1 = stateWithEvalCtx(state, rp.ctx) in
+                  if listLenInt<SemVal>(lp.value)
+                    != listLenInt<SemVal>(rp.value) then
+                    { ok = False, reason = "constructor-arity", state = st1 }
+                  else
+                    let payRes = unifyValueLists(
+                      unifyFn,
+                      st1,
+                      lp.value,
+                      rp.value,
+                      ctx,
+                      depth,
+                      span,
+                      "constructor-payload",
+                      []
+                    ) in
+                    if !payRes.ok then
+                      payRes
+                    else if listLenInt<Binder>(lSpec.proofBinders)
+                      != listLenInt<Binder>(rSpec.proofBinders) then
+                      {
+                        ok = False,
+                        reason = "constructor-arity",
+                        state = payRes.state
+                      }
+                    else
+                      match (lSpec.proofBinders) {
+                        @[] =>
+                          unifyChoiceSpecsLoop(
+                            unifyFn,
+                            payRes.state,
+                            left,
+                            right,
+                            lEnv,
+                            rEnv,
+                            lGenv,
+                            rGenv,
+                            rest,
+                            ctx,
+                            depth,
+                            span
+                          ),
+                        _ =>
+                          let rCount = listLenInt<SemVal>(lp.value) in
+                          let rVars = mapList<Int, SemVal>(
+                            mapRangeInt(depth, rCount),
+                            makeSemNeutralVar
+                          ) in
+                          let innerCtx = extendChoiceUnifyCtxLoop(
+                            ctx,
+                            lp.value,
+                            0
+                          ) in
+                          let prRes = unifyChoiceProofBindersLoop(
+                            unifyFn,
+                            payRes.state,
+                            lSpec.proofBinders,
+                            rSpec.proofBinders,
+                            semEnvExtend(lEnv, rVars),
+                            semEnvExtend(rEnv, rVars),
+                            lGenv,
+                            rGenv,
+                            innerCtx,
+                            depth + rCount,
+                            0,
+                            span
+                          ) in
+                          if !prRes.ok then
+                            prRes
+                          else
                             unifyChoiceSpecsLoop(
-                              payRes.state,
+                              unifyFn,
+                              prRes.state,
                               left,
                               right,
                               lEnv,
@@ -3523,277 +3739,411 @@ mutual {
                               ctx,
                               depth,
                               span
-                            ),
-                          _ =>
-                            let rCount = listLenInt<SemVal>(lp.value) in
-                            let rVars = mapList<Int, SemVal>(
-                              mapRangeInt(depth, rCount),
-                              makeSemNeutralVar
-                            ) in
-                            let innerCtx = extendChoiceUnifyCtxLoop(
-                              ctx,
-                              lp.value,
-                              0
-                            ) in
-                            let prRes = unifyChoiceProofBindersLoop(
-                              payRes.state,
-                              lSpec.proofBinders,
-                              rSpec.proofBinders,
-                              semEnvExtend(lEnv, rVars),
-                              semEnvExtend(rEnv, rVars),
-                              lGenv,
-                              rGenv,
-                              innerCtx,
-                              depth + rCount,
-                              0,
-                              span
-                            ) in
-                            if !prRes.ok then
-                              prRes
-                            else
-                              unifyChoiceSpecsLoop(
-                                prRes.state,
-                                left,
-                                right,
-                                lEnv,
-                                rEnv,
-                                lGenv,
-                                rGenv,
-                                rest,
-                                ctx,
-                                depth,
-                                span
-                              )
-                        }
-                }
-            }
-        }
-    }
+                            )
+                      }
+              }
+          }
+      }
+  }
 
-  unifySpineLoop: (
-    ElabState,
-    List(SemSpineFrame),
-    List(SemSpineFrame),
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  unifySpineLoop <- (state, lSpine, rSpine, ctx, depth, span, varTypes) =>
-    match (lSpine) {
-      @[] =>
-        match (rSpine) {
-          @[] => { ok = True, reason = "equal", state = state },
-          _ => { ok = False, reason = "spine-mismatch", state = state }
-        },
-      @[lf, ...lrest] =>
-        match (rSpine) {
-          @[] => { ok = False, reason = "spine-mismatch", state = state },
-          @[rf, ...rrest] =>
-            match (lf) {
-              @SpineApp(largs) =>
-                match (rf) {
-                  @SpineApp(rargs) =>
-                    if listLenInt<SemVal>(largs)
-                      != listLenInt<SemVal>(rargs) then
-                      { ok = False, reason = "spine-mismatch", state = state }
-                    else
-                      let u = unifyValueLists(
-                        state,
-                        largs,
-                        rargs,
-                        ctx,
-                        depth,
-                        span,
-                        "spine-mismatch",
-                        varTypes
-                      ) in
-                      if !u.ok then
-                        u
-                      else
-                        unifySpineLoop(
-                          u.state,
-                          lrest,
-                          rrest,
-                          ctx,
-                          depth,
-                          span,
-                          varTypes
-                        ),
-                  @SpineProj(_) => {
-                    ok = False,
-                    reason = "spine-mismatch",
-                    state = state
-                  }
+unifyChoiceTypes: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  SemEnv,
+  SemEnv,
+  GlobalEnv,
+  GlobalEnv,
+  Maybe(String),
+  Maybe(String),
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyChoiceTypes <- (
+  unifyFn,
+  st1,
+  left,
+  right,
+  lEnv,
+  rEnv,
+  lGenv,
+  rGenv,
+  lNomId,
+  rNomId,
+  ctx,
+  depth,
+  span
+) =>
+  let savedActive = st1.activeNominalChoices in
+  match (lNomId) {
+    @Some(lid) =>
+      match (rNomId) {
+        @None => { ok = False, reason = "nominal-mismatch", state = st1 },
+        @Some(rid) =>
+          if lid != rid then
+            { ok = False, reason = "nominal-mismatch", state = st1 }
+          else
+            let lSrc = semChoiceSourceGlobalId(left) in
+            let rSrc = semChoiceSourceGlobalId(right) in
+            let fastSource = match (lSrc) {
+              @Some(ls) =>
+                match (rSrc) {
+                  @Some(rs) => ls == rs && ls == lid,
+                  @None => False
                 },
-              @SpineProj(lk) =>
-                match (rf) {
-                  @SpineProj(rk) =>
-                    if lk == rk then
+              @None => False
+            } in
+            if fastSource then
+              let largs = semChoiceSourceArgs(left) in
+              let rargs = semChoiceSourceArgs(right) in
+              if listLenInt<SemVal>(largs) != listLenInt<SemVal>(rargs) then
+                { ok = False, reason = "source-argument-mismatch", state = st1 }
+              else
+                unifyValueLists(
+                  unifyFn,
+                  st1,
+                  largs,
+                  rargs,
+                  ctx,
+                  depth,
+                  span,
+                  "source-argument-mismatch",
+                  []
+                )
+            else if isActiveNominalId(savedActive, lid) then
+              if isActiveNominalEnv(savedActive, lid)
+                || listLenInt<SemVal>(lEnv) != listLenInt<SemVal>(rEnv) then
+                { ok = True, reason = "equal", state = st1 }
+              else
+                let st2 = {
+                  ...st1,
+                  activeNominalChoices = [ActiveNominalEnv(lid), ...savedActive]
+                } in
+                let u = unifyValueLists(
+                  unifyFn,
+                  st2,
+                  lEnv,
+                  rEnv,
+                  ctx,
+                  depth,
+                  span,
+                  "source-argument-mismatch",
+                  []
+                ) in
+                {
+                  ...u,
+                  state = { ...u.state, activeNominalChoices = savedActive }
+                }
+            else
+              let st2 = {
+                ...st1,
+                activeNominalChoices = [ActiveNominalId(lid), ...savedActive]
+              } in
+              let lSpecs = semChoiceConstructorSpecs(left) in
+              let rSpecs = semChoiceConstructorSpecs(right) in
+              let res = if listLenInt<ConstructorSpec>(lSpecs)
+                != listLenInt<ConstructorSpec>(rSpecs) then
+                { ok = False, reason = "constructor-mismatch", state = st2 }
+              else
+                unifyChoiceSpecsLoop(
+                  unifyFn,
+                  st2,
+                  left,
+                  right,
+                  lEnv,
+                  rEnv,
+                  lGenv,
+                  rGenv,
+                  lSpecs,
+                  ctx,
+                  depth,
+                  span
+                ) in
+              {
+                ...res,
+                state = { ...res.state, activeNominalChoices = savedActive }
+              }
+      },
+    @None =>
+      match (rNomId) {
+        @Some(_) => { ok = False, reason = "nominal-mismatch", state = st1 },
+        @None =>
+          let lSpecs = semChoiceConstructorSpecs(left) in
+          let rSpecs = semChoiceConstructorSpecs(right) in
+          if listLenInt<ConstructorSpec>(lSpecs)
+            != listLenInt<ConstructorSpec>(rSpecs) then
+            { ok = False, reason = "constructor-mismatch", state = st1 }
+          else
+            unifyChoiceSpecsLoop(
+              unifyFn,
+              st1,
+              left,
+              right,
+              lEnv,
+              rEnv,
+              lGenv,
+              rGenv,
+              lSpecs,
+              ctx,
+              depth,
+              span
+            )
+      }
+  }
+
+unifySpineLoop: (
+  UnifyValuesFn,
+  ElabState,
+  List(SemSpineFrame),
+  List(SemSpineFrame),
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifySpineLoop <- (
+  unifyFn,
+  state,
+  lSpine,
+  rSpine,
+  ctx,
+  depth,
+  span,
+  varTypes
+) =>
+  match (lSpine) {
+    @[] =>
+      match (rSpine) {
+        @[] => { ok = True, reason = "equal", state = state },
+        _ => { ok = False, reason = "spine-mismatch", state = state }
+      },
+    @[lf, ...lrest] =>
+      match (rSpine) {
+        @[] => { ok = False, reason = "spine-mismatch", state = state },
+        @[rf, ...rrest] =>
+          match (lf) {
+            @SpineApp(largs) =>
+              match (rf) {
+                @SpineApp(rargs) =>
+                  if listLenInt<SemVal>(largs) != listLenInt<SemVal>(rargs) then
+                    { ok = False, reason = "spine-mismatch", state = state }
+                  else
+                    let u = unifyValueLists(
+                      unifyFn,
+                      state,
+                      largs,
+                      rargs,
+                      ctx,
+                      depth,
+                      span,
+                      "spine-mismatch",
+                      varTypes
+                    ) in
+                    if !u.ok then
+                      u
+                    else
                       unifySpineLoop(
-                        state,
+                        unifyFn,
+                        u.state,
                         lrest,
                         rrest,
                         ctx,
                         depth,
                         span,
                         varTypes
-                      )
-                    else
-                      { ok = False, reason = "spine-mismatch", state = state },
-                  @SpineApp(_) => {
-                    ok = False,
-                    reason = "spine-mismatch",
-                    state = state
-                  }
+                      ),
+                @SpineProj(_) => {
+                  ok = False,
+                  reason = "spine-mismatch",
+                  state = state
                 }
-            }
-        }
-    }
+              },
+            @SpineProj(lk) =>
+              match (rf) {
+                @SpineProj(rk) =>
+                  if lk == rk then
+                    unifySpineLoop(
+                      unifyFn,
+                      state,
+                      lrest,
+                      rrest,
+                      ctx,
+                      depth,
+                      span,
+                      varTypes
+                    )
+                  else
+                    { ok = False, reason = "spine-mismatch", state = state },
+                @SpineApp(_) => {
+                  ok = False,
+                  reason = "spine-mismatch",
+                  state = state
+                }
+              }
+          }
+      }
+  }
 
-  unifyRecordEntriesLoop: (
-    ElabState,
-    List(SemRecordEntry),
-    List(SemRecordEntry),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyRecordEntriesLoop <- (state, ls, rs, ctx, depth, span) =>
-    match (ls) {
-      @[] => { ok = True, reason = "equal", state = state },
-      @[l, ...lrest] =>
-        match (rs) {
-          @[] => { ok = False, reason = "field-mismatch", state = state },
-          @[r, ...rrest] =>
-            if l.name != r.name then
-              { ok = False, reason = "field-mismatch", state = state }
+unifyRecordEntriesLoop: (
+  UnifyValuesFn,
+  ElabState,
+  List(SemRecordEntry),
+  List(SemRecordEntry),
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyRecordEntriesLoop <- (unifyFn, state, ls, rs, ctx, depth, span) =>
+  match (ls) {
+    @[] => { ok = True, reason = "equal", state = state },
+    @[l, ...lrest] =>
+      match (rs) {
+        @[] => { ok = False, reason = "field-mismatch", state = state },
+        @[r, ...rrest] =>
+          if l.name != r.name then
+            { ok = False, reason = "field-mismatch", state = state }
+          else
+            let u = unifyFn(
+              state,
+              l.value,
+              r.value,
+              ctx,
+              depth,
+              span,
+              None,
+              []
+            ) in
+            if !u.ok then
+              u
             else
-              let u = unifyElabValues(
-                state,
-                l.value,
-                r.value,
-                ctx,
-                depth,
-                span,
-                None,
-                []
-              ) in
-              if !u.ok then
-                u
-              else
-                unifyRecordEntriesLoop(u.state, lrest, rrest, ctx, depth, span)
-        }
-    }
-
-  unifyElabValues: (
-    ElabState,
-    SemVal,
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    Maybe(SemVal),
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  unifyElabValues <- (
-    state,
-    rawLeft,
-    rawRight,
-    ctx,
-    depth,
-    span,
-    typeOpt,
-    extraVarTypes
-  ) =>
-    let lNorm = elaborateNormalizeValue(state.evalCtx, rawLeft) in
-    let rNorm = elaborateNormalizeValue(lNorm.ctx, rawRight) in
-    let st0 = stateWithEvalCtx(state, rNorm.ctx) in
-    let left = lNorm.value in
-    let right = rNorm.value in
-    let varTypes = appendList<Pair(Int, SemVal)>(
-      extraVarTypes,
-      kernelContextVariableTypes(ctx)
-    ) in
-    let proofIrrelRes: { irrel: Bool, state: ElabState } = match (typeOpt) {
-      @None => { irrel = False, state = st0 },
-      @Some(tyVal) =>
-        let eqP = equalProofDomainP(st0.evalCtx, tyVal) in
-        if eqP.ok then
-          { irrel = True, state = stateWithEvalCtx(st0, eqP.ctx) }
-        else
-          let accP = accProofDomainP(eqP.ctx, tyVal) in
-          { irrel = accP.ok, state = stateWithEvalCtx(st0, accP.ctx) }
-    } in
-    if proofIrrelRes.irrel then
-      { ok = True, reason = "equal", state = proofIrrelRes.state }
-    else
-      let st1 = proofIrrelRes.state in
-      match (left) {
-        @SemMeta(lId, lArgs, _, _) =>
-          match (right) {
-            @SemMeta(rId, rArgs, _, _) =>
-              unifyMetaValues(
-                st1,
-                lId,
-                lArgs,
-                left,
-                rId,
-                rArgs,
-                right,
+              unifyRecordEntriesLoop(
+                unifyFn,
+                u.state,
+                lrest,
+                rrest,
                 ctx,
                 depth,
                 span
-              ),
-            _ =>
-              match (lArgs) {
-                @[] => solveMeta(st1, lId, right, ctx, depth, span, None),
-                _ =>
-                  trySolveMetaPattern(st1, lId, lArgs, right, ctx, depth, span)
-              }
-          },
-        _ =>
-          match (right) {
-            @SemMeta(rId, rArgs, _, _) =>
-              match (rArgs) {
-                @[] => solveMeta(st1, rId, left, ctx, depth, span, None),
-                _ =>
-                  trySolveMetaPattern(st1, rId, rArgs, left, ctx, depth, span)
-              },
-            _ =>
-              unifyNonMetaValues(
-                st1,
-                left,
-                right,
-                ctx,
-                depth,
-                span,
-                typeOpt,
-                varTypes
               )
-          }
       }
+  }
 
-  unifyNonMetaValues: (
-    ElabState,
-    SemVal,
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    Maybe(SemVal),
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  unifyNonMetaValues <- (
-    st1,
-    left,
-    right,
-    ctx,
-    depth,
-    span,
-    typeOpt,
-    varTypes
-  ) =>
+tryUnifyNeutralSourced: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+tryUnifyNeutralSourced <- (
+  unifyFn,
+  st1,
+  neutral,
+  sourced,
+  ctx,
+  depth,
+  span,
+  typeOpt,
+  varTypes
+) =>
+  match (neutralGlobalApplicationArguments(neutral)) {
+    @Some(ng) =>
+      match (sourcedTypeInfo(sourced)) {
+        @Some(src) =>
+          if ng.id == src.id
+            && listLenInt<SemVal>(ng.args) == listLenInt<SemVal>(src.args) then
+            unifyValueLists(
+              unifyFn,
+              st1,
+              ng.args,
+              src.args,
+              ctx,
+              depth,
+              span,
+              "source-argument-mismatch",
+              []
+            )
+          else
+            fallbackConvert(st1, neutral, sourced, typeOpt, varTypes),
+        @None => fallbackConvert(st1, neutral, sourced, typeOpt, varTypes)
+      },
+    @None => fallbackConvert(st1, neutral, sourced, typeOpt, varTypes)
+  }
+
+unifyNonMetaFallbackRight: (
+  ElabState,
+  SemVal,
+  SemVal,
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifyNonMetaFallbackRight = (st1, left, right, typeOpt, varTypes) =>
+  match (right) {
+    @SemEqualType(_, _, _, _, _, _) => {
+      ok = False,
+      reason = "head-mismatch",
+      state = st1
+    },
+    @SemAccType(_, _, _, _, _, _) => {
+      ok = False,
+      reason = "head-mismatch",
+      state = st1
+    },
+    @SemMultiplicityType(_, _, _, _, _) => {
+      ok = False,
+      reason = "multiplicity-mismatch",
+      state = st1
+    },
+    @SemNewtypeType(_, _, _, _, _, _, _) => {
+      ok = False,
+      reason = "nominal-mismatch",
+      state = st1
+    },
+    _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
+  }
+
+unifyNonMetaValues: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifyNonMetaValues <- (
+  unifyFn,
+  st0,
+  left,
+  right,
+  ctx,
+  depth,
+  span,
+  typeOpt,
+  varTypes
+) =>
+  let proofIrrelRes: { irrel: Bool, state: ElabState } = match (typeOpt) {
+    @None => { irrel = False, state = st0 },
+    @Some(tyVal) =>
+      let eqP = equalProofDomainP(st0.evalCtx, tyVal) in
+      if eqP.ok then
+        { irrel = True, state = stateWithEvalCtx(st0, eqP.ctx) }
+      else
+        let accP = accProofDomainP(eqP.ctx, tyVal) in
+        { irrel = accP.ok, state = stateWithEvalCtx(st0, accP.ctx) }
+  } in
+  if proofIrrelRes.irrel then
+    { ok = True, reason = "equal", state = proofIrrelRes.state }
+  else
+    let st1 = proofIrrelRes.state in
     match (left) {
       @SemUniverse(lLvl, _, _, _) =>
         match (right) {
@@ -3837,6 +4187,7 @@ mutual {
                       { ok = False, reason = "binder-mismatch", state = st1 }
                     else
                       unifyPiLoop(
+                        unifyFn,
                         st1,
                         left,
                         right,
@@ -3864,6 +4215,7 @@ mutual {
                       { ok = False, reason = "field-mismatch", state = st1 }
                     else
                       unifyRecordTypeLoop(
+                        unifyFn,
                         st1,
                         left,
                         right,
@@ -3885,6 +4237,7 @@ mutual {
         match (right) {
           @SemChoiceType(_, rEnv, rGenv, rNomId, _, _) =>
             unifyChoiceTypes(
+              unifyFn,
               st1,
               left,
               right,
@@ -3900,6 +4253,7 @@ mutual {
             ),
           @SemNeutral(_, _, _, _) =>
             tryUnifyNeutralSourced(
+              unifyFn,
               st1,
               right,
               left,
@@ -3939,6 +4293,7 @@ mutual {
                                   }
                                 else
                                   unifyValueLists(
+                                    unifyFn,
                                     st1,
                                     largs,
                                     rargs,
@@ -3961,7 +4316,8 @@ mutual {
                       if !st2Res.ok then
                         st2Res
                       else
-                        unifyElabTypes(
+                        unifyTypesVia(
+                          unifyFn,
                           st2Res.state,
                           lUnder,
                           rUnder,
@@ -3979,6 +4335,7 @@ mutual {
             },
           @SemNeutral(_, _, _, _) =>
             tryUnifyNeutralSourced(
+              unifyFn,
               st1,
               right,
               left,
@@ -3996,13 +4353,13 @@ mutual {
             if lm != rm then
               { ok = False, reason = "multiplicity-mismatch", state = st1 }
             else
-              unifyElabTypes(st1, lInner, rInner, ctx, depth, span),
+              unifyTypesVia(unifyFn, st1, lInner, rInner, ctx, depth, span),
           _ => { ok = False, reason = "multiplicity-mismatch", state = st1 }
         },
       @SemEqualType(lTy, lL, lR, _, _, _) =>
         match (right) {
           @SemEqualType(rTy, rL, rR, _, _, _) =>
-            let u1 = unifyElabTypes(st1, lTy, rTy, ctx, depth, span) in
+            let u1 = unifyTypesVia(unifyFn, st1, lTy, rTy, ctx, depth, span) in
             if !u1.ok then
               {
                 ok = False,
@@ -4013,7 +4370,7 @@ mutual {
                 state = u1.state
               }
             else
-              let u2 = unifyElabValues(
+              let u2 = unifyFn(
                 u1.state,
                 lL,
                 rL,
@@ -4033,7 +4390,7 @@ mutual {
                   state = u2.state
                 }
               else
-                unifyElabValues(
+                unifyFn(
                   u2.state,
                   lR,
                   rR,
@@ -4048,34 +4405,25 @@ mutual {
       @SemRefl(lTy, lVal, _, _) =>
         match (right) {
           @SemRefl(rTy, rVal, _, _) =>
-            let u1 = unifyElabTypes(st1, lTy, rTy, ctx, depth, span) in
+            let u1 = unifyTypesVia(unifyFn, st1, lTy, rTy, ctx, depth, span) in
             if !u1.ok then
               u1
             else
-              unifyElabValues(u1.state, lVal, rVal, ctx, depth, span, None, []),
+              unifyFn(u1.state, lVal, rVal, ctx, depth, span, None, []),
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
       @SemBlockedRewrite(lm, lp, lv, _, _) =>
         match (right) {
           @SemBlockedRewrite(rm, rp, rv, _, _) =>
-            let u1 = unifyElabValues(st1, lm, rm, ctx, depth, span, None, []) in
+            let u1 = unifyFn(st1, lm, rm, ctx, depth, span, None, []) in
             if !u1.ok then
               u1
             else
-              let u2 = unifyElabValues(
-                u1.state,
-                lp,
-                rp,
-                ctx,
-                depth,
-                span,
-                None,
-                []
-              ) in
+              let u2 = unifyFn(u1.state, lp, rp, ctx, depth, span, None, []) in
               if !u2.ok then
                 u2
               else
-                unifyElabValues(u2.state, lv, rv, ctx, depth, span, None, []),
+                unifyFn(u2.state, lv, rv, ctx, depth, span, None, []),
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
       @SemConstructor(lOwner, _, lName, lUid, lArgs, _, _) =>
@@ -4103,6 +4451,7 @@ mutual {
                   match (spec.proofBinders) {
                     @[] =>
                       unifyValueLists(
+                        unifyFn,
                         st2,
                         lArgs,
                         rArgs,
@@ -4118,6 +4467,7 @@ mutual {
                       ) {
                         @Err(_) =>
                           unifyValueLists(
+                            unifyFn,
                             st2,
                             lArgs,
                             rArgs,
@@ -4134,6 +4484,7 @@ mutual {
                           let lPrf = listDropInt<SemVal>(lArgs, rArity) in
                           let rPrf = listDropInt<SemVal>(rArgs, rArity) in
                           let uRun = unifyTypedValueLists(
+                            unifyFn,
                             stateWithEvalCtx(st2, pt.ctx),
                             pt.value,
                             lRun,
@@ -4158,6 +4509,7 @@ mutual {
                             ) {
                               @Err(_) =>
                                 unifyValueLists(
+                                  unifyFn,
                                   uRun.state,
                                   lPrf,
                                   rPrf,
@@ -4169,6 +4521,7 @@ mutual {
                                 ),
                               @Ok(pTys) =>
                                 unifyTypedValueLists(
+                                  unifyFn,
                                   stateWithEvalCtx(uRun.state, pTys.ctx),
                                   pTys.value,
                                   lPrf,
@@ -4184,6 +4537,7 @@ mutual {
                   },
                 @None =>
                   unifyValueLists(
+                    unifyFn,
                     st2,
                     lArgs,
                     rArgs,
@@ -4230,16 +4584,7 @@ mutual {
               @NeutralBlocked(lb) =>
                 match (rHead) {
                   @NeutralBlocked(rb) =>
-                    unifyElabValues(
-                      st1,
-                      lb,
-                      rb,
-                      ctx,
-                      depth,
-                      span,
-                      None,
-                      varTypes
-                    ),
+                    unifyFn(st1, lb, rb, ctx, depth, span, None, varTypes),
                   _ => { ok = False, reason = "head-mismatch", state = st1 }
                 }
             } in
@@ -4247,6 +4592,7 @@ mutual {
               headRes
             else
               unifySpineLoop(
+                unifyFn,
                 headRes.state,
                 lSpine,
                 rSpine,
@@ -4257,6 +4603,7 @@ mutual {
               ),
           @SemChoiceType(_, _, _, _, _, _) =>
             tryUnifyNeutralSourced(
+              unifyFn,
               st1,
               left,
               right,
@@ -4268,6 +4615,7 @@ mutual {
             ),
           @SemNewtypeType(_, _, _, _, _, _, _) =>
             tryUnifyNeutralSourced(
+              unifyFn,
               st1,
               left,
               right,
@@ -4286,7 +4634,15 @@ mutual {
               != listLenInt<SemRecordEntry>(rEntries) then
               { ok = False, reason = "field-mismatch", state = st1 }
             else
-              unifyRecordEntriesLoop(st1, lEntries, rEntries, ctx, depth, span),
+              unifyRecordEntriesLoop(
+                unifyFn,
+                st1,
+                lEntries,
+                rEntries,
+                ctx,
+                depth,
+                span
+              ),
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
       @SemAccType(lTys, lRel, lIdxs, _, _, _) =>
@@ -4298,6 +4654,7 @@ mutual {
               { ok = False, reason = "acc-arity-mismatch", state = st1 }
             else
               let u1 = unifyValueLists(
+                unifyFn,
                 st1,
                 lTys,
                 rTys,
@@ -4310,7 +4667,7 @@ mutual {
               if !u1.ok then
                 u1
               else
-                let u2 = unifyElabValues(
+                let u2 = unifyFn(
                   u1.state,
                   lRel,
                   rRel,
@@ -4324,6 +4681,7 @@ mutual {
                   u2
                 else
                   unifyTypedValueLists(
+                    unifyFn,
                     u2.state,
                     lTys,
                     lIdxs,
@@ -4339,7 +4697,7 @@ mutual {
       @SemBlockedWfRec(_, lStep, lIdxs, _, _) =>
         match (right) {
           @SemBlockedWfRec(_, rStep, rIdxs, _, _) =>
-            let u1 = unifyElabValues(
+            let u1 = unifyFn(
               st1,
               lStep,
               rStep,
@@ -4353,6 +4711,7 @@ mutual {
               u1
             else
               unifyValueLists(
+                unifyFn,
                 u1.state,
                 lIdxs,
                 rIdxs,
@@ -4364,282 +4723,212 @@ mutual {
               ),
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
-      _ =>
-        match (right) {
-          @SemEqualType(_, _, _, _, _, _) => {
-            ok = False,
-            reason = "head-mismatch",
-            state = st1
-          },
-          @SemAccType(_, _, _, _, _, _) => {
-            ok = False,
-            reason = "head-mismatch",
-            state = st1
-          },
-          @SemMultiplicityType(_, _, _, _, _) => {
-            ok = False,
-            reason = "multiplicity-mismatch",
-            state = st1
-          },
-          @SemNewtypeType(_, _, _, _, _, _, _) => {
-            ok = False,
-            reason = "nominal-mismatch",
-            state = st1
-          },
-          _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
-        }
+      _ => unifyNonMetaFallbackRight(st1, left, right, typeOpt, varTypes)
     }
 
-  tryUnifyNeutralSourced: (
-    ElabState,
-    SemVal,
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span),
-    Maybe(SemVal),
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  tryUnifyNeutralSourced <- (
-    st1,
-    neutral,
-    sourced,
-    ctx,
-    depth,
-    span,
-    typeOpt,
-    varTypes
-  ) =>
-    match (neutralGlobalApplicationArguments(neutral)) {
-      @Some(ng) =>
-        match (sourcedTypeInfo(sourced)) {
-          @Some(src) =>
-            if ng.id == src.id
-              && listLenInt<SemVal>(ng.args)
-                == listLenInt<SemVal>(src.args) then
-              unifyValueLists(
-                st1,
-                ng.args,
-                src.args,
+unifyLeftNonMeta: (
+  UnifyValuesFn,
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifyLeftNonMeta = (
+  unifyFn,
+  st0,
+  left,
+  right,
+  ctx,
+  depth,
+  span,
+  typeOpt,
+  varTypes
+) =>
+  match (right) {
+    @SemMeta(rId, rArgs, _, _) =>
+      match (rArgs) {
+        @[] => solveMetaVia(unifyFn, st0, rId, left, ctx, depth, span, None),
+        _ =>
+          trySolveMetaPatternVia(
+            unifyFn,
+            st0,
+            rId,
+            rArgs,
+            left,
+            ctx,
+            depth,
+            span
+          )
+      },
+    _ =>
+      unifyNonMetaValues(
+        unifyFn,
+        st0,
+        left,
+        right,
+        ctx,
+        depth,
+        span,
+        typeOpt,
+        varTypes
+      )
+  }
+
+unifyElabValues: (
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(SemVal),
+  List(Pair(Int, SemVal))
+) -> UnifyOut
+unifyElabValues <- (
+  state,
+  rawLeft,
+  rawRight,
+  ctx,
+  depth,
+  span,
+  typeOpt,
+  extraVarTypes
+) =>
+  let lNorm = elaborateNormalizeValue(state.evalCtx, rawLeft) in
+  let rNorm = elaborateNormalizeValue(lNorm.ctx, rawRight) in
+  let st0 = stateWithEvalCtx(state, rNorm.ctx) in
+  let left = lNorm.value in
+  let right = rNorm.value in
+  let varTypes = appendList<Pair(Int, SemVal)>(
+    extraVarTypes,
+    kernelContextVariableTypes(ctx)
+  ) in
+  match (left) {
+    @SemMeta(lId, lArgs, _, _) =>
+      match (right) {
+        @SemMeta(rId, rArgs, _, _) =>
+          unifyMetaValues(
+            unifyElabValues,
+            st0,
+            lId,
+            lArgs,
+            left,
+            rId,
+            rArgs,
+            right,
+            ctx,
+            depth,
+            span
+          ),
+        _ =>
+          match (lArgs) {
+            @[] =>
+              solveMetaVia(
+                unifyElabValues,
+                st0,
+                lId,
+                right,
                 ctx,
                 depth,
                 span,
-                "source-argument-mismatch",
-                []
-              )
-            else
-              fallbackConvert(st1, neutral, sourced, typeOpt, varTypes),
-          @None => fallbackConvert(st1, neutral, sourced, typeOpt, varTypes)
-        },
-      @None => fallbackConvert(st1, neutral, sourced, typeOpt, varTypes)
-    }
-
-  unifyChoiceTypes: (
-    ElabState,
-    SemVal,
-    SemVal,
-    SemEnv,
-    SemEnv,
-    GlobalEnv,
-    GlobalEnv,
-    Maybe(String),
-    Maybe(String),
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyChoiceTypes <- (
-    st1,
-    left,
-    right,
-    lEnv,
-    rEnv,
-    lGenv,
-    rGenv,
-    lNomId,
-    rNomId,
-    ctx,
-    depth,
-    span
-  ) =>
-    let savedActive = st1.activeNominalChoices in
-    match (lNomId) {
-      @Some(lid) =>
-        match (rNomId) {
-          @None => { ok = False, reason = "nominal-mismatch", state = st1 },
-          @Some(rid) =>
-            if lid != rid then
-              { ok = False, reason = "nominal-mismatch", state = st1 }
-            else
-              let lSrc = semChoiceSourceGlobalId(left) in
-              let rSrc = semChoiceSourceGlobalId(right) in
-              let fastSource = match (lSrc) {
-                @Some(ls) =>
-                  match (rSrc) {
-                    @Some(rs) => ls == rs && ls == lid,
-                    @None => False
-                  },
-                @None => False
-              } in
-              if fastSource then
-                let largs = semChoiceSourceArgs(left) in
-                let rargs = semChoiceSourceArgs(right) in
-                if listLenInt<SemVal>(largs) != listLenInt<SemVal>(rargs) then
-                  {
-                    ok = False,
-                    reason = "source-argument-mismatch",
-                    state = st1
-                  }
-                else
-                  unifyValueLists(
-                    st1,
-                    largs,
-                    rargs,
-                    ctx,
-                    depth,
-                    span,
-                    "source-argument-mismatch",
-                    []
-                  )
-              else if isActiveNominalId(savedActive, lid) then
-                if isActiveNominalEnv(savedActive, lid)
-                  || listLenInt<SemVal>(lEnv) != listLenInt<SemVal>(rEnv) then
-                  { ok = True, reason = "equal", state = st1 }
-                else
-                  let st2 = {
-                    ...st1,
-                    activeNominalChoices = [
-                      ActiveNominalEnv(lid),
-                      ...savedActive
-                    ]
-                  } in
-                  let u = unifyValueLists(
-                    st2,
-                    lEnv,
-                    rEnv,
-                    ctx,
-                    depth,
-                    span,
-                    "source-argument-mismatch",
-                    []
-                  ) in
-                  {
-                    ...u,
-                    state = { ...u.state, activeNominalChoices = savedActive }
-                  }
-              else
-                let st2 = {
-                  ...st1,
-                  activeNominalChoices = [ActiveNominalId(lid), ...savedActive]
-                } in
-                let lSpecs = semChoiceConstructorSpecs(left) in
-                let rSpecs = semChoiceConstructorSpecs(right) in
-                let res = if listLenInt<ConstructorSpec>(lSpecs)
-                  != listLenInt<ConstructorSpec>(rSpecs) then
-                  { ok = False, reason = "constructor-mismatch", state = st2 }
-                else
-                  unifyChoiceSpecsLoop(
-                    st2,
-                    left,
-                    right,
-                    lEnv,
-                    rEnv,
-                    lGenv,
-                    rGenv,
-                    lSpecs,
-                    ctx,
-                    depth,
-                    span
-                  ) in
-                {
-                  ...res,
-                  state = { ...res.state, activeNominalChoices = savedActive }
-                }
-        },
-      @None =>
-        match (rNomId) {
-          @Some(_) => { ok = False, reason = "nominal-mismatch", state = st1 },
-          @None =>
-            let lSpecs = semChoiceConstructorSpecs(left) in
-            let rSpecs = semChoiceConstructorSpecs(right) in
-            if listLenInt<ConstructorSpec>(lSpecs)
-              != listLenInt<ConstructorSpec>(rSpecs) then
-              { ok = False, reason = "constructor-mismatch", state = st1 }
-            else
-              unifyChoiceSpecsLoop(
-                st1,
-                left,
+                None
+              ),
+            _ =>
+              trySolveMetaPatternVia(
+                unifyElabValues,
+                st0,
+                lId,
+                lArgs,
                 right,
-                lEnv,
-                rEnv,
-                lGenv,
-                rGenv,
-                lSpecs,
                 ctx,
                 depth,
                 span
               )
-        }
-    }
+          }
+      },
+    _ =>
+      unifyLeftNonMeta(
+        unifyElabValues,
+        st0,
+        left,
+        right,
+        ctx,
+        depth,
+        span,
+        typeOpt,
+        varTypes
+      )
+  }
 
-  fallbackConvert: (
-    ElabState,
-    SemVal,
-    SemVal,
-    Maybe(SemVal),
-    List(Pair(Int, SemVal))
-  ) -> UnifyOut
-  fallbackConvert <- (state, left, right, typeOpt, varTypes) =>
-    let conv: ConvertResult = match (typeOpt) {
-      @Some(ty) => convertValue(state.evalCtx, ty, left, right, varTypes),
-      @None => convertCanonical(state.evalCtx, left, right, varTypes)
-    } in
-    {
-      ok = conv.ok,
-      reason = if conv.ok then "equal" else "unify-failed",
-      state = stateWithEvalCtx(state, conv.ctx)
-    }
+solveMeta: (
+  ElabState,
+  Int,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span),
+  Maybe(CoreTerm)
+) -> UnifyOut
+solveMeta = (state, metaId, value, ctx, depth, span, valueCoreOpt) =>
+  solveMetaVia(
+    unifyElabValues,
+    state,
+    metaId,
+    value,
+    ctx,
+    depth,
+    span,
+    valueCoreOpt
+  )
 
-  unifyElabTypes: (ElabState, SemVal, SemVal, ElabCtx, Int, Maybe(Span)) ->
-    UnifyOut
-  unifyElabTypes <- (state, left, right, ctx, depth, span) =>
-    unifyElabValues(state, left, right, ctx, depth, span, None, [])
+trySolveMetaPattern: (
+  ElabState,
+  Int,
+  List(SemVal),
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+trySolveMetaPattern = (state, metaId, arguments, value, ctx, depth, span) =>
+  trySolveMetaPatternVia(
+    unifyElabValues,
+    state,
+    metaId,
+    arguments,
+    value,
+    ctx,
+    depth,
+    span
+  )
 
-  unifyElabTypesCompatible: (
-    ElabState,
-    SemVal,
-    SemVal,
-    ElabCtx,
-    Int,
-    Maybe(Span)
-  ) -> UnifyOut
-  unifyElabTypesCompatible <- (state, actual, expected, ctx, depth, span) =>
-    let res = unifyElabTypes(state, actual, expected, ctx, depth, span) in
-    if res.ok then
-      res
-    else
-      let aNorm = elaborateNormalizeValue(res.state.evalCtx, actual) in
-      let eNorm = elaborateNormalizeValue(aNorm.ctx, expected) in
-      let st1 = stateWithEvalCtx(res.state, eNorm.ctx) in
-      match (aNorm.value) {
-        @SemUniverse(aLvl, _, _, _) =>
-          match (eNorm.value) {
-            @SemUniverse(eLvl, _, _, _) =>
-              let cmp = levelLeq(st1.evalCtx, aLvl, eLvl) in
-              let st2 = stateWithEvalCtx(st1, cmp.ctx) in
-              match (cmp.order) {
-                @LevelYes => {
-                  ok = True,
-                  reason = "universe-level",
-                  state = st2
-                },
-                _ => { ok = False, reason = res.reason, state = st2 }
-              },
-            _ => { ok = False, reason = res.reason, state = st1 }
-          },
-        _ => { ok = False, reason = res.reason, state = st1 }
-      }
-}
+unifyElabTypes: (ElabState, SemVal, SemVal, ElabCtx, Int, Maybe(Span)) ->
+  UnifyOut
+unifyElabTypes = (state, left, right, ctx, depth, span) =>
+  unifyElabValues(state, left, right, ctx, depth, span, None, [])
+
+unifyElabTypesCompatible: (
+  ElabState,
+  SemVal,
+  SemVal,
+  ElabCtx,
+  Int,
+  Maybe(Span)
+) -> UnifyOut
+unifyElabTypesCompatible = (state, actual, expected, ctx, depth, span) =>
+  unifyTypesCompatVia(
+    unifyElabValues,
+    state,
+    actual,
+    expected,
+    ctx,
+    depth,
+    span
+  )
 
 ensureElabTypeCompatible: (
   ElabState,

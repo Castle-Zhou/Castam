@@ -43,7 +43,7 @@ import impl "frontend/span"
 } = import("core/ast")
 import impl "core/ast"
 @{ standardCoreEnv } = import("core/builtins")
-@{ SemVal, EvalCtx, makeSemNeutralVar } = import("core/value")
+@{ SemNeutralHead, SemVal, EvalCtx, makeSemNeutralVar } = import("core/value")
 import impl "core/value"
 @{ evalCore, forceSem, readbackValue } = import("core/nbe")
 import impl "core/nbe"
@@ -58,6 +58,10 @@ import impl "core/nbe"
 @{ unrestrictedInterfaceId } = import("core/multiplicity")
 @{
   ElabCtx,
+  UniqueConstructorEntry,
+  ConstructorEntry,
+  InterfaceInfo,
+  InstanceInfo,
   ElabState,
   ElabResult,
   InferOut,
@@ -75,6 +79,7 @@ import impl "core/nbe"
   elabCtxLookup,
   lookupInterfaceByName
 } = import("elaborate/state")
+@{ freshMeta, solveMeta } = import("elaborate/meta")
 @{
   GoalStatus,
   resolveUnrestrictedGoal,
@@ -82,7 +87,9 @@ import impl "core/nbe"
   solveConstraints
 } = import("elaborate/solver")
 @{
+  InstanceHeader,
   elaborateInterfaceDefinition,
+  finalizeInstanceInfoForEnv,
   elaborateToplevelInstanceBinding,
   elaborateMethodReference,
   mergeModuleInterfaceIntoState,
@@ -926,6 +933,129 @@ testChoiceAndNewtypeElaboration = () =>
     expectTrue(exportNotImported)
   ])
 
+testFinalizeInstanceInfoForEnvZonksSolvedMetas: () -> TestResult
+testFinalizeInstanceInfoForEnvZonksSolvedMetas = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let @Ok(st1) = defineEqAndOrd(st0) else! @Err(e) => fail(e.message) in
+  let @Some(eqIface) = lookupInterfaceByName(st1, "Eq")
+    else! @None => fail("missing Eq interface") in
+  let ctx = emptyKernelContext() in
+  let @Ok(t0Ev) = evalCore(st1.evalCtx, typeZero, [])
+    else! @Err(e) => fail(e.message) in
+  let @Ok(intEv) = kernelPrimitiveType(t0Ev.ctx, "std:Int")
+    else! @Err(e) => fail(e.message) in
+  let st2 = stateWithEvalCtx(st1, intEv.ctx) in
+  let @Ok(fm) = freshMeta(st2, t0Ev.value, ctx, None, Some("head-meta"))
+    else! @Err(e) => fail(e.message) in
+  let initialInfo: InstanceInfo = {
+    id = "test:$instance99",
+    interfaceId = eqIface.id,
+    interfaceName = eqIface.name,
+    headArgs = [fm.value],
+    varLevelMap = [],
+    typeParamCount = 0,
+    subgoals = [],
+    binderCount = 0,
+    span = Some(sp0),
+    path = None
+  } in
+  let header: InstanceHeader = {
+    id = "test:$instance99",
+    signatureCore = RecordType([], Some(sp0)),
+    kind = DefAlias,
+    instanceInfo = initialInfo,
+    iface = eqIface,
+    implicitBinders = [],
+    implicitContext = ctx,
+    contextDepth = 0,
+    expectedRecordType = t0Ev.value,
+    headArgCores = [fm.core],
+    bodySurface = ECombination([], sp0),
+    span = Some(sp0)
+  } in
+  let solved = solveMeta(fm.state, fm.id, intEv.value, ctx, 0, None, None) in
+  let @Ok(fin) = finalizeInstanceInfoForEnv(
+    solved.state,
+    header,
+    solved.state.evalCtx.globals
+  )
+    else! @Err(e) => fail(e.message) in
+  let headZonkedToInt = match (fin.value.headArgs) {
+    @[@SemNeutral(@NeutralGlobal("std:Int"), @[], _, _)] => True,
+    _ => False
+  } in
+  expectAll([expectTrue(solved.ok), expectTrue(headZonkedToInt)])
+
+testMergeModuleInterfaceSyncsUniqueConstructorsAndRejectsConflicts: () ->
+  TestResult
+testMergeModuleInterfaceSyncsUniqueConstructorsAndRejectsConflicts = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let u1: UniqueConstructorEntry = {
+    name = "MkTag",
+    choiceId = "dep:Tag",
+    uniqueId = "dep:Tag:ctor:MkTag"
+  } in
+  let mod1: ModuleInterface = {
+    name = "dep",
+    path = "dep",
+    exportCore = None,
+    exportType = None,
+    exports = M.empty<String, String>(),
+    interfaces = [],
+    instances = [],
+    uniqueConstructors = [u1],
+    lexicalConstructors = [],
+    ensuresContracts = []
+  } in
+  let @Ok(st1) = mergeModuleInterfaceIntoState(
+    st0,
+    mod1,
+    True,
+    False,
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let inUnique = M.member<String, UniqueConstructorEntry>(
+    st1.uniqueConstructors,
+    "MkTag"
+  ) in
+  let inCtors = match (
+    M.lookup<String, ConstructorEntry>(st1.constructors, "MkTag")
+  ) {
+    @Some(@CtorUnique(e)) =>
+      e.choiceId == "dep:Tag" && e.uniqueId == "dep:Tag:ctor:MkTag",
+    _ => False
+  } in
+  let sameAgainOk = match (
+    mergeModuleInterfaceIntoState(st1, mod1, True, False, Some(sp0))
+  ) {
+    @Ok(_) => True,
+    @Err(_) => False
+  } in
+  let uConflict: UniqueConstructorEntry = {
+    name = "MkTag",
+    choiceId = "other:Tag",
+    uniqueId = "other:Tag:ctor:MkTag"
+  } in
+  let modConflict: ModuleInterface = {
+    ...mod1,
+    name = "other",
+    path = "other",
+    uniqueConstructors = [uConflict]
+  } in
+  let conflictCode = match (
+    mergeModuleInterfaceIntoState(st1, modConflict, True, False, Some(sp0))
+  ) {
+    @Err(e) => e.code,
+    @Ok(_) => "unexpected-ok"
+  } in
+  expectAll([
+    expectTrue(inUnique),
+    expectTrue(inCtors),
+    expectTrue(sameAgainOk),
+    expectEq<String>(conflictCode, "duplicate-constructor")
+  ])
+
 tests: List(Test) = [
   suite(
     "elaborate/interface",
@@ -949,6 +1079,14 @@ tests: List(Test) = [
       test(
         "choice with dependent proofBinders, newtype choice, constructor elaboration, and export impl check",
         testChoiceAndNewtypeElaboration
+      ),
+      test(
+        "finalizeInstanceInfoForEnv zonks and re-evaluates solved metas in InstanceInfo",
+        testFinalizeInstanceInfoForEnvZonksSolvedMetas
+      ),
+      test(
+        "mergeModuleInterfaceIntoState syncs constructors map and rejects conflicting unique constructors",
+        testMergeModuleInterfaceSyncsUniqueConstructorsAndRejectsConflicts
       )
     ]
   )
