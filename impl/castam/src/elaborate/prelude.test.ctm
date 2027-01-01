@@ -119,6 +119,30 @@ runAcceptFilesLoop <- (snap, dir, entries, acc, io) =>
         }
   }
 
+stripSurroundingQuotes: String -> String
+stripSurroundingQuotes = s =>
+  let trimmed = Strings.trim(s) in
+  if Strings.startsWith(trimmed, "\"") && Strings.endsWith(trimmed, "\"") then
+    Strings.replace(trimmed, "\"", "")
+  else
+    trimmed
+
+parseExpectedCodeLoop: List(String) -> Maybe(String)
+parseExpectedCodeLoop <- ls =>
+  match (ls) {
+    @[] => None,
+    @[line, ...rest] =>
+      let trimmed = Strings.trim(line) in
+      match (Strings.split(trimmed, "=")) {
+        @[lhs, rhs] =>
+          if Strings.trim(lhs) == "code" then
+            Some(stripSurroundingQuotes(rhs))
+          else
+            parseExpectedCodeLoop(rest),
+        _ => parseExpectedCodeLoop(rest)
+      }
+  }
+
 runRejectFilesLoop: (
   PreludeSnapshot,
   String,
@@ -135,7 +159,9 @@ runRejectFilesLoop <- (snap, dir, entries, acc, io) =>
         runRejectFilesLoop(snap, dir, rest, acc, io)
       else
         let full = dir + "/" + name in
+        let expFull = dir + "/" + Strings.replace(name, ".ctm", ".expected") in
         let @{ res = result, io1 = io } = os.readFile(full, io) in
+        let @{ expRes = result, io2 = io } = os.readFile(expFull, io1) in
         match (res) {
           @Err(_) =>
             runRejectFilesLoop(
@@ -143,19 +169,63 @@ runRejectFilesLoop <- (snap, dir, entries, acc, io) =>
               dir,
               rest,
               { ...acc, failures = ["read failed: " + full, ...acc.failures] },
-              io1
+              io2
             ),
           @Ok(src) =>
-            let acc2: ConformanceAcc = match (
-              elaborateSourceProgram(snap, src, "conf_reject_" + name)
-            ) {
-              @Err(_) => { ...acc, count = acc.count + 1 },
-              @Ok(_) => {
-                count = acc.count + 1,
-                failures = ["REJECT ACCEPTED " + name, ...acc.failures]
-              }
-            } in
-            runRejectFilesLoop(snap, dir, rest, acc2, io1)
+            match (expRes) {
+              @Err(_) =>
+                runRejectFilesLoop(
+                  snap,
+                  dir,
+                  rest,
+                  {
+                    ...acc,
+                    failures = ["read failed: " + expFull, ...acc.failures]
+                  },
+                  io2
+                ),
+              @Ok(expTxt) =>
+                let acc2: ConformanceAcc = match (
+                  parseExpectedCodeLoop(Strings.lines(expTxt))
+                ) {
+                  @None => {
+                    count = acc.count + 1,
+                    failures = [
+                      "MISSING EXPECTED CODE " + expFull,
+                      ...acc.failures
+                    ]
+                  },
+                  @Some(expectedCode) =>
+                    match (
+                      elaborateSourceProgram(snap, src, "conf_reject_" + name)
+                    ) {
+                      @Err(d) =>
+                        if d.code == expectedCode then
+                          { ...acc, count = acc.count + 1 }
+                        else
+                          {
+                            count = acc.count + 1,
+                            failures = [
+                              "REJECT CODE MISMATCH "
+                                + name
+                                + ": expected "
+                                + expectedCode
+                                + ", got "
+                                + d.code
+                                + " ("
+                                + d.message
+                                + ")",
+                              ...acc.failures
+                            ]
+                          },
+                      @Ok(_) => {
+                        count = acc.count + 1,
+                        failures = ["REJECT ACCEPTED " + name, ...acc.failures]
+                      }
+                    }
+                } in
+                runRejectFilesLoop(snap, dir, rest, acc2, io2)
+            }
         }
   }
 
@@ -257,6 +327,16 @@ tests: List(Test) = [
                           "not-total",
                           "loop: total (Nat -> Nat)\n"
                             + "loop <- n => loop(n)\n"
+                        ),
+                        expectReject(
+                          snap,
+                          "total_sct_off_diagonal_reject",
+                          "not-total",
+                          "f: total ((Nat, Nat) -> Nat)\n"
+                            + "f <- (x, y) => match (x) {\n"
+                            + "  @Z => y,\n"
+                            + "  @S(k) => f(S(k), k)\n"
+                            + "}\n"
                         ),
                         expectReject(
                           snap,

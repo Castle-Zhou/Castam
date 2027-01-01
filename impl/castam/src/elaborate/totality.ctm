@@ -2275,14 +2275,19 @@ eqMatrix <- (a, b) =>
       }
   }
 
+totalMatrixDiagonalStrictLoop: (List(List(TotalRel)), Int) -> Bool
+totalMatrixDiagonalStrictLoop <- (rows, idx) =>
+  match (rows) {
+    @[] => False,
+    @[row, ...rest] =>
+      match (listGetInt<TotalRel>(row, idx)) {
+        @Some(@RelLess) => True,
+        _ => totalMatrixDiagonalStrictLoop(rest, idx + 1)
+      }
+  }
+
 totalMatrixStrictP: List(List(TotalRel)) -> Bool
-totalMatrixStrictP = mat =>
-  foldl<List(TotalRel), Bool>(
-    mat,
-    False,
-    (acc, row) =>
-      acc || foldl<TotalRel, Bool>(row, False, (a, r) => a || r == RelLess)
-  )
+totalMatrixStrictP = mat => totalMatrixDiagonalStrictLoop(mat, 0)
 
 SctEntry = { from: String, to: String, matrix: List(List(TotalRel)) }
 
