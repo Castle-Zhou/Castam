@@ -143,13 +143,13 @@
      :definition-path (lsp-workspace-entry-path entry)
      :definition-span name-span)))
 
-(defun lsp-definition->occurrence (definition fallback-path)
+(defun lsp-definition->occurrence (definition fallback-path &optional hit-span)
   (let ((kind (semantic-definition-kind definition))
         (name-span (lsp-definition-name-span definition))
         (path (or (semantic-definition-path definition) fallback-path)))
     (make-semantic-occurrence
      :name (semantic-definition-name definition)
-     :span name-span
+     :span (or hit-span name-span)
      :path path
      :target-kind
      (cond
@@ -164,10 +164,10 @@
 (defun lsp-target-at-position (server analysis source line character
                                &optional path)
   (or (lsp-document-occurrence-at analysis source line character path)
-      (let ((local-def (lsp-document-definition-at
-                        analysis source line character path)))
+      (multiple-value-bind (local-def hit-span)
+          (lsp-document-definition-at analysis source line character path)
         (when local-def
-          (lsp-definition->occurrence local-def path)))
+          (lsp-definition->occurrence local-def path hit-span)))
       (let* ((name (lsp-identifier-under-position source line character))
              (index (lsp-server-workspace server))
              (entries (and name

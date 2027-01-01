@@ -6826,3 +6826,65 @@ nonRecHelper = x => nonRec
          (items (lsp-test-completion-items source 2 24))
          (labels (mapcar (lambda (it) (castam::json-object-get it "label")) items)))
     (is (member "oddHelper" labels :test #'string=))))
+
+(test lsp-hover-on-signature-uses-signature-range
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "prefixSumLoop: Int ->
+  Int
+prefixSumLoop <- n =>
+  if n <= 0 then 0 else prefixSumLoop(n - 1)
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 4)))
+               (lsp-test-request
+                2 "textDocument/prepareRename"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 4)))
+               (lsp-test-request 3 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((hover-resp
+                    (find 1 messages
+                          :key (lambda (m) (castam::json-object-get m "id"))
+                          :test #'equal))
+                  (hover-result (castam::json-object-get hover-resp "result"))
+                  (hover-range (castam::json-object-get hover-result "range"))
+                  (hover-start (castam::json-object-get hover-range "start"))
+                  (rename-resp
+                    (find 2 messages
+                          :key (lambda (m) (castam::json-object-get m "id"))
+                          :test #'equal))
+                  (rename-result (castam::json-object-get rename-resp "result"))
+                  (rename-range (castam::json-object-get rename-result "range"))
+                  (rename-start (castam::json-object-get rename-range "start")))
+             (is (not (null hover-result)))
+             (is (= 0 (castam::json-object-get hover-start "line")))
+             (is (not (null rename-result)))
+             (is (= 0 (castam::json-object-get rename-start "line")))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))

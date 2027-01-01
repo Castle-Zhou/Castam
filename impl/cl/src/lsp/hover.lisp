@@ -300,15 +300,15 @@
                           (or (when entry
                                 (lsp-workspace-entry-documentation entry))
                               special-doc))))
-                (let* ((local-def
-                         (lsp-document-definition-at
-                          analysis source line character
-                          (lsp-document-path document)))
-                       (identifier
-                         (or (and local-def
-                                  (semantic-definition-name local-def))
-                             (lsp-identifier-under-position
-                              source line character))))
+                (multiple-value-bind (local-def local-def-hit-span)
+                    (lsp-document-definition-at
+                     analysis source line character
+                     (lsp-document-path document))
+                  (let ((identifier
+                          (or (and local-def
+                                   (semantic-definition-name local-def))
+                              (lsp-identifier-under-position
+                               source line character))))
                   (when identifier
                     (let* ((module-name
                              (lsp-document-module-name document))
@@ -378,8 +378,9 @@
                                                            identifier
                                                            expanded))))))))))
                            (setf name identifier
-                                 range-span (when local-def
-                                              (lsp-definition-name-span local-def))
+                                 range-span (or local-def-hit-span
+                                                (when local-def
+                                                  (lsp-definition-name-span local-def)))
                                  type-text
                                  (when sig-core
                                    (lsp-format-core-signature
@@ -404,7 +405,8 @@
                         (local-def
                          (let ((sig-core (semantic-definition-signature local-def)))
                            (setf name identifier
-                                 range-span (lsp-definition-name-span local-def)
+                                 range-span (or local-def-hit-span
+                                                (lsp-definition-name-span local-def))
                                  type-text
                                  (when sig-core
                                    (lsp-format-core-signature
@@ -414,7 +416,7 @@
                                         :constructor)))
                                  documentation
                                  (semantic-definition-documentation
-                                  local-def)))))))))
+                                  local-def))))))))))
             (when (or (null name) (null documentation))
               (multiple-value-bind (mod-name mod-doc mod-span)
                   (lsp-hover-module-doc-at-position
