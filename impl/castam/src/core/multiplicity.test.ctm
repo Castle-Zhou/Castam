@@ -59,9 +59,6 @@ import impl "core/ast"
   unrestrictedInterfaceId,
   mcCombine,
   mcJoin,
-  makeMcState,
-  emptyMcContext,
-  mcAnalyze,
   checkCoreDefinitionMultiplicity,
   unrestrictedTypeP
 } = import("core/multiplicity")
@@ -1162,6 +1159,66 @@ testOuterScopeCaseResultAndRecGroup: Test = test(
         None
       )
     ) in
+    let linParamClosureTy = PiGroup(
+      [mkB("y", intTy, Linear)],
+      intTy,
+      True,
+      Default,
+      Linear,
+      None
+    ) in
+    let caseOuterResultUnusedDef = mkFnDef(
+      "t:caseOuterResultUnused",
+      PiGroup(
+        [mkB("b", boxChoice, Default), mkB("linX", intTy, Linear)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("b", boxChoice, Default), mkB("linX", intTy, Linear)],
+        Let(
+          mkB("LinFn", typeZero, Erased),
+          linParamClosureTy,
+          AppGroup(
+            Case(
+              Var(2, None),
+              boxChoice,
+              Var(0, None),
+              None,
+              [
+                {
+                  constructorName = "MkBox",
+                  constructorUniqueId = Some("test:IntBox:MkBox"),
+                  binders = [mkB("n", intTy, Default)],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(
+                    LamGroup(
+                      [mkB("y", intTy, Linear)],
+                      AppGroup(
+                        Global("test:consumeLinInt", None),
+                        [Var(3, None)],
+                        None
+                      ),
+                      None
+                    )
+                  ),
+                  span = None
+                }
+              ],
+              None
+            ),
+            [Literal(IntVal(1), None)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    ) in
     expectAll([
       expectOkResult(
         checkCoreDefinitionMultiplicity(
@@ -1169,6 +1226,13 @@ testOuterScopeCaseResultAndRecGroup: Test = test(
           caseOuterResultDef,
           Some(inferCore)
         )
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, caseOuterResultDef, None)
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, caseOuterResultUnusedDef, None),
+        "linear-unused"
       ),
       expectErrCode(
         checkCoreDefinitionMultiplicity(
