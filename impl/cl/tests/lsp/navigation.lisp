@@ -6888,3 +6888,149 @@ prefixSumLoop <- n =>
              (is (= 0 (castam::json-object-get rename-start "line")))))
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
+
+(test lsp-hover-generic-call-shows-instantiated-and-expanded
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "id: <A: Type>(A) -> A = <A>(x) => x
+nums: List(Int) = [1, 2]
+xs: List(String) = map(nums, x => show(x))
+n: Int = id<Int>(42)
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 2 "character" 20)))
+               (lsp-test-request
+                2 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 3 "character" 10)))
+               (lsp-test-request 3 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (let* ((map-resp
+                    (find 1 messages
+                          :key (lambda (m) (castam::json-object-get m "id"))
+                          :test #'equal))
+                  (map-val
+                    (castam::json-object-get
+                     (castam::json-object-get
+                      (castam::json-object-get map-resp "result")
+                      "contents")
+                     "value"))
+                  (id-resp
+                    (find 2 messages
+                          :key (lambda (m) (castam::json-object-get m "id"))
+                          :test #'equal))
+                  (id-val
+                    (castam::json-object-get
+                     (castam::json-object-get
+                      (castam::json-object-get id-resp "result")
+                      "contents")
+                     "value")))
+             (is (stringp map-val))
+             (is (search "map: (List(Int), Int -> String) -> List(String)" map-val))
+             (is (search "Expanded:" map-val))
+             (is (search "<A: Type, B: Type>" map-val))
+             (is (stringp id-val))
+             (is (search "id: Int -> Int" id-val))
+             (is (search "Expanded:" id-val))
+             (is (search "id: <A: Type>(A) -> A" id-val))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
+(test lsp-hover-ignores-string-and-comment-literals
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "// map in line comment
+/* map in block comment */
+f: String -> Int = s =>
+  match (s) {
+    \"std:map\" => 1,
+    _ => 0
+  }
+"))
+    (unwind-protect
+         (multiple-value-bind (code messages error-output)
+             (lsp-test-run-server
+              server
+              (list
+               (lsp-test-notification
+                "textDocument/didOpen"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object
+                  "uri" uri
+                  "version" 1
+                  "text" source)))
+               (lsp-test-request
+                1 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 0 "character" 4)))
+               (lsp-test-request
+                2 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 1 "character" 4)))
+               (lsp-test-request
+                3 "textDocument/hover"
+                (castam::lsp-json-object
+                 "textDocument"
+                 (castam::lsp-json-object "uri" uri)
+                 "position" (castam::lsp-json-object
+                             "line" 4 "character" 10)))
+               (lsp-test-request 4 "shutdown")
+               (lsp-test-notification "exit")))
+           (declare (ignore code))
+           (is (equal "" error-output))
+           (dolist (id '(1 2 3))
+             (let* ((resp (find id messages
+                                :key (lambda (m) (castam::json-object-get m "id"))
+                                :test #'equal))
+                    (res (castam::json-object-get resp "result")))
+               (is (eq :null res)))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore)))
+  ;; Duplicate outer multiplicity on linear PiGroup binder must not print "linear linear"
+  (let* ((linear-fn (castam::make-core-pi-group
+                     :binders (list (castam::make-core-binder
+                                     :name "x"
+                                     :type (castam::make-core-global :id "std:Int")
+                                     :multiplicity :default
+                                     :visibility :explicit))
+                     :result (castam::make-core-global :id "std:Int")
+                     :multiplicity :linear
+                     :result-multiplicity :default))
+         (formatted (castam::repl-format-doc-string
+                     (castam::repl-annotated-type-doc linear-fn :linear))))
+    (is (not (search "linear linear" formatted)))
+    (is (search "linear (" formatted))))

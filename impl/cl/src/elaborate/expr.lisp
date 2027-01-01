@@ -525,14 +525,45 @@
            :origin :implicit-argument))))
     (values meta-core meta-value)))
 
+(defun surface-call-head-span (surface)
+  (cond
+    ((surface-variable-p surface) (surface-span surface))
+    ((surface-projection-p surface) (surface-projection-key-span surface))
+    ((surface-implicit-application-p surface)
+     (surface-call-head-span
+      (surface-implicit-application-function surface)))
+    (t nil)))
+
+(defun update-instantiated-head-occurrence
+    (state occurrences-before function-surface original-type inst-type)
+  (when (and inst-type (not (eq inst-type original-type)))
+    (let ((head-span (surface-call-head-span function-surface)))
+      (when head-span
+        (loop for cursor on (elaboration-state-semantic-occurrences state)
+              until (eq cursor occurrences-before)
+              do (let ((occ (car cursor)))
+                   (when (and (semantic-occurrence-span occ)
+                              (span-equal-p (semantic-occurrence-span occ)
+                                            head-span))
+                     (unless (getf (semantic-occurrence-details occ)
+                                   :original-type)
+                       (setf (semantic-occurrence-details occ)
+                             (append (list :original-type
+                                           (semantic-occurrence-type occ))
+                                     (semantic-occurrence-details occ))))
+                     (setf (semantic-occurrence-type occ) inst-type)
+                     (return))))))))
+
 (defun elaborate-implicit-application-infer (state context node)
   (let* ((global-env (elaboration-state-global-env state))
          (surface-arguments
            (surface-implicit-application-arguments node))
-         (argument-count (length surface-arguments)))
+         (argument-count (length surface-arguments))
+         (function-surface (surface-implicit-application-function node))
+         (occurrences-before
+           (elaboration-state-semantic-occurrences state)))
     (multiple-value-bind (core-function function-type)
-        (elaborate-infer state context
-                         (surface-implicit-application-function node))
+        (elaborate-infer state context function-surface)
       (unless (pi-group-implicit-p function-type)
         (elaborate-fail :not-a-function
                         "implicit application requires an implicit PiGroup"
@@ -594,6 +625,8 @@
                    "too many implicit arguments: expected at most ~D, got ~D"
                    total-user-binders argument-count)
            node))
+        (update-instantiated-head-occurrence
+         state occurrences-before function-surface function-type cur-type)
         (values cur-core cur-type)))))
 
 (defun surface-special-name-free-p (state context name)
@@ -2363,6 +2396,8 @@
         (multiple-value-bind (inst-core inst-type dictionary-metas)
             (instantiate-implicit-pi-groups
              state context core-function function-type (surface-span node))
+          (update-instantiated-head-occurrence
+           state occurrences-before function-surface function-type inst-type)
           (setf core-function inst-core
                 function-type inst-type)
           (unless (sem-pi-group-p function-type)

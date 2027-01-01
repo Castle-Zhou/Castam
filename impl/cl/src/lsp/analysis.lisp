@@ -770,16 +770,82 @@
 (defun lsp-trim-token-dots (string)
   (string-trim "." string))
 
+(defun lsp-index-in-string-or-comment-p (source index)
+  (let ((len (length source))
+        (i 0)
+        (state :code)
+        (block-depth 0))
+    (loop while (and (< i index) (< i len))
+          do (let ((ch (char source i))
+                   (next (when (< (1+ i) len) (char source (1+ i)))))
+               (ecase state
+                 (:code
+                  (cond
+                    ((char= ch #\")
+                     (setf state :string)
+                     (incf i))
+                    ((char= ch #\')
+                     (setf state :char)
+                     (incf i))
+                    ((and (char= ch #\/) (eql next #\/))
+                     (setf state :line-comment)
+                     (incf i 2))
+                    ((and (char= ch #\/) (eql next #\*))
+                     (setf state :block-comment
+                           block-depth 1)
+                     (incf i 2))
+                    (t
+                     (incf i))))
+                 (:string
+                  (cond
+                    ((char= ch #\\)
+                     (incf i 2))
+                    ((char= ch #\")
+                     (setf state :code)
+                     (incf i))
+                    (t
+                     (incf i))))
+                 (:char
+                  (cond
+                    ((char= ch #\\)
+                     (incf i 2))
+                    ((char= ch #\')
+                     (setf state :code)
+                     (incf i))
+                    (t
+                     (incf i))))
+                 (:line-comment
+                  (if (char= ch #\Newline)
+                      (setf state :code))
+                  (incf i))
+                 (:block-comment
+                  (cond
+                    ((and (char= ch #\/) (eql next #\*))
+                     (incf block-depth)
+                     (incf i 2))
+                    ((and (char= ch #\*) (eql next #\/))
+                     (decf block-depth)
+                     (when (<= block-depth 0)
+                       (setf state :code
+                             block-depth 0))
+                     (incf i 2))
+                    (t
+                     (incf i)))))))
+    (not (eq state :code))))
+
 (defun lsp-identifier-under-position (source line character)
   (let* ((index (lsp-position-to-char-index source line character))
          (length (length source))
          (position index))
+    (when (lsp-index-in-string-or-comment-p source index)
+      (return-from lsp-identifier-under-position nil))
     (when (and (or (= position length)
                    (not (lsp-token-char-p (char source position))))
                (> position 0)
                (lsp-token-char-p (char source (1- position))))
       (decf position))
     (when (and (< position length)
+               (not (lsp-index-in-string-or-comment-p source position))
                (lsp-token-char-p (char source position)))
       (let ((start position)
             (end (1+ position)))

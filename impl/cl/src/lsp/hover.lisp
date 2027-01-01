@@ -240,6 +240,18 @@
                        (module-name (lsp-document-module-name document))
                        (display-type
                          (lsp-format-occurrence-type occurrence module-name))
+                       (original-type
+                         (getf (semantic-occurrence-details occurrence)
+                               :original-type))
+                       (original-type-text
+                         (when original-type
+                           (lsp-format-semantic-type
+                            original-type
+                            module-name
+                            :multiplicity
+                            (semantic-occurrence-multiplicity occurrence)
+                            :context-binders
+                            (semantic-occurrence-context-binders occurrence))))
                        (expanded-type
                          (when (lsp-semantic-type-alias-expandable-p
                                 (semantic-occurrence-type occurrence))
@@ -289,6 +301,10 @@
                              occurrence-newtype-expansion)
                             (entry-newtype-expansion
                              entry-newtype-expansion)
+                            ((and original-type-text
+                                  (not (equal display-type original-type-text)))
+                             (list (format nil "~A: ~A"
+                                           occurrence-name original-type-text)))
                             ((and display-type expanded-type
                                   (not (equal display-type expanded-type)))
                              (list (format nil "~A: ~A"

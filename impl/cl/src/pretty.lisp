@@ -341,8 +341,16 @@
         (if expand doc (fgroup doc)))))
 
 (defun repl-annotated-type-doc (term multiplicity)
-  (fconcat (ftext (repl-multiplicity-prefix multiplicity))
-           (repl-core-term-doc term)))
+  (let ((inner-mult
+          (cond
+            ((core-multiplicity-p term) (core-multiplicity-kind term))
+            ((core-pi-group-p term) (core-pi-group-multiplicity term))
+            (t :default))))
+    (if (and (not (eq multiplicity :default))
+             (eq multiplicity inner-mult))
+        (repl-core-term-doc term)
+        (fconcat (ftext (repl-multiplicity-prefix multiplicity))
+                 (repl-core-term-doc term)))))
 
 (defun core-term-mentions-var-p (term target-index)
   (when term
