@@ -1,0 +1,850 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+M = import("std:map")
+Strings = import("std:string")
+import impl "frontend/span"
+@{
+  FrontFfiDescriptor = FfiDescriptor,
+  FfiOracleBinding
+} = import("frontend/ffi")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  RecEntry,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  makeBinder,
+  makeEqualTypeApplication,
+  setGlobalDef
+} = import("core/ast")
+import impl "core/ast"
+@{ standardCoreEnv } = import("core/builtins")
+@{ makeEvalCtx } = import("core/value")
+@{ evalCore } = import("core/nbe")
+@{
+  EntryKind,
+  MultHint,
+  ReprHint,
+  CtorTag,
+  ChoicePrimKind,
+  LayoutDef,
+  OracleDesc,
+  ErasedLitVal,
+  ErasedTerm,
+  ErasedProgram
+} = import("erased/ast")
+@{ decodeErasedSource } = import("erased/decode")
+import impl "erased/decode"
+@{ Sexpr } = import("utils/sexpr")
+@{
+  ErasedCoreDef,
+  runtimeModuleFromId,
+  eraseDisplayOwnerId,
+  eraseChoiceConstructorTag,
+  eraseCoreDefinition,
+  eraseProgram
+} = import("erase/erase")
+@{
+  buildSignatureHint,
+  collectLayouts,
+  buildFfiSexprs,
+  collectOracles,
+  entryTypeKind,
+  buildErasedProgram
+} = import("erase/layout")
+@{
+  erasedTermToSexpr,
+  renderErasedSexpr,
+  exportErasedProgramToString
+} = import("erase/export")
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+natTy: CoreTerm = Global("std:Nat", None)
+
+finTy: CoreTerm = AppGroup(
+  Global("std:Fin", None),
+  [Global("std:Z", None)],
+  None
+)
+
+mkDef: (String, CoreDefKind, CoreTerm, Maybe(CoreTerm), Multiplicity) -> CoreDef
+mkDef = (id, kind, sig, body, mult) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = body,
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = mult,
+  unrestrictedP = False,
+  runtimeRepresentation = ReprNone,
+  mutualGroupId = None,
+  span = None
+}
+
+mkCtorSpec: (String, Maybe(String), List(CoreTerm)) -> ConstructorSpec
+mkCtorSpec = (name, uid, payloads) => {
+  name = name,
+  uniqueId = uid,
+  payloadTypes = payloads,
+  payloadMultiplicities = [],
+  payloadNames = [],
+  proofBinders = [],
+  span = None
+}
+
+addOsStateEnv: () -> GlobalEnv
+addOsStateEnv = () =>
+  let base = standardCoreEnv() in
+  let osStateChoice = Choice(
+    Some("std:OSState"),
+    [
+      mkCtorSpec("Ready", Some("std:OSState:ctor:Ready"), []),
+      mkCtorSpec("Running", Some("std:OSState:ctor:Running"), []),
+      mkCtorSpec("Done", Some("std:OSState:ctor:Done"), [])
+    ],
+    None
+  ) in
+  let osStateDef = mkDef(
+    "std:OSState",
+    DefNominal,
+    typeZero,
+    Some(osStateChoice),
+    Default
+  ) in
+  let finChoice = Choice(
+    Some("std:Fin"),
+    [
+      mkCtorSpec("FZ", Some("std:Fin:ctor:FZ"), []),
+      mkCtorSpec("FS", Some("std:Fin:ctor:FS"), [Global("std:Fin", None)])
+    ],
+    None
+  ) in
+  let finDef = mkDef(
+    "std:Fin",
+    DefInductive,
+    PiGroup(
+      [makeBinder(Some("n"), natTy, Erased, Explicit, NoneRole, None)],
+      typeZero,
+      True,
+      Default,
+      Default,
+      None
+    ),
+    Some(
+      LamGroup(
+        [makeBinder(Some("n"), natTy, Erased, Explicit, NoneRole, None)],
+        finChoice,
+        None
+      )
+    ),
+    Default
+  ) in
+  setGlobalDef(setGlobalDef(base, osStateDef), finDef)
+
+ctorTagStr: CtorTag -> String
+ctorTagStr =
+  @IntTag(n) => "IntTag(" + show(n) + ")"
+  <| @StrTag(s) => "StrTag(" + s + ")"
+  <| @UnitTag => "UnitTag"
+
+tests: List(Test) = [
+  suite(
+    "erase/erase",
+    [
+      test(
+        "constructor tag assignment (StrTag / UnitTag / IntTag)",
+        () =>
+          let uniqueSpec = mkCtorSpec("True", Some("std:True"), []) in
+          let singleSpec = mkCtorSpec("MkBox", None, [intTy]) in
+          let cZebra = mkCtorSpec("Zebra", None, []) in
+          let cAlpha = mkCtorSpec("Alpha", None, []) in
+          let cMid = mkCtorSpec("Mid", None, []) in
+          let multiSpecs = [cZebra, cAlpha, cMid] in
+          expectAll([
+            expectEq<String>(
+              ctorTagStr(eraseChoiceConstructorTag([uniqueSpec], uniqueSpec)),
+              "StrTag(std:True)"
+            ),
+            expectEq<String>(
+              ctorTagStr(eraseChoiceConstructorTag([singleSpec], singleSpec)),
+              "UnitTag"
+            ),
+            expectEq<String>(
+              ctorTagStr(eraseChoiceConstructorTag(multiSpecs, cAlpha)),
+              "IntTag(0)"
+            ),
+            expectEq<String>(
+              ctorTagStr(eraseChoiceConstructorTag(multiSpecs, cMid)),
+              "IntTag(1)"
+            ),
+            expectEq<String>(
+              ctorTagStr(eraseChoiceConstructorTag(multiSpecs, cZebra)),
+              "IntTag(2)"
+            )
+          ])
+      ),
+      test(
+        "Nat and Fin literal folding",
+        () =>
+          let env = addOsStateEnv() in
+          let natZ = Constructor(
+            natTy,
+            "Z",
+            Some("std:Nat:ctor:Z"),
+            [],
+            None
+          ) in
+          let nat2 = Constructor(
+            natTy,
+            "S",
+            Some("std:Nat:ctor:S"),
+            [Constructor(natTy, "S", Some("std:Nat:ctor:S"), [natZ], None)],
+            None
+          ) in
+          let natDef = mkDef("m:two", DefAlias, natTy, Some(nat2), Default) in
+          let finFZ = Constructor(
+            finTy,
+            "FZ",
+            Some("std:Fin:ctor:FZ"),
+            [],
+            None
+          ) in
+          let fin2 = Constructor(
+            finTy,
+            "FS",
+            Some("std:Fin:ctor:FS"),
+            [Constructor(finTy, "FS", Some("std:Fin:ctor:FS"), [finFZ], None)],
+            None
+          ) in
+          let finDef = mkDef("m:f2", DefAlias, finTy, Some(fin2), Default) in
+          let ctx0 = makeEvalCtx(env) in
+          match (eraseCoreDefinition(ctx0, natDef)) {
+            @Err(e) => fail("nat erase failed: " + show(e)),
+            @Ok(r1) =>
+              match (r1.value) {
+                @None => fail("expected Some for natDef"),
+                @Some(enat) =>
+                  match (eraseCoreDefinition(r1.ctx, finDef)) {
+                    @Err(e) => fail("fin erase failed: " + show(e)),
+                    @Ok(r2) =>
+                      match (r2.value) {
+                        @None => fail("expected Some for finDef"),
+                        @Some(efin) =>
+                          expectAll([
+                            expectEq<String>(
+                              renderErasedSexpr(erasedTermToSexpr(enat.body)),
+                              "(:literal :nat (:scalar 2))"
+                            ),
+                            expectEq<String>(
+                              renderErasedSexpr(erasedTermToSexpr(efin.body)),
+                              "(:literal :fin (:scalar 2))"
+                            )
+                          ])
+                      }
+                  }
+              }
+          }
+      ),
+      test(
+        "ERelease placement for unused affine/linear binders and ELet",
+        () =>
+          let env = standardCoreEnv() in
+          let b0 = makeBinder(
+            Some("a"),
+            intTy,
+            Affine,
+            Explicit,
+            NoneRole,
+            None
+          ) in
+          let b1 = makeBinder(
+            Some("t"),
+            typeZero,
+            Erased,
+            Implicit,
+            NoneRole,
+            None
+          ) in
+          let b2 = makeBinder(
+            Some("x"),
+            intTy,
+            Default,
+            Explicit,
+            NoneRole,
+            None
+          ) in
+          let sig = PiGroup(
+            [b0, b1, b2],
+            intTy,
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let letB = makeBinder(
+            Some("u"),
+            intTy,
+            Linear,
+            Explicit,
+            NoneRole,
+            None
+          ) in
+          let body = LamGroup(
+            [b0, b1, b2],
+            Let(letB, Literal(IntVal(7), None), Var(1, None), None),
+            None
+          ) in
+          let def = mkDef(
+            "m:dropAffine",
+            DefFunction,
+            sig,
+            Some(body),
+            Default
+          ) in
+          match (eraseCoreDefinition(makeEvalCtx(env), def)) {
+            @Err(e) => fail("erase failed: " + show(e)),
+            @Ok(r) =>
+              match (r.value) {
+                @None => fail("expected erased def"),
+                @Some(edef) =>
+                  let rendered = renderErasedSexpr(
+                    erasedTermToSexpr(edef.body)
+                  ) in
+                  expectAll([
+                    expectTrue(Strings.contains(rendered, "(:release 1 ")),
+                    expectTrue(Strings.contains(rendered, "(:let \"u\" t "))
+                  ])
+              }
+          }
+      ),
+      test(
+        "implicitWrapper flag when lambda has only erased params",
+        () =>
+          let env = standardCoreEnv() in
+          let bT = makeBinder(
+            Some("A"),
+            typeZero,
+            Erased,
+            Implicit,
+            NoneRole,
+            None
+          ) in
+          let sig = PiGroup([bT], intTy, True, Default, Default, None) in
+          let body = LamGroup([bT], Literal(IntVal(42), None), None) in
+          let def = mkDef(
+            "m:polyConst",
+            DefFunction,
+            sig,
+            Some(body),
+            Default
+          ) in
+          match (eraseCoreDefinition(makeEvalCtx(env), def)) {
+            @Err(e) => fail("erase failed: " + show(e)),
+            @Ok(r) =>
+              match (r.value) {
+                @None => fail("expected erased def"),
+                @Some(edef) =>
+                  match (edef.body) {
+                    @ELam(_, params, wfStep, impWrap, _) =>
+                      expectAll([
+                        expectEq<Int>(listLenInt<Maybe(String)>(params), 0),
+                        expectFalse(wfStep),
+                        expectTrue(impWrap)
+                      ]),
+                    _ => fail("expected ELam")
+                  }
+              }
+          }
+      ),
+      test(
+        "$instance display owner id rewrite",
+        () =>
+          let sig = PiGroup(
+            [makeBinder(Some("A"), typeZero, Erased, Implicit, NoneRole, None)],
+            AppGroup(
+              Global("std:Show", None),
+              [AppGroup(Global("std:List", None), [Var(0, None)], None)],
+              None
+            ),
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let instDef = mkDef(
+            "m:$instance$0",
+            DefAlias,
+            sig,
+            Some(Literal(IntVal(0), None)),
+            Default
+          ) in
+          let normalDef = mkDef(
+            "m:foo",
+            DefAlias,
+            intTy,
+            Some(Literal(IntVal(1), None)),
+            Default
+          ) in
+          expectAll([
+            expectEq<String>(eraseDisplayOwnerId(instDef), "Show(List(_))"),
+            expectEq<String>(eraseDisplayOwnerId(normalDef), "m:foo"),
+            expectEq<Maybe(String)>(
+              runtimeModuleFromId(Some("std:Nat:ctor:Z")),
+              Some("std")
+            )
+          ])
+      ),
+      test(
+        "EWfRec sets wfStep=True on step lambda",
+        () =>
+          let env = standardCoreEnv() in
+          let relLam = LamGroup(
+            [
+              makeBinder(Some("x"), intTy, Default, Explicit, NoneRole, None),
+              makeBinder(Some("y"), intTy, Default, Explicit, NoneRole, None)
+            ],
+            typeZero,
+            None
+          ) in
+          let accTy = CoreAcc(
+            [intTy],
+            relLam,
+            [Literal(IntVal(0), None)],
+            None
+          ) in
+          let accB = makeBinder(
+            Some("ev"),
+            accTy,
+            Erased,
+            Explicit,
+            NoneRole,
+            None
+          ) in
+          let stepLam = LamGroup(
+            [
+              makeBinder(Some("n"), intTy, Default, Explicit, NoneRole, None),
+              makeBinder(
+                Some("rec"),
+                PiGroup(
+                  [
+                    makeBinder(
+                      Some("m"),
+                      intTy,
+                      Default,
+                      Explicit,
+                      NoneRole,
+                      None
+                    )
+                  ],
+                  intTy,
+                  True,
+                  Default,
+                  Default,
+                  None
+                ),
+                Default,
+                Explicit,
+                NoneRole,
+                None
+              )
+            ],
+            Var(1, None),
+            None
+          ) in
+          let wfTerm = WfRec(
+            Var(0, None),
+            stepLam,
+            [Literal(IntVal(3), None)],
+            None
+          ) in
+          let sig = PiGroup([accB], intTy, True, Default, Default, None) in
+          let def = mkDef(
+            "m:wfDemo",
+            DefFunction,
+            sig,
+            Some(LamGroup([accB], wfTerm, None)),
+            Default
+          ) in
+          match (eraseCoreDefinition(makeEvalCtx(env), def)) {
+            @Err(e) => fail("wfRec erase failed: " + show(e)),
+            @Ok(r) =>
+              match (r.value) {
+                @None => fail("expected erased wfRec def"),
+                @Some(edef) =>
+                  match (edef.body) {
+                    @ELam(_, _, _, _, @EWfRec(_, step, args)) =>
+                      match (step) {
+                        @ELam(_, params, wfStep, impWrap, _) =>
+                          expectAll([
+                            expectTrue(wfStep),
+                            expectFalse(impWrap),
+                            expectEq<Int>(listLenInt<Maybe(String)>(params), 2),
+                            expectEq<Int>(listLenInt<ErasedTerm>(args), 1)
+                          ]),
+                        _ => fail("expected ELam as EWfRec.step")
+                      },
+                    _ => fail("expected ELam wrapping EWfRec")
+                  }
+              }
+          }
+      ),
+      test(
+        "ERecGroup drops erased and type-level entries while keeping runtime entries",
+        () =>
+          let env = standardCoreEnv() in
+          let typeEntry: RecEntry = {
+            name = "T",
+            type = typeZero,
+            body = intTy,
+            span = None
+          } in
+          let valEntry: RecEntry = {
+            name = "f",
+            type = PiGroup(
+              [makeBinder(Some("x"), intTy, Default, Explicit, NoneRole, None)],
+              intTy,
+              True,
+              Default,
+              Default,
+              None
+            ),
+            body = LamGroup(
+              [makeBinder(Some("x"), intTy, Default, Explicit, NoneRole, None)],
+              Var(0, None),
+              None
+            ),
+            span = None
+          } in
+          let grp = RecGroup([typeEntry, valEntry], None) in
+          let sig = RecordType(
+            [
+              {
+                name = "T",
+                type = typeZero,
+                multiplicity = Erased,
+                span = None
+              },
+              {
+                name = "f",
+                type = valEntry.type,
+                multiplicity = Default,
+                span = None
+              }
+            ],
+            None
+          ) in
+          let def = mkDef("m:recDemo", DefAlias, sig, Some(grp), Default) in
+          match (eraseCoreDefinition(makeEvalCtx(env), def)) {
+            @Err(e) => fail("recGroup erase failed: " + show(e)),
+            @Ok(r) =>
+              match (r.value) {
+                @None => fail("expected erased recGroup def"),
+                @Some(edef) =>
+                  match (edef.body) {
+                    @ERecGroup(entries) =>
+                      expectAll([
+                        expectEq<Int>(listLenInt(entries), 1),
+                        match (entries) {
+                          @[e] => expectEq<String>(e.name, "f"),
+                          _ => fail("expected single runtime entry f")
+                        }
+                      ]),
+                    _ => fail("expected ERecGroup")
+                  }
+              }
+          }
+      ),
+      test(
+        "skip oracle, type-level, erased, and proof-returning definitions",
+        () =>
+          let env = standardCoreEnv() in
+          let ctx0 = makeEvalCtx(env) in
+          let oracleDef = mkDef("m:o", DefOracle, intTy, None, Default) in
+          let typeDef = mkDef(
+            "m:T",
+            DefAlias,
+            typeZero,
+            Some(intTy),
+            Default
+          ) in
+          let erasedDef = mkDef(
+            "m:e",
+            DefAlias,
+            intTy,
+            Some(Literal(IntVal(1), None)),
+            Erased
+          ) in
+          let proofSig = makeEqualTypeApplication(
+            intTy,
+            Literal(IntVal(1), None),
+            Literal(IntVal(1), None),
+            None
+          ) in
+          let proofDef = mkDef(
+            "m:p",
+            DefAlias,
+            proofSig,
+            Some(CoreRefl(intTy, Literal(IntVal(1), None), None)),
+            Default
+          ) in
+          match (eraseCoreDefinition(ctx0, oracleDef)) {
+            @Err(e) => fail(show(e)),
+            @Ok(r1) =>
+              match (eraseCoreDefinition(r1.ctx, typeDef)) {
+                @Err(e) => fail(show(e)),
+                @Ok(r2) =>
+                  match (eraseCoreDefinition(r2.ctx, erasedDef)) {
+                    @Err(e) => fail(show(e)),
+                    @Ok(r3) =>
+                      match (eraseCoreDefinition(r3.ctx, proofDef)) {
+                        @Err(e) => fail(show(e)),
+                        @Ok(r4) =>
+                          expectAll([
+                            expectTrue(isNone(r1.value)),
+                            expectTrue(isNone(r2.value)),
+                            expectTrue(isNone(r3.value)),
+                            expectTrue(isNone(r4.value))
+                          ])
+                      }
+                  }
+              }
+          }
+      )
+    ]
+  ),
+  suite(
+    "erase/layout-and-export",
+    [
+      test(
+        "SigHint peels trailing erased-only Pi layers",
+        () =>
+          let env = standardCoreEnv() in
+          let sig = PiGroup(
+            [makeBinder(Some("A"), typeZero, Erased, Implicit, NoneRole, None)],
+            intTy,
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let body = ELam(
+            Some("m:c"),
+            [],
+            False,
+            True,
+            ELiteral(":integer", LitScalarInt(5))
+          ) in
+          let res = buildSignatureHint(makeEvalCtx(env), sig, body) in
+          let isIntRepr = match (res.hint.result) {
+            @ReprInt => True,
+            _ => False
+          } in
+          expectAll([
+            expectEq<Int>(listLenInt(res.hint.params), 0),
+            expectTrue(isIntRepr)
+          ])
+      ),
+      test(
+        "EntryKind distinguishes EntryZero, EntryOSWorld, and invalid arity",
+        () =>
+          let env = addOsStateEnv() in
+          let ctx0 = makeEvalCtx(env) in
+          let zeroSig = PiGroup([], intTy, True, Default, Default, None) in
+          let osWorld = (st: String) =>
+            AppGroup(
+              AppGroup(
+                Global("std:World", None),
+                [Global("std:OSState", None)],
+                None
+              ),
+              [
+                Constructor(
+                  Global("std:OSState", None),
+                  st,
+                  Some("std:OSState:ctor:" + st),
+                  [],
+                  None
+                )
+              ],
+              None
+            ) in
+          let osSig = PiGroup(
+            [
+              makeBinder(
+                Some("w"),
+                osWorld("Ready"),
+                Affine,
+                Explicit,
+                NoneRole,
+                None
+              )
+            ],
+            osWorld("Done"),
+            False,
+            Affine,
+            Default,
+            None
+          ) in
+          let badSig = PiGroup(
+            [makeBinder(Some("x"), intTy, Default, Explicit, NoneRole, None)],
+            intTy,
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          match (evalCore(ctx0, zeroSig, [])) {
+            @Err(e) => fail(show(e)),
+            @Ok(ez) =>
+              let kz = entryTypeKind(ez.ctx, ez.value) in
+              match (evalCore(kz.ctx, osSig, [])) {
+                @Err(e) => fail(show(e)),
+                @Ok(eo) =>
+                  let ko = entryTypeKind(eo.ctx, eo.value) in
+                  match (evalCore(ko.ctx, badSig, [])) {
+                    @Err(e) => fail(show(e)),
+                    @Ok(eb) =>
+                      let kb = entryTypeKind(eb.ctx, eb.value) in
+                      let isZero = match (kz.kind) {
+                        @Some(@EntryZero) => True,
+                        _ => False
+                      } in
+                      let isOs = match (ko.kind) {
+                        @Some(@EntryOSWorld) => True,
+                        _ => False
+                      } in
+                      expectAll([
+                        expectTrue(isZero),
+                        expectTrue(isOs),
+                        expectTrue(isNone(kb.kind))
+                      ])
+                  }
+              }
+          }
+      ),
+      test(
+        "FFI S-exprs with handles excluded from oracles and export->decode round-trip",
+        () =>
+          let env = addOsStateEnv() in
+          let cSqrtDef = mkDef(
+            "math:cSqrt",
+            DefOracle,
+            PiGroup(
+              [
+                makeBinder(
+                  Some("x"),
+                  Global("std:Float", None),
+                  Default,
+                  Explicit,
+                  NoneRole,
+                  None
+                )
+              ],
+              Global("std:Float", None),
+              True,
+              Default,
+              Default,
+              None
+            ),
+            None,
+            Default
+          ) in
+          let mainSig = PiGroup([], intTy, True, Default, Default, None) in
+          let mainBody = LamGroup(
+            [],
+            AppGroup(
+              Global("std:addInt", None),
+              [Literal(IntVal(20), None), Literal(IntVal(22), None)],
+              None
+            ),
+            None
+          ) in
+          let mainDef = mkDef(
+            "main:main",
+            DefFunction,
+            mainSig,
+            Some(mainBody),
+            Default
+          ) in
+          let env2 = setGlobalDef(setGlobalDef(env, cSqrtDef), mainDef) in
+          let checked: CheckedProgram = {
+            definitions = [cSqrtDef, mainDef],
+            globalEnv = env2,
+            runtimeDefinitions = [cSqrtDef, mainDef],
+            oracles = [cSqrtDef]
+          } in
+          let ffiBinding: FfiOracleBinding = {
+            id = "math:cSqrt",
+            library = "libm",
+            libraryName = "m",
+            symbol = "sqrt",
+            abi = "c",
+            purity = "pure",
+            args = [FfiScalarDesc("f64")],
+            result = FfiHandleDesc("OpaqueH"),
+            failure = "none",
+            tokenArgs = [],
+            resultLayout = None
+          } in
+          match (eraseProgram(checked, None)) {
+            @Err(e) => fail("eraseProgram failed: " + show(e)),
+            @Ok(erasedDefs) =>
+              let prog = buildErasedProgram(
+                checked,
+                erasedDefs,
+                [ffiBinding],
+                Some("main:main")
+              ) in
+              let hasFfiInOracles = any<OracleDesc>(
+                prog.oracles,
+                o => o.id == "math:cSqrt"
+              ) in
+              let hasAddIntOracle = any<OracleDesc>(
+                prog.oracles,
+                o => o.id == "std:addInt"
+              ) in
+              let text1 = exportErasedProgramToString(prog) in
+              match (decodeErasedSource(text1)) {
+                @Err(de) => fail("decode round-trip failed: " + de),
+                @Ok(decoded) =>
+                  let text2 = exportErasedProgramToString(decoded) in
+                  expectAll([
+                    expectFalse(hasFfiInOracles),
+                    expectTrue(hasAddIntOracle),
+                    expectEq<Int>(listLenInt<Sexpr>(prog.ffi), 1),
+                    expectTrue(
+                      Strings.contains(text1, "(:handle \"OpaqueH\")")
+                    ),
+                    expectEq<String>(text1, text2)
+                  ])
+              }
+          }
+      )
+    ]
+  )
+]
+
+export { tests }

@@ -1,0 +1,1873 @@
+M = import("std:map")
+Strings = import("std:string")
+@{
+  Span,
+  DiagPhase,
+  Diagnostic,
+  makeDiag,
+  diagWithPath
+} = import("frontend/span")
+@{ parseProgram } = import("frontend/parser")
+@{ FfiOracleBinding, moduleOracleBindings } = import("frontend/ffi")
+@{
+  ProjectConfig,
+  ManifestEvaluator,
+  LibraryContext,
+  ModuleSource,
+  ensureTrailingSlash,
+  stripTrailingSlash,
+  parentDir,
+  baseName,
+  joinPath,
+  dirOfFile,
+  stripCtmSuffix,
+  validLibName,
+  discoverStdRoot,
+  discoverGlobalLibRoots,
+  defaultProjectConfig,
+  defaultManifestEvaluator,
+  loadProjectConfig,
+  makeLibraryContext,
+  makeSimpleLibraryContext,
+  loadModuleGraph
+} = import("frontend/module")
+@{
+  CoreDefKind,
+  Key,
+  CoreTerm,
+  CoreDef,
+  GlobalEnvKey,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  listGetInt,
+  globalEnvKey,
+  lookupCoreDef,
+  globalEnvMember,
+  setGlobalDef
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemVal,
+  GlobalCache,
+  EnvCaches,
+  EvalCtx,
+  makeEvalCtx,
+  makeSemNeutralVar
+} = import("core/value")
+@{ forceSem, evalCore, instantiateRecordFieldType } = import("core/nbe")
+@{ ModuleInterface } = import("elaborate/state")
+@{
+  PreludeSnapshot,
+  ElaborateProgramOut,
+  buildPrimitiveSnapshot,
+  loadPreludeSnapshot,
+  elaborateModuleProgramWithGlobals
+} = import("elaborate/program")
+@{ EntryKind, ErasedProgram } = import("erased/ast")
+@{
+  ErasedDefCache,
+  buildPreludeErasedCache,
+  eraseProgram
+} = import("erase/erase")
+@{ entryTypeKind, buildErasedProgram } = import("erase/layout")
+@{ exportErasedProgramToString } = import("erase/export")
+@{ lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+@{ CirVal } = import("cir/oracle")
+import impl "cir/oracle"
+@{ evalProgramPure } = import("cir/eval")
+
+DriverContext = {
+  stdRoot: String,
+  prelude: PreludeSnapshot,
+  preludeErasedCache: ErasedDefCache,
+  traceModules: Bool
+}
+
+CheckedTarget = {
+  moduleName: String,
+  targetPath: String,
+  checked: CheckedProgram,
+  interface: ModuleInterface,
+  ffiBindings: List(FfiOracleBinding),
+  entryName: Maybe(String),
+  entryId: Maybe(String)
+}
+
+EntryValidation = { entryId: String, entryKind: EntryKind }
+
+driverErr: (String, String, Maybe(Span), Maybe(String)) -> Diagnostic
+driverErr = (code, msg, span, path) =>
+  makeDiag(PhaseModule, code, msg, span, path)
+
+showIoErr: IOError -> String
+showIoErr =
+  @NotFound(s) => "file not found: " + s
+  <| @PermissionDenied(s) => "permission denied: " + s
+  <| @InvalidPath(s) => "invalid path: " + s
+  <| @IoFailure(s) => "I/O failure: " + s
+
+readFileText: (String, affine IO) -> {
+  result: Result(String, Diagnostic),
+  io: affine IO
+}
+readFileText = (path, io) =>
+  let r = os.readFile(path, io) in
+  match (r.result) {
+    @Ok(src) => { result = Ok(src), io = r.io },
+    @Err(err) => {
+      result = Err(driverErr("io-error", showIoErr(err), None, Some(path))),
+      io = r.io
+    }
+  }
+
+pathExists: (String, affine IO) -> { exists: Bool, io: affine IO }
+pathExists = (path, io) =>
+  let r = os.exists(path, io) in
+  match (r.result) {
+    @Ok(b) => { exists = b, io = r.io },
+    @Err(_) => { exists = False, io = r.io }
+  }
+
+isDirectoryPath: (String, affine IO) -> { isDir: Bool, io: affine IO }
+isDirectoryPath = (path, io) =>
+  let r = os.listDir(path, io) in
+  match (r.result) {
+    @Ok(_) => { isDir = True, io = r.io },
+    @Err(_) => { isDir = False, io = r.io }
+  }
+
+initDriverContext: (String, affine IO) -> {
+  result: Result(DriverContext, Diagnostic),
+  io: affine IO
+}
+initDriverContext = (startDir, io) =>
+  let stdRes = discoverStdRoot(startDir, io) in
+  match (stdRes.result) {
+    @Err(e) => { result = Err(e), io = stdRes.io },
+    @Ok(stdRoot) =>
+      let primPath = stdRoot + "primitive.ctm" in
+      let preludePath = stdRoot + "prelude.ctm" in
+      let p1 = readFileText(primPath, stdRes.io) in
+      match (p1.result) {
+        @Err(e) => { result = Err(e), io = p1.io },
+        @Ok(primSrc) =>
+          let p2 = readFileText(preludePath, p1.io) in
+          match (p2.result) {
+            @Err(e) => { result = Err(e), io = p2.io },
+            @Ok(preludeSrc) =>
+              match (loadPreludeSnapshot(primSrc, preludeSrc)) {
+                @Err(e) => { result = Err(e), io = p2.io },
+                @Ok(prelude) =>
+                  match (
+                    buildPreludeErasedCache(
+                      prelude.definitions,
+                      prelude.state.evalCtx.globals
+                    )
+                  ) {
+                    @Err(e) => { result = Err(e), io = p2.io },
+                    @Ok(cache) =>
+                      let traceEnv = os.getEnv("CTM_TRACE_MODULES", p2.io) in
+                      let traceModules = match (traceEnv.result) {
+                        @Some(v) => v != "" && v != "0",
+                        @None => False
+                      } in
+                      {
+                        result = Ok({
+                          stdRoot = stdRoot,
+                          prelude = prelude,
+                          preludeErasedCache = cache,
+                          traceModules = traceModules
+                        }),
+                        io = traceEnv.io
+                      }
+                  }
+              }
+          }
+      }
+  }
+
+mergeUniqueDefsLoop: (List(CoreDef), M.Map(String, Bool), List(CoreDef)) -> {
+  seen: M.Map(String, Bool),
+  revDefs: List(CoreDef)
+}
+mergeUniqueDefsLoop <- (defs, seen, revDefs) =>
+  match (defs) {
+    @[] => { seen = seen, revDefs = revDefs },
+    @[d, ...rest] =>
+      if M.member<String, Bool>(seen, d.id) then
+        mergeUniqueDefsLoop(rest, seen, revDefs)
+      else
+        mergeUniqueDefsLoop(
+          rest,
+          M.insert<String, Bool>(seen, d.id, True),
+          [d, ...revDefs]
+        )
+  }
+
+registerNewDefsIntoGlobals: (GlobalEnv, List(CoreDef)) -> GlobalEnv
+registerNewDefsIntoGlobals <- (env, defs) =>
+  match (defs) {
+    @[] => env,
+    @[d, ...rest] =>
+      if globalEnvMember(env, d.id) then
+        registerNewDefsIntoGlobals(env, rest)
+      else
+        registerNewDefsIntoGlobals(setGlobalDef(env, d), rest)
+  }
+
+buildDepInterfacesMap: (
+  List(String),
+  M.Map(String, ModuleInterface),
+  M.Map(String, ModuleInterface)
+) -> M.Map(String, ModuleInterface)
+buildDepInterfacesMap <- (deps, allIfaces, acc) =>
+  match (deps) {
+    @[] => acc,
+    @[dep, ...rest] =>
+      let nextAcc = match (M.lookup<String, ModuleInterface>(allIfaces, dep)) {
+        @Some(iface) => M.insert<String, ModuleInterface>(acc, dep, iface),
+        @None => acc
+      } in
+      buildDepInterfacesMap(rest, allIfaces, nextAcc)
+  }
+
+ModuleOrderOut = {
+  targetName: String,
+  targetPath: String,
+  checked: CheckedProgram,
+  interface: ModuleInterface,
+  ffiBindings: List(FfiOracleBinding)
+}
+
+ModuleOrderStepState = {
+  interfaces: M.Map(String, ModuleInterface),
+  seenPriorIds: M.Map(String, Bool),
+  revPriorDefs: List(CoreDef),
+  accumGlobals: GlobalEnv,
+  accumEnvCaches: EnvCaches,
+  nextRecGroupId: Int,
+  nextLazyId: Int,
+  ffiBindings: List(FfiOracleBinding),
+  lastOutOpt: Maybe(ElaborateProgramOut),
+  lastModOpt: Maybe(ModuleSource)
+}
+
+initModuleOrderStepState: DriverContext -> ModuleOrderStepState
+initModuleOrderStepState = driverCtx =>
+  let initIfaces = M.insert<String, ModuleInterface>(
+    M.empty<String, ModuleInterface>(),
+    "std:primitive",
+    driverCtx.prelude.primitiveInterface
+  ) in
+  let preludeCtx = driverCtx.prelude.state.evalCtx in
+  let initCaches = M.insert<GlobalEnvKey, GlobalCache>(
+    preludeCtx.envCaches,
+    globalEnvKey(preludeCtx.globals),
+    preludeCtx.globalCache
+  ) in
+  {
+    interfaces = initIfaces,
+    seenPriorIds = M.empty<String, Bool>(),
+    revPriorDefs = [],
+    accumGlobals = preludeCtx.globals,
+    accumEnvCaches = initCaches,
+    nextRecGroupId = preludeCtx.nextRecGroupId,
+    nextLazyId = preludeCtx.nextLazyId,
+    ffiBindings = [],
+    lastOutOpt = None,
+    lastModOpt = None
+  }
+
+finishModuleOrderStepState: (DriverContext, ModuleOrderStepState) ->
+  Result(ModuleOrderOut, Diagnostic)
+finishModuleOrderStepState = (driverCtx, st) =>
+  match (st.lastOutOpt) {
+    @None =>
+      Err(
+        driverErr("empty-module-graph", "no modules were loaded", None, None)
+      ),
+    @Some(lastOut) =>
+      let modName = match (st.lastModOpt) {
+        @Some(m) => m.name,
+        @None => "main"
+      } in
+      let modPath = match (st.lastModOpt) {
+        @Some(m) =>
+          match (m.path) {
+            @Some(p) => p,
+            @None =>
+              match (m.declarationPath) {
+                @Some(dp) => dp,
+                @None => modName
+              }
+          },
+        @None => modName
+      } in
+      let priorDefs = reverse<CoreDef>(st.revPriorDefs) in
+      let runtimeDefs = appendList<CoreDef>(
+        driverCtx.prelude.definitions,
+        priorDefs
+      ) in
+      let oracles = filter<CoreDef>(runtimeDefs, d => d.kind == DefOracle) in
+      let checked: CheckedProgram = {
+        definitions = lastOut.definitions,
+        globalEnv = lastOut.state.evalCtx.globals,
+        runtimeDefinitions = runtimeDefs,
+        oracles = oracles
+      } in
+      Ok({
+        targetName = modName,
+        targetPath = modPath,
+        checked = checked,
+        interface = lastOut.moduleInterface,
+        ffiBindings = st.ffiBindings
+      })
+  }
+
+elaborateOneModuleStep: (DriverContext, ModuleSource, ModuleOrderStepState) ->
+  Result(ModuleOrderStepState, Diagnostic)
+elaborateOneModuleStep = (driverCtx, modSrc, st) =>
+  let depIfaces = buildDepInterfacesMap(
+    modSrc.dependencies,
+    st.interfaces,
+    M.empty<String, ModuleInterface>()
+  ) in
+  let diagPath = match (modSrc.path) {
+    @Some(p) => Some(p),
+    @None => modSrc.declarationPath
+  } in
+  match (
+    elaborateModuleProgramWithGlobals(
+      driverCtx.prelude,
+      modSrc.surface,
+      modSrc.name,
+      depIfaces,
+      modSrc.dependencyMap,
+      st.accumGlobals,
+      st.accumEnvCaches,
+      st.nextRecGroupId,
+      st.nextLazyId,
+      modSrc.declarations,
+      modSrc.declarationStandalone,
+      modSrc.ffiManifest,
+      modSrc.oracles
+    )
+  ) {
+    @Err(e) =>
+      match (diagPath) {
+        @Some(p) => Err(diagWithPath(e, p)),
+        @None => Err(e)
+      },
+    @Ok(out) =>
+      let nextIfaces = M.insert<String, ModuleInterface>(
+        st.interfaces,
+        modSrc.name,
+        out.moduleInterface
+      ) in
+      let mergedPrior = mergeUniqueDefsLoop(
+        out.definitions,
+        st.seenPriorIds,
+        st.revPriorDefs
+      ) in
+      let nextAccumGlobals = registerNewDefsIntoGlobals(
+        st.accumGlobals,
+        out.definitions
+      ) in
+      let outCtx = out.state.evalCtx in
+      let nextEnvCaches = M.insert<GlobalEnvKey, GlobalCache>(
+        outCtx.envCaches,
+        globalEnvKey(outCtx.globals),
+        outCtx.globalCache
+      ) in
+      let modFfi: List(FfiOracleBinding) = match (modSrc.ffiManifest) {
+        @Some(manifest) =>
+          moduleOracleBindings(modSrc.name, modSrc.oracles, manifest),
+        @None => []
+      } in
+      let nextFfi = appendList<FfiOracleBinding>(st.ffiBindings, modFfi) in
+      Ok({
+        interfaces = nextIfaces,
+        seenPriorIds = mergedPrior.seen,
+        revPriorDefs = mergedPrior.revDefs,
+        accumGlobals = nextAccumGlobals,
+        accumEnvCaches = nextEnvCaches,
+        nextRecGroupId = outCtx.nextRecGroupId,
+        nextLazyId = outCtx.nextLazyId,
+        ffiBindings = nextFfi,
+        lastOutOpt = Some(out),
+        lastModOpt = Some(modSrc)
+      })
+  }
+
+elaborateModuleOrderLoop: (
+  DriverContext,
+  List(ModuleSource),
+  ModuleOrderStepState
+) -> Result(ModuleOrderOut, Diagnostic)
+elaborateModuleOrderLoop <- (driverCtx, order, st) =>
+  match (order) {
+    @[] => finishModuleOrderStepState(driverCtx, st),
+    @[modSrc, ...rest] =>
+      match (elaborateOneModuleStep(driverCtx, modSrc, st)) {
+        @Err(e) => Err(e),
+        @Ok(nextSt) => elaborateModuleOrderLoop(driverCtx, rest, nextSt)
+      }
+  }
+
+elaborateModuleOrderWithIOLoop: (
+  DriverContext,
+  List(ModuleSource),
+  ModuleOrderStepState,
+  Int,
+  Int,
+  affine IO
+) -> { result: Result(ModuleOrderOut, Diagnostic), io: affine IO }
+elaborateModuleOrderWithIOLoop <- (
+  driverCtx,
+  order,
+  st,
+  modIndex,
+  modTotal,
+  io
+) =>
+  match (order) {
+    @[] => { result = finishModuleOrderStepState(driverCtx, st), io = io },
+    @[modSrc, ...rest] =>
+      if !driverCtx.traceModules then
+        match (elaborateOneModuleStep(driverCtx, modSrc, st)) {
+          @Err(e) => { result = Err(e), io = io },
+          @Ok(nextSt) =>
+            elaborateModuleOrderWithIOLoop(
+              driverCtx,
+              rest,
+              nextSt,
+              modIndex + 1,
+              modTotal,
+              io
+            )
+        }
+      else
+        let t0 = os.currentTimeMillis(io) in
+        let stepRes = elaborateOneModuleStep(driverCtx, modSrc, st) in
+        let t1 = os.currentTimeMillis(t0.io) in
+        let elapsedMs = t1.result - t0.result in
+        match (stepRes) {
+          @Err(e) =>
+            let msg = "[mod "
+              + show(modIndex)
+              + "/"
+              + show(modTotal)
+              + "] "
+              + modSrc.name
+              + ": "
+              + show(elapsedMs)
+              + " ms ERR" in
+            let pRes = os.printlnErr(msg, t1.io) in
+            { result = Err(e), io = pRes.io },
+          @Ok(nextSt) =>
+            let msg = "[mod "
+              + show(modIndex)
+              + "/"
+              + show(modTotal)
+              + "] "
+              + modSrc.name
+              + ": "
+              + show(elapsedMs)
+              + " ms OK" in
+            let pRes = os.printlnErr(msg, t1.io) in
+            elaborateModuleOrderWithIOLoop(
+              driverCtx,
+              rest,
+              nextSt,
+              modIndex + 1,
+              modTotal,
+              pRes.io
+            )
+        }
+  }
+
+elaborateModuleOrder: (DriverContext, List(ModuleSource)) ->
+  Result(ModuleOrderOut, Diagnostic)
+elaborateModuleOrder = (driverCtx, order) =>
+  elaborateModuleOrderLoop(
+    driverCtx,
+    order,
+    initModuleOrderStepState(driverCtx)
+  )
+
+elaborateModuleOrderWithIO: (DriverContext, List(ModuleSource), affine IO) -> {
+  result: Result(ModuleOrderOut, Diagnostic),
+  io: affine IO
+}
+elaborateModuleOrderWithIO = (driverCtx, order, io) =>
+  elaborateModuleOrderWithIOLoop(
+    driverCtx,
+    order,
+    initModuleOrderStepState(driverCtx),
+    1,
+    listLenInt<ModuleSource>(order),
+    io
+  )
+
+// Project manifest evaluation via pure-Castam CIR evaluator
+
+manifestErr: String -> Diagnostic
+manifestErr = msg => driverErr("invalid-project-manifest", msg, None, None)
+
+validateManifestRelSegmentsLoop: (List(String), String, List(String)) ->
+  Result(List(String), Diagnostic)
+validateManifestRelSegmentsLoop <- (segs, field, revAcc) =>
+  match (segs) {
+    @[] => Ok(reverse<String>(revAcc)),
+    @[seg, ...rest] =>
+      if seg == "" then
+        Err(
+          manifestErr(
+            "project manifest field "
+              + show(field)
+              + " has an empty path segment"
+          )
+        )
+      else if seg == "." then
+        validateManifestRelSegmentsLoop(rest, field, revAcc)
+      else if seg == ".." then
+        Err(
+          manifestErr(
+            "project manifest field "
+              + show(field)
+              + " cannot escape the project root"
+          )
+        )
+      else
+        validateManifestRelSegmentsLoop(rest, field, [seg, ...revAcc])
+  }
+
+manifestRelativeSegments: (String, String) -> Result(List(String), Diagnostic)
+manifestRelativeSegments = (path, field) =>
+  if path == ""
+    || Strings.startsWith(path, "/")
+    || Strings.contains(path, "\\") then
+    Err(
+      manifestErr(
+        "project manifest field " + show(field) + " must be a relative path"
+      )
+    )
+  else
+    validateManifestRelSegmentsLoop(Strings.split(path, "/"), field, [])
+
+resolveManifestDirectory: (String, String, String) -> Result(String, Diagnostic)
+resolveManifestDirectory = (base, path, field) =>
+  let @Ok(segs) = manifestRelativeSegments(path, field)
+    else! @Err(e) => Err(e) in
+  match (segs) {
+    @[] => Ok(ensureTrailingSlash(base)),
+    _ => Ok(ensureTrailingSlash(base) + Strings.join(segs, "/") + "/")
+  }
+
+stripLastList: <A: Type>(List(A)) -> { init: List(A), last: Maybe(A) }
+stripLastList <- <A: Type>(xs) =>
+  match (xs) {
+    @[] => { init = [], last = None },
+    @[x] => { init = [], last = Some(x) },
+    @[x, ...rest] =>
+      let r = stripLastList<A>(rest) in
+      { init = [x, ...r.init], last = r.last }
+  }
+
+manifestModulePath: (String, String) -> Result(String, Diagnostic)
+manifestModulePath = (path, field) =>
+  let @Ok(segs) = manifestRelativeSegments(path, field)
+    else! @Err(e) => Err(e) in
+  let split = stripLastList<String>(segs) in
+  match (split.last) {
+    @None =>
+      Err(
+        manifestErr(
+          "project manifest field " + show(field) + " must name a .ctm file"
+        )
+      ),
+    @Some(lastSeg) =>
+      if Strings.endsWith(lastSeg, ".d.ctm")
+        || Strings.endsWith(lastSeg, ".ffi.ctm") then
+        Err(
+          manifestErr(
+            "project manifest field "
+              + show(field)
+              + " cannot name a declaration or FFI file"
+          )
+        )
+      else
+        let stripped = stripCtmSuffix(lastSeg) in
+        if stripped == "" then
+          Err(
+            manifestErr(
+              "project manifest field "
+                + show(field)
+                + " has an empty module name"
+            )
+          )
+        else
+          let allSegs = appendList<String>(split.init, [stripped]) in
+          Ok(Strings.join(allSegs, "/"))
+  }
+
+manifestStringVal: (CirVal, String) -> Result(String, Diagnostic)
+manifestStringVal = (val, field) =>
+  match (val) {
+    @VString(s) => Ok(s),
+    _ =>
+      Err(
+        manifestErr(
+          "project manifest field " + show(field) + " must be a String"
+        )
+      )
+  }
+
+semanticStringTypeP: (EvalCtx, SemVal) -> Bool
+semanticStringTypeP = (ctx, val) =>
+  match (forceSem(ctx, val)) {
+    @Ok(@{ forced = value }) =>
+      match (forced) {
+        @SemNeutral(_, @NeutralGlobal("std:String"), @[], _, _) => True,
+        _ => False
+      },
+    @Err(_) => False
+  }
+
+resolveManifestListElemType: (GlobalEnv, CoreTerm) -> Maybe(SemVal)
+resolveManifestListElemType = (globalEnv, fieldType) =>
+  let ctx0 = makeEvalCtx(globalEnv) in
+  match (evalCore(ctx0, fieldType, [])) {
+    @Err(_) => None,
+    @Ok(r0) =>
+      match (forceSem(r0.ctx, r0.value)) {
+        @Err(_) => None,
+        @Ok(r1) =>
+          match (r1.value) {
+            @SemChoiceType(
+              @Choice(_, ctors, _),
+              env,
+              _,
+              @Some("std:List"),
+              _,
+              _
+            ) =>
+              match (find(ctors, c => c.name == "Cons")) {
+                @Some(consSpec) =>
+                  match (consSpec.payloadTypes) {
+                    @[elemTerm, ..._] =>
+                      match (evalCore(r1.ctx, elemTerm, env)) {
+                        @Ok(re) =>
+                          match (forceSem(re.ctx, re.value)) {
+                            @Ok(rf) => Some(rf.value),
+                            @Err(_) => None
+                          },
+                        @Err(_) => None
+                      },
+                    @[] => None
+                  },
+                @None => None
+              },
+            _ => None
+          }
+      }
+  }
+
+manifestLibFieldIndices: (GlobalEnv, SemVal) ->
+  Result({ nameIdx: Int, pathIdx: Int }, Diagnostic)
+manifestLibFieldIndices = (globalEnv, elemSem) =>
+  let ctx0 = makeEvalCtx(globalEnv) in
+  match (forceSem(ctx0, elemSem)) {
+    @Err(_) =>
+      Err(
+        manifestErr(
+          "project manifest field \"lib\" must be a List({ name: String, path: String })"
+        )
+      ),
+    @Ok(rf) =>
+      match (rf.value) {
+        @SemRecordType(@RecordType(fields, _), env, _, _, _) =>
+          match (fields) {
+            @[f0, f1] =>
+              let @Ok(t0) = evalCore(rf.ctx, f0.type, env)
+                else! @Err(_) =>
+                  Err(
+                    manifestErr(
+                      "project manifest field \"lib\" must be a List({ name: String, path: String })"
+                    )
+                  ) in
+              let @Ok(t1) = evalCore(t0.ctx, f1.type, env)
+                else! @Err(_) =>
+                  Err(
+                    manifestErr(
+                      "project manifest field \"lib\" must be a List({ name: String, path: String })"
+                    )
+                  ) in
+              if !semanticStringTypeP(t1.ctx, t0.value)
+                || !semanticStringTypeP(t1.ctx, t1.value) then
+                Err(
+                  manifestErr(
+                    "project manifest \"lib\" entry fields must be String"
+                  )
+                )
+              else if f0.name == "name" && f1.name == "path" then
+                Ok({ nameIdx = 0, pathIdx = 1 })
+              else if f0.name == "path" && f1.name == "name" then
+                Ok({ nameIdx = 1, pathIdx = 0 })
+              else
+                Err(
+                  manifestErr(
+                    "each project manifest \"lib\" entry must have exact fields name and path"
+                  )
+                ),
+            _ =>
+              Err(
+                manifestErr(
+                  "each project manifest \"lib\" entry must have exact fields name and path"
+                )
+              )
+          },
+        _ =>
+          Err(
+            manifestErr(
+              "project manifest field \"lib\" must be a List({ name: String, path: String })"
+            )
+          )
+      }
+  }
+
+parseManifestLibLoop: (
+  CirVal,
+  Int,
+  Int,
+  String,
+  String,
+  M.Map(String, String)
+) -> Result(M.Map(String, String), Diagnostic)
+parseManifestLibLoop <- (cur, nameIdx, pathIdx, projName, rootDir, acc) =>
+  match (cur) {
+    @VCtor(_, @Some("Nil"), _, @[]) => Ok(acc),
+    @VCtor(_, @Some("Cons"), _, @[elem, tail]) =>
+      match (elem) {
+        @VRecord(slots) =>
+          let @Some(nameVal) = listGetInt<CirVal>(slots, nameIdx)
+            else Err(
+              manifestErr(
+                "each project manifest \"lib\" entry must be { name: String, path: String }"
+              )
+            ) in
+          let @Some(pathVal) = listGetInt<CirVal>(slots, pathIdx)
+            else Err(
+              manifestErr(
+                "each project manifest \"lib\" entry must be { name: String, path: String }"
+              )
+            ) in
+          let @Ok(entryName) = manifestStringVal(nameVal, "lib.name")
+            else! @Err(e) => Err(e) in
+          let @Ok(entryPath) = manifestStringVal(pathVal, "lib.path")
+            else! @Err(e) => Err(e) in
+          if !validLibName(entryName) then
+            Err(
+              manifestErr(
+                "invalid library name "
+                  + show(entryName)
+                  + " in project manifest"
+              )
+            )
+          else if entryName == "std" then
+            Err(
+              manifestErr(
+                "library name \"std\" is reserved in project manifest"
+              )
+            )
+          else if entryName == projName then
+            Err(
+              manifestErr(
+                "library name "
+                  + show(entryName)
+                  + " cannot match the project's own name"
+              )
+            )
+          else if M.member<String, String>(acc, entryName) then
+            Err(
+              manifestErr(
+                "duplicate library name "
+                  + show(entryName)
+                  + " in project manifest"
+              )
+            )
+          else
+            let @Ok(dir) = resolveManifestDirectory(rootDir, entryPath, "lib")
+              else! @Err(e) => Err(e) in
+            parseManifestLibLoop(
+              tail,
+              nameIdx,
+              pathIdx,
+              projName,
+              rootDir,
+              M.insert<String, String>(acc, entryName, dir)
+            ),
+        _ =>
+          Err(
+            manifestErr(
+              "each project manifest \"lib\" entry must be { name: String, path: String }"
+            )
+          )
+      },
+    _ =>
+      Err(
+        manifestErr(
+          "project manifest field \"lib\" must be a List({ name: String, path: String })"
+        )
+      )
+  }
+
+ManifestFieldsAcc = {
+  name: Maybe(String),
+  rootVal: Maybe(String),
+  libSlot: Maybe(CirVal),
+  libType: Maybe(CoreTerm),
+  mainVal: Maybe(String),
+  entryVal: Maybe(String)
+}
+
+extractManifestFieldsLoop: (List(Key), List(CirVal), ManifestFieldsAcc) ->
+  Result(ManifestFieldsAcc, Diagnostic)
+extractManifestFieldsLoop <- (fields, slots, acc) =>
+  match (fields) {
+    @[] => Ok(acc),
+    @[f, ...restF] =>
+      match (slots) {
+        @[] =>
+          Err(manifestErr("project manifest export must evaluate to a record")),
+        @[slot, ...restS] =>
+          match (f.name) {
+            "name" =>
+              let @Ok(s) = manifestStringVal(slot, "name")
+                else! @Err(e) => Err(e) in
+              extractManifestFieldsLoop(
+                restF,
+                restS,
+                { ...acc, name = Some(s) }
+              ),
+            "root" =>
+              let @Ok(s) = manifestStringVal(slot, "root")
+                else! @Err(e) => Err(e) in
+              extractManifestFieldsLoop(
+                restF,
+                restS,
+                { ...acc, rootVal = Some(s) }
+              ),
+            "lib" =>
+              extractManifestFieldsLoop(
+                restF,
+                restS,
+                { ...acc, libSlot = Some(slot), libType = Some(f.type) }
+              ),
+            "main" =>
+              let @Ok(s) = manifestStringVal(slot, "main")
+                else! @Err(e) => Err(e) in
+              extractManifestFieldsLoop(
+                restF,
+                restS,
+                { ...acc, mainVal = Some(s) }
+              ),
+            "entry" =>
+              let @Ok(s) = manifestStringVal(slot, "entry")
+                else! @Err(e) => Err(e) in
+              extractManifestFieldsLoop(
+                restF,
+                restS,
+                { ...acc, entryVal = Some(s) }
+              ),
+            other =>
+              Err(manifestErr("unknown project manifest field " + show(other)))
+          }
+      }
+  }
+
+evaluateProjectManifest: (DriverContext, String, String, affine IO) -> {
+  result: Result(ProjectConfig, Diagnostic),
+  io: affine IO
+}
+evaluateProjectManifest = (driverCtx, manifestFile, directory, io) =>
+  let dirStr = ensureTrailingSlash(directory) in
+  let simpleCtx = makeSimpleLibraryContext(dirStr, driverCtx.stdRoot, []) in
+  let graphRes = loadModuleGraph(
+    simpleCtx,
+    "project",
+    defaultManifestEvaluator,
+    io
+  ) in
+  match (graphRes.result) {
+    @Err(e) => { result = Err(e), io = graphRes.io },
+    @Ok(order) =>
+      match (elaborateModuleOrder(driverCtx, order)) {
+        @Err(e) => { result = Err(e), io = graphRes.io },
+        @Ok(modOut) =>
+          let checked = modOut.checked in
+          match (
+            find<CoreDef>(checked.definitions, d => d.id == "project:$export")
+          ) {
+            @None => {
+              result = Err(
+                manifestErr(
+                  "project manifest must export a configuration record"
+                )
+              ),
+              io = graphRes.io
+            },
+            @Some(exportDef) =>
+              match (exportDef.signature) {
+                @RecordType(fields, _) =>
+                  match (
+                    eraseProgram(checked, Some(driverCtx.preludeErasedCache))
+                  ) {
+                    @Err(e) => { result = Err(e), io = graphRes.io },
+                    @Ok(erasedDefs) =>
+                      let erasedProg = buildErasedProgram(
+                        checked,
+                        erasedDefs,
+                        modOut.ffiBindings,
+                        Some("project:$export")
+                      ) in
+                      match (lowerProgram(erasedProg)) {
+                        @Err(le) => {
+                          result = Err(
+                            manifestErr(
+                              "failed to lower project manifest: " + show(le)
+                            )
+                          ),
+                          io = graphRes.io
+                        },
+                        @Ok(cirProg) =>
+                          match (evalProgramPure(cirProg, [], [])) {
+                            @Err(ee) => {
+                              result = Err(
+                                manifestErr(
+                                  "failed to evaluate project manifest: "
+                                    + show(ee)
+                                )
+                              ),
+                              io = graphRes.io
+                            },
+                            @Ok(evalRes) =>
+                              match (evalRes.value) {
+                                @VRecord(slots) =>
+                                  if listLenInt<Key>(fields)
+                                    != listLenInt<CirVal>(slots) then
+                                    {
+                                      result = Err(
+                                        manifestErr(
+                                          "project manifest export must evaluate to a record"
+                                        )
+                                      ),
+                                      io = graphRes.io
+                                    }
+                                  else
+                                    let initAcc: ManifestFieldsAcc = {
+                                      name = None,
+                                      rootVal = None,
+                                      libSlot = None,
+                                      libType = None,
+                                      mainVal = None,
+                                      entryVal = None
+                                    } in
+                                    match (
+                                      extractManifestFieldsLoop(
+                                        fields,
+                                        slots,
+                                        initAcc
+                                      )
+                                    ) {
+                                      @Err(e) => {
+                                        result = Err(e),
+                                        io = graphRes.io
+                                      },
+                                      @Ok(mf) =>
+                                        let effectiveName = match (mf.name) {
+                                          @Some(n) => n,
+                                          @None => baseName(dirStr)
+                                        } in
+                                        let rootRes: Result(
+                                          String,
+                                          Diagnostic
+                                        ) = match (mf.rootVal) {
+                                          @Some(rv) =>
+                                            resolveManifestDirectory(
+                                              dirStr,
+                                              rv,
+                                              "root"
+                                            ),
+                                          @None => Ok(dirStr)
+                                        } in
+                                        match (rootRes) {
+                                          @Err(e) => {
+                                            result = Err(e),
+                                            io = graphRes.io
+                                          },
+                                          @Ok(rootDir) =>
+                                            let libRes: Result(
+                                              M.Map(String, String),
+                                              Diagnostic
+                                            ) = match (mf.libSlot) {
+                                              @None =>
+                                                Ok(M.empty<String, String>()),
+                                              @Some(ls) =>
+                                                match (mf.libType) {
+                                                  @None =>
+                                                    Err(
+                                                      manifestErr(
+                                                        "missing lib field type"
+                                                      )
+                                                    ),
+                                                  @Some(lt) =>
+                                                    match (
+                                                      resolveManifestListElemType(
+                                                        checked.globalEnv,
+                                                        lt
+                                                      )
+                                                    ) {
+                                                      @None =>
+                                                        Err(
+                                                          manifestErr(
+                                                            "project manifest field \"lib\" must be a List({ name: String, path: String })"
+                                                          )
+                                                        ),
+                                                      @Some(elemSem) =>
+                                                        let @Ok(
+                                                          idxs
+                                                        ) = manifestLibFieldIndices(
+                                                          checked.globalEnv,
+                                                          elemSem
+                                                        )
+                                                          else! @Err(e) =>
+                                                            Err(e) in
+                                                        parseManifestLibLoop(
+                                                          ls,
+                                                          idxs.nameIdx,
+                                                          idxs.pathIdx,
+                                                          effectiveName,
+                                                          rootDir,
+                                                          M.empty<
+                                                            String,
+                                                            String
+                                                          >()
+                                                        )
+                                                    }
+                                                }
+                                            } in
+                                            match (libRes) {
+                                              @Err(e) => {
+                                                result = Err(e),
+                                                io = graphRes.io
+                                              },
+                                              @Ok(libTable) =>
+                                                let mainRes: Result(
+                                                  Maybe(String),
+                                                  Diagnostic
+                                                ) = match (mf.mainVal) {
+                                                  @None => Ok(None),
+                                                  @Some(mv) =>
+                                                    let @Ok(
+                                                      mp
+                                                    ) = manifestModulePath(
+                                                      mv,
+                                                      "main"
+                                                    )
+                                                      else! @Err(e) => Err(e) in
+                                                    Ok(Some(mp))
+                                                } in
+                                                match (mainRes) {
+                                                  @Err(e) => {
+                                                    result = Err(e),
+                                                    io = graphRes.io
+                                                  },
+                                                  @Ok(mainMod) =>
+                                                    let cfg: ProjectConfig = {
+                                                      manifestPath = Some(
+                                                        manifestFile
+                                                      ),
+                                                      directory = dirStr,
+                                                      name = effectiveName,
+                                                      root = rootDir,
+                                                      libTable = libTable,
+                                                      mainModule = mainMod,
+                                                      entry = mf.entryVal,
+                                                      manifestPresent = True
+                                                    } in
+                                                    {
+                                                      result = Ok(cfg),
+                                                      io = graphRes.io
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                _ => {
+                                  result = Err(
+                                    manifestErr(
+                                      "project manifest export must evaluate to a record"
+                                    )
+                                  ),
+                                  io = graphRes.io
+                                }
+                              }
+                          }
+                      }
+                  },
+                _ => {
+                  result = Err(
+                    manifestErr(
+                      "project manifest export must be a configuration record"
+                    )
+                  ),
+                  io = graphRes.io
+                }
+              }
+          }
+      }
+  }
+
+makeManifestEvaluator: DriverContext -> ManifestEvaluator
+makeManifestEvaluator = driverCtx =>
+  (manifestFile, dir, io) =>
+    evaluateProjectManifest(driverCtx, manifestFile, dir, io)
+
+// Target resolution (file vs project directory, including stdlib/*.ctm)
+
+stripLeadingDotSlash: String -> String
+stripLeadingDotSlash <- path =>
+  if Strings.startsWith(path, "./") then
+    let len = Strings.length(path) in
+    stripLeadingDotSlash(Strings.substring(path, S(S(Z)), natSub(len, S(S(Z)))))
+  else
+    path
+
+relativePathUnderRoot: (String, String) -> Maybe(String)
+relativePathUnderRoot = (filePath, rootDir) =>
+  let f = stripLeadingDotSlash(filePath) in
+  let r = ensureTrailingSlash(stripLeadingDotSlash(rootDir)) in
+  if Strings.startsWith(f, r) then
+    let rLen = Strings.length(r) in
+    let fLen = Strings.length(f) in
+    Some(Strings.substring(f, rLen, natSub(fLen, rLen)))
+  else if r == "./" && !Strings.startsWith(f, "/") then
+    Some(f)
+  else
+    None
+
+findAncestorProjectDirLoop: (String, Int, affine IO) -> {
+  found: Maybe(String),
+  io: affine IO
+}
+findAncestorProjectDirLoop <- (dir, remaining, io) =>
+  if remaining <= 0 then
+    { found = None, io = io }
+  else
+    let norm = ensureTrailingSlash(dir) in
+    let probe = pathExists(norm + "project.ctm", io) in
+    if probe.exists then
+      { found = Some(norm), io = probe.io }
+    else
+      match (parentDir(dir)) {
+        @Some(p) => findAncestorProjectDirLoop(p, remaining - 1, probe.io),
+        @None => { found = None, io = probe.io }
+      }
+
+makeStdLibCtx: (String, List(String)) -> LibraryContext
+makeStdLibCtx = (stdRoot, globalRoots) =>
+  let norm = ensureTrailingSlash(stdRoot) in
+  {
+    canonicalLibId = Some("std"),
+    manifestName = Some("std"),
+    rootDir = norm,
+    libTable = M.empty<String, String>(),
+    rootProjectDir = norm,
+    rootLibPrefix = Some("std"),
+    stdRoot = norm,
+    globalLibRoots = globalRoots
+  }
+
+computeEntryId: (
+  String,
+  ModuleInterface,
+  Maybe(String),
+  Maybe(String),
+  Bool
+) -> { entryName: Maybe(String), entryId: Maybe(String) }
+computeEntryId = (modName, iface, explicitEntry, manifestEntry, hasManifest) =>
+  let effectiveEntry: Maybe(String) = match (explicitEntry) {
+    @Some(e) => Some(e),
+    @None =>
+      match (manifestEntry) {
+        @Some(me) => Some(me),
+        @None =>
+          if hasManifest then
+            None
+          else if isSome(iface.exportCore) then
+            None
+          else
+            Some("main")
+      }
+  } in
+  let eid: Maybe(String) = match (effectiveEntry) {
+    @None => None,
+    @Some(e) =>
+      match (M.lookup<String, String>(iface.exports, e)) {
+        @Some(mapped) => Some(mapped),
+        @None => Some(modName + ":" + e)
+      }
+  } in
+  { entryName = effectiveEntry, entryId = eid }
+
+checkStdSpecialFile: (DriverContext, String, String, affine IO) -> {
+  result: Result(CheckedTarget, Diagnostic),
+  io: affine IO
+}
+checkStdSpecialFile = (driverCtx, filePath, relBase, io) =>
+  if relBase == "primitive" then
+    let r = readFileText(filePath, io) in
+    match (r.result) {
+      @Err(e) => { result = Err(e), io = r.io },
+      @Ok(src) =>
+        match (buildPrimitiveSnapshot(src)) {
+          @Err(e) => { result = Err(diagWithPath(e, filePath)), io = r.io },
+          @Ok(prim) =>
+            let checked: CheckedProgram = {
+              definitions = prim.definitions,
+              globalEnv = prim.state.evalCtx.globals,
+              runtimeDefinitions = prim.definitions,
+              oracles = filter<CoreDef>(
+                prim.definitions,
+                d => d.kind == DefOracle
+              )
+            } in
+            {
+              result = Ok({
+                moduleName = "std:primitive",
+                targetPath = filePath,
+                checked = checked,
+                interface = prim.moduleInterface,
+                ffiBindings = [],
+                entryName = None,
+                entryId = None
+              }),
+              io = r.io
+            }
+        }
+    }
+  else
+    let checked: CheckedProgram = {
+      definitions = driverCtx.prelude.definitions,
+      globalEnv = driverCtx.prelude.state.evalCtx.globals,
+      runtimeDefinitions = driverCtx.prelude.definitions,
+      oracles = filter<CoreDef>(
+        driverCtx.prelude.definitions,
+        d => d.kind == DefOracle
+      )
+    } in
+    {
+      result = Ok({
+        moduleName = "std",
+        targetPath = filePath,
+        checked = checked,
+        interface = driverCtx.prelude.primitiveInterface,
+        ffiBindings = [],
+        entryName = None,
+        entryId = None
+      }),
+      io = io
+    }
+
+checkFileTargetWithCtx: (DriverContext, String, Maybe(String), affine IO) -> {
+  result: Result(CheckedTarget, Diagnostic),
+  io: affine IO
+}
+checkFileTargetWithCtx = (driverCtx, filePath, entryOpt, io) =>
+  let exRes = pathExists(filePath, io) in
+  if !exRes.exists then
+    {
+      result = Err(
+        driverErr(
+          "entry-file-not-found",
+          "entry file " + show(filePath) + " was not found",
+          None,
+          Some(filePath)
+        )
+      ),
+      io = exRes.io
+    }
+  else if !Strings.endsWith(filePath, ".ctm")
+    || Strings.endsWith(filePath, ".ffi.ctm") then
+    {
+      result = Err(
+        driverErr(
+          "invalid-entry-file",
+          "entry file " + show(filePath) + " must be a .ctm module file",
+          None,
+          Some(filePath)
+        )
+      ),
+      io = exRes.io
+    }
+  else
+    match (relativePathUnderRoot(filePath, driverCtx.stdRoot)) {
+      @Some(stdRel) =>
+        let relMod = stripCtmSuffix(stdRel) in
+        if relMod == "primitive" || relMod == "prelude" then
+          checkStdSpecialFile(driverCtx, filePath, relMod, exRes.io)
+        else
+          let gRes = discoverGlobalLibRoots(exRes.io) in
+          let stdCtx = makeStdLibCtx(driverCtx.stdRoot, gRes.roots) in
+          let evalManifest = makeManifestEvaluator(driverCtx) in
+          let graphRes = loadModuleGraph(
+            stdCtx,
+            relMod,
+            evalManifest,
+            gRes.io
+          ) in
+          match (graphRes.result) {
+            @Err(e) => { result = Err(e), io = graphRes.io },
+            @Ok(order) =>
+              let orderRes = elaborateModuleOrderWithIO(
+                driverCtx,
+                order,
+                graphRes.io
+              ) in
+              match (orderRes.result) {
+                @Err(e) => { result = Err(e), io = orderRes.io },
+                @Ok(modOut) =>
+                  let ei = computeEntryId(
+                    modOut.targetName,
+                    modOut.interface,
+                    entryOpt,
+                    None,
+                    False
+                  ) in
+                  {
+                    result = Ok({
+                      moduleName = modOut.targetName,
+                      targetPath = filePath,
+                      checked = modOut.checked,
+                      interface = modOut.interface,
+                      ffiBindings = modOut.ffiBindings,
+                      entryName = ei.entryName,
+                      entryId = ei.entryId
+                    }),
+                    io = orderRes.io
+                  }
+              }
+          },
+      @None =>
+        let gRes = discoverGlobalLibRoots(exRes.io) in
+        let evalManifest = makeManifestEvaluator(driverCtx) in
+        let fileDir = dirOfFile(filePath) in
+        let ancRes = findAncestorProjectDirLoop(fileDir, 5, gRes.io) in
+        let resolvedRes: {
+          result: Result(
+            {
+              ctx: LibraryContext,
+              modSpec: String,
+              manifestEntry: Maybe(String),
+              hasManifest: Bool
+            },
+            Diagnostic
+          ),
+          io: affine IO
+        } = match (ancRes.found) {
+          @Some(projDir) =>
+            let cfgRes = loadProjectConfig(projDir, evalManifest, ancRes.io) in
+            match (cfgRes.result) {
+              @Err(e) => { result = Err(e), io = cfgRes.io },
+              @Ok(cfg) =>
+                match (relativePathUnderRoot(filePath, cfg.root)) {
+                  @Some(relUnderRoot) =>
+                    let modSpec = stripCtmSuffix(relUnderRoot) in
+                    let libCtx = makeLibraryContext(
+                      cfg,
+                      driverCtx.stdRoot,
+                      gRes.roots
+                    ) in
+                    {
+                      result = Ok({
+                        ctx = libCtx,
+                        modSpec = modSpec,
+                        manifestEntry = cfg.entry,
+                        hasManifest = cfg.manifestPresent
+                      }),
+                      io = cfgRes.io
+                    },
+                  @None =>
+                    let libCtx = makeSimpleLibraryContext(
+                      fileDir,
+                      driverCtx.stdRoot,
+                      gRes.roots
+                    ) in
+                    {
+                      result = Ok({
+                        ctx = libCtx,
+                        modSpec = stripCtmSuffix(baseName(filePath)),
+                        manifestEntry = None,
+                        hasManifest = False
+                      }),
+                      io = cfgRes.io
+                    }
+                }
+            },
+          @None =>
+            let libCtx = makeSimpleLibraryContext(
+              fileDir,
+              driverCtx.stdRoot,
+              gRes.roots
+            ) in
+            {
+              result = Ok({
+                ctx = libCtx,
+                modSpec = stripCtmSuffix(baseName(filePath)),
+                manifestEntry = None,
+                hasManifest = False
+              }),
+              io = ancRes.io
+            }
+        } in
+        match (resolvedRes.result) {
+          @Err(e) => { result = Err(e), io = resolvedRes.io },
+          @Ok(info) =>
+            let graphRes = loadModuleGraph(
+              info.ctx,
+              info.modSpec,
+              evalManifest,
+              resolvedRes.io
+            ) in
+            match (graphRes.result) {
+              @Err(e) => { result = Err(e), io = graphRes.io },
+              @Ok(order) =>
+                let orderRes = elaborateModuleOrderWithIO(
+                  driverCtx,
+                  order,
+                  graphRes.io
+                ) in
+                match (orderRes.result) {
+                  @Err(e) => { result = Err(e), io = orderRes.io },
+                  @Ok(modOut) =>
+                    let ei = computeEntryId(
+                      modOut.targetName,
+                      modOut.interface,
+                      entryOpt,
+                      info.manifestEntry,
+                      info.hasManifest
+                    ) in
+                    {
+                      result = Ok({
+                        moduleName = modOut.targetName,
+                        targetPath = filePath,
+                        checked = modOut.checked,
+                        interface = modOut.interface,
+                        ffiBindings = modOut.ffiBindings,
+                        entryName = ei.entryName,
+                        entryId = ei.entryId
+                      }),
+                      io = orderRes.io
+                    }
+                }
+            }
+        }
+    }
+
+checkProjectTargetWithCtx: (
+  DriverContext,
+  String,
+  Maybe(String),
+  Maybe(String),
+  affine IO
+) -> { result: Result(CheckedTarget, Diagnostic), io: affine IO }
+checkProjectTargetWithCtx = (driverCtx, projDir, moduleOpt, entryOpt, io) =>
+  let gRes = discoverGlobalLibRoots(io) in
+  let evalManifest = makeManifestEvaluator(driverCtx) in
+  let cfgRes = loadProjectConfig(projDir, evalManifest, gRes.io) in
+  match (cfgRes.result) {
+    @Err(e) => { result = Err(e), io = cfgRes.io },
+    @Ok(cfg) =>
+      let effectiveMod = match (moduleOpt) {
+        @Some(m) => m,
+        @None =>
+          match (cfg.mainModule) {
+            @Some(mm) => mm,
+            @None => "main"
+          }
+      } in
+      let libCtx = makeLibraryContext(cfg, driverCtx.stdRoot, gRes.roots) in
+      let graphRes = loadModuleGraph(
+        libCtx,
+        effectiveMod,
+        evalManifest,
+        cfgRes.io
+      ) in
+      match (graphRes.result) {
+        @Err(e) => { result = Err(e), io = graphRes.io },
+        @Ok(order) =>
+          let orderRes = elaborateModuleOrderWithIO(
+            driverCtx,
+            order,
+            graphRes.io
+          ) in
+          match (orderRes.result) {
+            @Err(e) => { result = Err(e), io = orderRes.io },
+            @Ok(modOut) =>
+              let ei = computeEntryId(
+                modOut.targetName,
+                modOut.interface,
+                entryOpt,
+                cfg.entry,
+                cfg.manifestPresent
+              ) in
+              {
+                result = Ok({
+                  moduleName = modOut.targetName,
+                  targetPath = modOut.targetPath,
+                  checked = modOut.checked,
+                  interface = modOut.interface,
+                  ffiBindings = modOut.ffiBindings,
+                  entryName = ei.entryName,
+                  entryId = ei.entryId
+                }),
+                io = orderRes.io
+              }
+          }
+      }
+  }
+
+checkTargetWithCtx: (
+  DriverContext,
+  String,
+  Maybe(String),
+  Maybe(String),
+  affine IO
+) -> { result: Result(CheckedTarget, Diagnostic), io: affine IO }
+checkTargetWithCtx = (driverCtx, targetPath, moduleOpt, entryOpt, io) =>
+  if Strings.endsWith(targetPath, ".ctm") then
+    checkFileTargetWithCtx(driverCtx, targetPath, entryOpt, io)
+  else
+    let dirProbe = isDirectoryPath(targetPath, io) in
+    if dirProbe.isDir then
+      checkProjectTargetWithCtx(
+        driverCtx,
+        targetPath,
+        moduleOpt,
+        entryOpt,
+        dirProbe.io
+      )
+    else
+      checkFileTargetWithCtx(driverCtx, targetPath, entryOpt, dirProbe.io)
+
+// Entry validation (matching impl/cl/src/driver.lisp)
+
+findKeyIndexInFields: (List(Key), String, Int) -> Maybe(Int)
+findKeyIndexInFields <- (fields, target, idx) =>
+  match (fields) {
+    @[] => None,
+    @[k, ...rest] =>
+      if k.name == target then
+        Some(idx)
+      else
+        findKeyIndexInFields(rest, target, idx + 1)
+  }
+
+makeSyntheticPriors: (Int, Int) -> List(SemVal)
+makeSyntheticPriors <- (idx, limit) =>
+  if idx >= limit then
+    []
+  else
+    [makeSemNeutralVar(100000000 + idx), ...makeSyntheticPriors(idx + 1, limit)]
+
+resolveEntryDeclaredType: (EvalCtx, CheckedTarget) ->
+  Result({ entryId: String, declaredType: SemVal, ctx: EvalCtx }, Diagnostic)
+resolveEntryDeclaredType = (ctx, target) =>
+  let globalEnv = target.checked.globalEnv in
+  let exportId = target.moduleName + ":$export" in
+  match (target.entryName) {
+    @None =>
+      match (lookupCoreDef(globalEnv, exportId)) {
+        @None =>
+          Err(
+            driverErr(
+              "entry-not-found",
+              "module " + show(target.moduleName) + " has no export entry",
+              None,
+              Some(target.targetPath)
+            )
+          ),
+        @Some(expDef) =>
+          let @Ok(ev) = evalCore(ctx, expDef.signature, [])
+            else! @Err(e) => Err(e) in
+          Ok({ entryId = exportId, declaredType = ev.value, ctx = ev.ctx })
+      },
+    @Some(entry) =>
+      let fallbackId = target.moduleName + ":" + entry in
+      match (lookupCoreDef(globalEnv, exportId)) {
+        @Some(expDef) =>
+          let @Ok(ev) = evalCore(ctx, expDef.signature, [])
+            else! @Err(e) => Err(e) in
+          let @Ok(forced) = forceSem(ev.ctx, ev.value)
+            else! @Err(e) => Err(e) in
+          match (forced.value) {
+            @SemRecordType(@RecordType(fields, _), _, _, _, _) =>
+              match (findKeyIndexInFields(fields, entry, 0)) {
+                @None =>
+                  Err(
+                    driverErr(
+                      "entry-not-found",
+                      "entry "
+                        + show(entry)
+                        + " is not present in the module export",
+                      None,
+                      Some(target.targetPath)
+                    )
+                  ),
+                @Some(idx) =>
+                  let priors = makeSyntheticPriors(0, idx) in
+                  let @Ok(ft) = instantiateRecordFieldType(
+                    forced.ctx,
+                    forced.value,
+                    idx,
+                    priors
+                  )
+                    else! @Err(e) => Err(e) in
+                  let resolvedId = match (target.entryId) {
+                    @Some(eid) => eid,
+                    @None => fallbackId
+                  } in
+                  Ok({
+                    entryId = resolvedId,
+                    declaredType = ft.value,
+                    ctx = ft.ctx
+                  })
+              },
+            _ =>
+              match (lookupCoreDef(globalEnv, fallbackId)) {
+                @None =>
+                  Err(
+                    driverErr(
+                      "entry-not-found",
+                      "entry definition " + show(fallbackId) + " was not found",
+                      None,
+                      Some(target.targetPath)
+                    )
+                  ),
+                @Some(def) =>
+                  let @Ok(defEv) = evalCore(forced.ctx, def.signature, [])
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    entryId = fallbackId,
+                    declaredType = defEv.value,
+                    ctx = defEv.ctx
+                  })
+              }
+          },
+        @None =>
+          match (lookupCoreDef(globalEnv, fallbackId)) {
+            @None =>
+              Err(
+                driverErr(
+                  "entry-not-found",
+                  "entry definition " + show(fallbackId) + " was not found",
+                  None,
+                  Some(target.targetPath)
+                )
+              ),
+            @Some(def) =>
+              let @Ok(defEv) = evalCore(ctx, def.signature, [])
+                else! @Err(e) => Err(e) in
+              Ok({
+                entryId = fallbackId,
+                declaredType = defEv.value,
+                ctx = defEv.ctx
+              })
+          }
+      }
+  }
+
+validateCheckedEntry: CheckedTarget -> Result(EntryValidation, Diagnostic)
+validateCheckedEntry = target =>
+  let ctx0 = makeEvalCtx(target.checked.globalEnv) in
+  let @Ok(res) = resolveEntryDeclaredType(ctx0, target)
+    else! @Err(e) => Err(e) in
+  let @Ok(forced) = forceSem(res.ctx, res.declaredType)
+    else! @Err(e) => Err(e) in
+  match (forced.value) {
+    @SemPiGroup(_, _, _, _, _) =>
+      let ek = entryTypeKind(forced.ctx, forced.value) in
+      match (ek.kind) {
+        @Some(kind) => Ok({ entryId = res.entryId, entryKind = kind }),
+        @None =>
+          Err(
+            driverErr(
+              "entry-not-zero-arity",
+              "entry "
+                + show(res.entryId)
+                + " must be a zero-parameter function or an affine OSWorld entry",
+              None,
+              Some(target.targetPath)
+            )
+          )
+      },
+    _ =>
+      Err(
+        driverErr(
+          "entry-not-function",
+          "entry " + show(res.entryId) + " does not have a function type",
+          None,
+          Some(target.targetPath)
+        )
+      )
+  }
+
+eraseCheckedTarget: (DriverContext, CheckedTarget, Bool) ->
+  Result(ErasedProgram, Diagnostic)
+eraseCheckedTarget = (driverCtx, target, requireRunnable) =>
+  let @Ok(effectiveEntryId) = if requireRunnable then
+    let @Ok(v) = validateCheckedEntry(target) else! @Err(e) => Err(e) in
+    Ok(Some(v.entryId))
+  else
+    Ok(target.entryId)
+    else! @Err(e) => Err(e) in
+  let @Ok(erasedCoreDefs) = eraseProgram(
+    target.checked,
+    Some(driverCtx.preludeErasedCache)
+  )
+    else! @Err(e) => Err(e) in
+  Ok(
+    buildErasedProgram(
+      target.checked,
+      erasedCoreDefs,
+      target.ffiBindings,
+      effectiveEntryId
+    )
+  )
+
+compileTargetToErasedWithCtx: (
+  DriverContext,
+  String,
+  Maybe(String),
+  Maybe(String),
+  Bool,
+  affine IO
+) -> { result: Result(ErasedProgram, Diagnostic), io: affine IO }
+compileTargetToErasedWithCtx = (
+  driverCtx,
+  targetPath,
+  moduleOpt,
+  entryOpt,
+  requireRunnable,
+  io
+) =>
+  let chk = checkTargetWithCtx(
+    driverCtx,
+    targetPath,
+    moduleOpt,
+    entryOpt,
+    io
+  ) in
+  match (chk.result) {
+    @Err(e) => { result = Err(e), io = chk.io },
+    @Ok(target) => {
+      result = eraseCheckedTarget(driverCtx, target, requireRunnable),
+      io = chk.io
+    }
+  }
+
+exportTargetErasedWithCtx: (
+  DriverContext,
+  String,
+  Maybe(String),
+  Maybe(String),
+  affine IO
+) -> { result: Result(String, Diagnostic), io: affine IO }
+exportTargetErasedWithCtx = (driverCtx, targetPath, moduleOpt, entryOpt, io) =>
+  let comp = compileTargetToErasedWithCtx(
+    driverCtx,
+    targetPath,
+    moduleOpt,
+    entryOpt,
+    False,
+    io
+  ) in
+  match (comp.result) {
+    @Err(e) => { result = Err(e), io = comp.io },
+    @Ok(prog) => {
+      result = Ok(exportErasedProgramToString(prog)),
+      io = comp.io
+    }
+  }
+
+// Top-level convenience entry points (initializing DriverContext once)
+
+startDirForTarget: String -> String
+startDirForTarget = targetPath =>
+  if Strings.endsWith(targetPath, ".ctm") then
+    dirOfFile(targetPath)
+  else
+    targetPath
+
+checkTarget: (String, affine IO) -> {
+  result: Result(CheckedTarget, Diagnostic),
+  io: affine IO
+}
+checkTarget = (targetPath, io) =>
+  let ctxRes = initDriverContext(startDirForTarget(targetPath), io) in
+  match (ctxRes.result) {
+    @Err(e) => { result = Err(e), io = ctxRes.io },
+    @Ok(driverCtx) =>
+      checkTargetWithCtx(driverCtx, targetPath, None, None, ctxRes.io)
+  }
+
+compileTargetToErased: (String, affine IO) -> {
+  result: Result(ErasedProgram, Diagnostic),
+  io: affine IO
+}
+compileTargetToErased = (targetPath, io) =>
+  let ctxRes = initDriverContext(startDirForTarget(targetPath), io) in
+  match (ctxRes.result) {
+    @Err(e) => { result = Err(e), io = ctxRes.io },
+    @Ok(driverCtx) =>
+      compileTargetToErasedWithCtx(
+        driverCtx,
+        targetPath,
+        None,
+        None,
+        False,
+        ctxRes.io
+      )
+  }
+
+exportTargetErased: (String, affine IO) -> {
+  result: Result(String, Diagnostic),
+  io: affine IO
+}
+exportTargetErased = (targetPath, io) =>
+  let ctxRes = initDriverContext(startDirForTarget(targetPath), io) in
+  match (ctxRes.result) {
+    @Err(e) => { result = Err(e), io = ctxRes.io },
+    @Ok(driverCtx) =>
+      exportTargetErasedWithCtx(driverCtx, targetPath, None, None, ctxRes.io)
+  }
+
+export {
+  DriverContext,
+  CheckedTarget,
+  EntryValidation,
+  initDriverContext,
+  makeManifestEvaluator,
+  elaborateModuleOrder,
+  checkTargetWithCtx,
+  validateCheckedEntry,
+  eraseCheckedTarget,
+  compileTargetToErasedWithCtx,
+  exportTargetErasedWithCtx,
+  checkTarget,
+  compileTargetToErased,
+  exportTargetErased
+}

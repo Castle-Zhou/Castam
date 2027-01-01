@@ -1,0 +1,2663 @@
+M = import("std:map")
+Strings = import("std:string")
+@{ toBits } = import("std:float")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  listGetInt,
+  makeBinder,
+  isCoreEqualApplication,
+  coreTermSpan,
+  coreConstructorPayloadMultiplicity
+} = import("core/ast")
+import impl "core/ast"
+@{
+  SemVal,
+  EvalCtx,
+  EvalOut,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
+  makeEvalCtx,
+  makeSemNeutralVar,
+  unwrapSemNewtype
+} = import("core/value")
+@{
+  UnifyStatus,
+  FamilyInfo,
+  FamilyBranchPlan,
+  semChoiceConstructorSpecs,
+  findChoiceConstructorSpecByKey,
+  forceSem,
+  applySem,
+  evalCore,
+  evalChoicePayloadTypes,
+  evalChoiceProofTypes,
+  instantiatePiDomain,
+  instantiatePiResult,
+  instantiateRecordFieldType,
+  readbackValue,
+  substSem,
+  extractFamilyCaseSchemas,
+  familyCaseBranchPlan,
+  familyCaseUnifyBranch,
+  familyCasePlanIndexBinderTypes,
+  familyCasePlanPayloadTypes
+} = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  emptyKernelContext,
+  kernelExtendLocal,
+  kernelEnvForDepth,
+  kernelEvaluateType,
+  kernelMakeLazyValue,
+  kernelErasedType,
+  kernelResolveChoiceValue,
+  kernelRefineContext,
+  kernelFamilyRefineContext
+} = import("core/context")
+@{ coreTermTargetVarOccurs } = import("core/positivity")
+@{ inferCore } = import("core/check")
+@{ effectiveConstructorPayloadMultiplicity } = import("core/multiplicity")
+@{
+  CtorTag,
+  ErasedLitVal,
+  ErasedAlt,
+  ErasedRecEntry,
+  ErasedTerm
+} = import("erased/ast")
+
+ErasedCoreDef = { id: String, body: ErasedTerm }
+
+ErasedDefCache = M.Map(String, Maybe(ErasedCoreDef))
+
+EraseContext = {
+  kernelContext: KernelContext,
+  erasedFlags: List(Bool),
+  ownerId: Maybe(String),
+  ownerModule: Maybe(String),
+  topLevelP: Bool
+}
+
+EraseOut = (A: Type) => Result({ value: A, ctx: EvalCtx }, Diagnostic)
+
+eraseErr: (String, String, Maybe(Span)) -> Diagnostic
+eraseErr = (code, msg, span) => makeDiag(PhaseErase, code, msg, span, None)
+
+lastIndexOfCharLoop: (List(Char), Char, Int, Maybe(Int)) -> Maybe(Int)
+lastIndexOfCharLoop <- (chars, target, idx, last) =>
+  match (chars) {
+    @[] => last,
+    @[c, ...rest] =>
+      let nextLast = if c == target then Some(idx) else last in
+      lastIndexOfCharLoop(rest, target, idx + 1, nextLast)
+  }
+
+lastIndexOfChar: (String, Char) -> Maybe(Int)
+lastIndexOfChar = (text, target) =>
+  lastIndexOfCharLoop(Strings.toChars(text), target, 0, None)
+
+lastCtorMarkerLoop: (List(Char), Int, Maybe(Int)) -> Maybe(Int)
+lastCtorMarkerLoop <- (chars, idx, last) =>
+  match (chars) {
+    @[':', 'c', 't', 'o', 'r', ':', ...rest] =>
+      lastCtorMarkerLoop(rest, idx + 6, Some(idx)),
+    @[_, ...rest] => lastCtorMarkerLoop(rest, idx + 1, last),
+    @[] => last
+  }
+
+stringSubInt: (String, Int, Int) -> String
+stringSubInt = (s, start, len) =>
+  if len <= 0 || start < 0 then
+    ""
+  else
+    Strings.substring(s, intMeasure(start), intMeasure(len))
+
+runtimeModuleFromId: Maybe(String) -> Maybe(String)
+runtimeModuleFromId = idOpt =>
+  match (idOpt) {
+    @None => None,
+    @Some(id) =>
+      let idLen = natToInt(Strings.length(id)) in
+      let chars = Strings.toChars(id) in
+      let ctorBase: Maybe(String) = match (lastCtorMarkerLoop(chars, 0, None)) {
+        @Some(pos) =>
+          let tail = stringSubInt(id, pos + 6, idLen - (pos + 6)) in
+          if Strings.contains(tail, ":") then
+            None
+          else
+            Some(stringSubInt(id, 0, pos)),
+        @None => None
+      } in
+      let base = match (ctorBase) {
+        @Some(cb) => if Strings.contains(cb, ":") then cb else id,
+        @None => id
+      } in
+      match (lastIndexOfChar(base, ':')) {
+        @Some(colon) =>
+          if colon > 0 then Some(stringSubInt(base, 0, colon)) else None,
+        @None => None
+      }
+  }
+
+eraseShortTypeName: CoreTerm -> String
+eraseShortTypeName <- term =>
+  match (term) {
+    @Global(id, _) =>
+      match (lastIndexOfChar(id, ':')) {
+        @Some(colon) =>
+          let idLen = natToInt(Strings.length(id)) in
+          stringSubInt(id, colon + 1, idLen - (colon + 1)),
+        @None => id
+      },
+    @Var(_, _) => "_",
+    @AppGroup(fn, args, _) =>
+      eraseShortTypeName(fn)
+        + "("
+        + Strings.join(
+          mapList<CoreTerm, String>(args, eraseShortTypeName),
+          ", "
+        )
+        + ")",
+    _ => "_"
+  }
+
+stripLeadingPiResult: CoreTerm -> CoreTerm
+stripLeadingPiResult <- term =>
+  match (term) {
+    @PiGroup(_, result, _, _, _, _) => stripLeadingPiResult(result),
+    _ => term
+  }
+
+eraseDisplayOwnerId: CoreDef -> String
+eraseDisplayOwnerId = def =>
+  if Strings.contains(def.id, ":$instance") then
+    let sig = stripLeadingPiResult(def.signature) in
+    match (sig) {
+      @AppGroup(_, _, _) => eraseShortTypeName(sig),
+      _ => def.id
+    }
+  else
+    def.id
+
+makeEraseContext: (Maybe(String), Maybe(String), Bool) -> EraseContext
+makeEraseContext = (ownerId, ownerModule, topLevelP) => {
+  kernelContext = emptyKernelContext(),
+  erasedFlags = [],
+  ownerId = ownerId,
+  ownerModule = ownerModule,
+  topLevelP = topLevelP
+}
+
+eraseContextWithOwner: (EraseContext, Maybe(String), Bool) -> EraseContext
+eraseContextWithOwner = (ec, ownerId, topLevelP) =>
+  let modOpt = match (ec.ownerModule) {
+    @Some(m) => Some(m),
+    @None => runtimeModuleFromId(ownerId)
+  } in
+  { ...ec, ownerId = ownerId, ownerModule = modOpt, topLevelP = topLevelP }
+
+eraseKernelExtend: (EraseContext, Binder, SemVal, Bool, Maybe(SemVal)) ->
+  EraseContext
+eraseKernelExtend = (ec, binder, domain, erasedP, defOpt) =>
+  let mult = if erasedP then Erased else binder.multiplicity in
+  let newKctx = kernelExtendLocal(
+    ec.kernelContext,
+    binder.name,
+    domain,
+    mult,
+    binder.visibility,
+    defOpt,
+    binder.span
+  ) in
+  { ...ec, kernelContext = newKctx, erasedFlags = [erasedP, ...ec.erasedFlags] }
+
+makeNeutralListFrom: (Int, Int) -> List(SemVal)
+makeNeutralListFrom <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralListFrom(start + 1, count - 1)]
+
+typeLevelSignatureLoop: (EvalCtx, SemVal, Int) -> { isType: Bool, ctx: EvalCtx }
+typeLevelSignatureLoop <- (ctx, current0, freshLevel) =>
+  match (forceSem(ctx, current0)) {
+    @Err(_) => { isType = False, ctx = ctx },
+    @Ok(@{ current = value, ctx1 = ctx }) =>
+      match (current) {
+        @SemUniverse(_, _, _, _) => { isType = True, ctx = ctx1 },
+        @SemPiGroup(piTerm, _, _, _, _) =>
+          let binders: List(Binder) = match (piTerm) {
+            @PiGroup(bs, _, _, _, _, _) => bs,
+            _ => []
+          } in
+          let count = listLenInt<Binder>(binders) in
+          let fresh = makeNeutralListFrom(freshLevel, count) in
+          match (instantiatePiResult(ctx1, current, fresh)) {
+            @Err(_) => { isType = False, ctx = ctx1 },
+            @Ok(r) => typeLevelSignatureLoop(r.ctx, r.value, freshLevel + count)
+          },
+        _ => { isType = False, ctx = ctx1 }
+      }
+  }
+
+typeLevelSignatureP: (EvalCtx, SemVal) -> { isType: Bool, ctx: EvalCtx }
+typeLevelSignatureP = (ctx, ty) => typeLevelSignatureLoop(ctx, ty, 200000000)
+
+coreSignatureProofResultP: CoreTerm -> Bool
+coreSignatureProofResultP <- term =>
+  if isCoreEqualApplication(term) then
+    True
+  else
+    match (term) {
+      @CoreAcc(_, _, _, _) => True,
+      @PiGroup(_, result, _, _, _, _) => coreSignatureProofResultP(result),
+      @LamGroup(_, body, _) => coreSignatureProofResultP(body),
+      _ => False
+    }
+
+semanticEmptyTypeP: (EvalCtx, SemVal) -> { empty: Bool, ctx: EvalCtx }
+semanticEmptyTypeP = (ctx, val) =>
+  match (forceSem(ctx, val)) {
+    @Err(_) => { empty = False, ctx = ctx },
+    @Ok(@{ forced = value, ctx1 = ctx }) =>
+      match (forced) {
+        @SemChoiceType(_, _, _, _, _, _) => {
+          empty = listLenInt<ConstructorSpec>(semChoiceConstructorSpecs(forced))
+            == 0,
+          ctx = ctx1
+        },
+        _ => { empty = False, ctx = ctx1 }
+      }
+  }
+
+semanticErasedResultLoop: (EvalCtx, SemVal, Int) -> {
+  erased: Bool,
+  ctx: EvalCtx
+}
+semanticErasedResultLoop <- (ctx, val0, depth) =>
+  match (forceSem(ctx, val0)) {
+    @Err(_) => { erased = False, ctx = ctx },
+    @Ok(@{ val = value, ctx1 = ctx }) =>
+      match (val) {
+        @SemPiGroup(piTerm, _, _, _, _) =>
+          match (piTerm) {
+            @PiGroup(binders, _, _, resultMult, _, _) =>
+              if resultMult == Erased then
+                { erased = True, ctx = ctx1 }
+              else if depth > 64 then
+                { erased = False, ctx = ctx1 }
+              else
+                let count = listLenInt<Binder>(binders) in
+                let fresh = makeNeutralListFrom(depth, count) in
+                match (instantiatePiResult(ctx1, val, fresh)) {
+                  @Err(_) => { erased = False, ctx = ctx1 },
+                  @Ok(r) =>
+                    semanticErasedResultLoop(r.ctx, r.value, depth + count)
+                },
+            _ => { erased = False, ctx = ctx1 }
+          },
+        @SemEqualType(_, _, _, _, _, _) => { erased = True, ctx = ctx1 },
+        @SemAccType(_, _, _, _, _, _) => { erased = True, ctx = ctx1 },
+        _ =>
+          let emp = semanticEmptyTypeP(ctx1, val) in
+          { erased = emp.empty, ctx = emp.ctx }
+      }
+  }
+
+erasedResultSignatureP: (EvalCtx, SemVal) -> { erased: Bool, ctx: EvalCtx }
+erasedResultSignatureP = (ctx, declaredType) =>
+  let r1 = semanticErasedResultLoop(ctx, declaredType, 0) in
+  if r1.erased then
+    r1
+  else
+    match (forceSem(r1.ctx, declaredType)) {
+      @Err(_) => { erased = False, ctx = r1.ctx },
+      @Ok(@{ forced = value, ctx2 = ctx }) =>
+        match (forced) {
+          @SemPiGroup(piTerm, _, _, _, _) =>
+            let isEr = match (piTerm) {
+              @PiGroup(_, _, _, resMult, _, _) =>
+                resMult == Erased || coreSignatureProofResultP(piTerm),
+              _ => False
+            } in
+            { erased = isEr, ctx = ctx2 },
+          _ => { erased = False, ctx = ctx2 }
+        }
+    }
+
+coreBinderErasedP: (EvalCtx, Binder, Maybe(SemVal)) -> {
+  erased: Bool,
+  ctx: EvalCtx
+}
+coreBinderErasedP = (ctx, binder, domainOpt) =>
+  if binder.multiplicity == Erased then
+    { erased = True, ctx = ctx }
+  else
+    let isUniv = match (binder.type) {
+      @Universe(_, _) => True,
+      _ => False
+    } in
+    if isUniv then
+      { erased = True, ctx = ctx }
+    else
+      match (domainOpt) {
+        @Some(domain) =>
+          let tl = typeLevelSignatureP(ctx, domain) in
+          { erased = tl.isType, ctx = tl.ctx },
+        @None => { erased = False, ctx = ctx }
+      }
+
+coreFieldErasedP: (EvalCtx, Key, Maybe(SemVal)) -> {
+  erased: Bool,
+  ctx: EvalCtx
+}
+coreFieldErasedP = (ctx, field, domainOpt) =>
+  if field.multiplicity == Erased then
+    { erased = True, ctx = ctx }
+  else
+    let isUniv = match (field.type) {
+      @Universe(_, _) => True,
+      _ => False
+    } in
+    if isUniv then
+      { erased = True, ctx = ctx }
+    else
+      match (domainOpt) {
+        @Some(domain) =>
+          let tl = typeLevelSignatureP(ctx, domain) in
+          { erased = tl.isType, ctx = tl.ctx },
+        @None => { erased = False, ctx = ctx }
+      }
+
+constructorPayloadErasedP: (EvalCtx, Binder, SemVal, ConstructorSpec, Int) -> {
+  erased: Bool,
+  ctx: EvalCtx
+}
+constructorPayloadErasedP = (ctx, binder, payloadType, spec, index) =>
+  if index >= listLenInt<CoreTerm>(spec.payloadTypes) then
+    { erased = True, ctx = ctx }
+  else
+    let r1 = coreBinderErasedP(ctx, binder, Some(payloadType)) in
+    if r1.erased then
+      r1
+    else
+      let specMult = coreConstructorPayloadMultiplicity(spec, index) in
+      let eff = effectiveConstructorPayloadMultiplicity(
+        r1.ctx,
+        payloadType,
+        specMult
+      ) in
+      if eff.mult == Erased then
+        { erased = True, ctx = eff.ctx }
+      else
+        kernelErasedType(eff.ctx, payloadType)
+
+countFalseBefore: (List(Bool), Int, Int) -> Int
+countFalseBefore <- (flags, remaining, acc) =>
+  if remaining <= 0 then
+    acc
+  else
+    match (flags) {
+      @[] => acc,
+      @[flag, ...rest] =>
+        let nextAcc = if flag then acc else acc + 1 in
+        countFalseBefore(rest, remaining - 1, nextAcc)
+    }
+
+eraseVariableIndex: (EraseContext, Int, CoreTerm) -> Result(Int, Diagnostic)
+eraseVariableIndex = (ec, index, term) =>
+  let flags = ec.erasedFlags in
+  let len = listLenInt<Bool>(flags) in
+  if index < 0 || index >= len then
+    Err(
+      eraseErr(
+        "invalid-variable",
+        "erased variable index is out of range",
+        coreTermSpan(term)
+      )
+    )
+  else
+    match (listGetInt<Bool>(flags, index)) {
+      @Some(@True) =>
+        Err(
+          eraseErr(
+            "erased-variable-reference",
+            "runtime term references an erased binder",
+            coreTermSpan(term)
+          )
+        ),
+      @Some(@False) => Ok(countFalseBefore(flags, index, 0)),
+      @None =>
+        Err(
+          eraseErr(
+            "invalid-variable",
+            "erased variable index is out of range",
+            coreTermSpan(term)
+          )
+        )
+    }
+
+erasureUninhabitedResultP: (EvalCtx, SemVal) -> {
+  uninhabited: Bool,
+  ctx: EvalCtx
+}
+erasureUninhabitedResultP = (ctx, ty) =>
+  match (forceSem(ctx, ty)) {
+    @Err(_) => { uninhabited = False, ctx = ctx },
+    @Ok(@{ forced = value, ctx1 = ctx }) =>
+      let res = match (forced) {
+        @SemUniverse(_, _, _, _) => True,
+        @SemEqualType(_, _, _, _, _, _) => True,
+        @SemAccType(_, _, _, _, _, _) => True,
+        @SemChoiceType(_, _, _, _, _, _) =>
+          listLenInt<ConstructorSpec>(semChoiceConstructorSpecs(forced)) == 0,
+        _ => False
+      } in
+      { uninhabited = res, ctx = ctx1 }
+  }
+
+eraseReleaseNeededP: (Binder, CoreTerm, Int) -> Bool
+eraseReleaseNeededP = (binder, body, targetIndex) =>
+  (binder.multiplicity == Linear || binder.multiplicity == Affine)
+    && !coreTermTargetVarOccurs(body, [targetIndex], 0)
+
+insertSortedStr: (String, List(String)) -> List(String)
+insertSortedStr <- (s, xs) =>
+  match (xs) {
+    @[] => [s],
+    @[h, ...t] => if s < h then [s, h, ...t] else [h, ...insertSortedStr(s, t)]
+  }
+
+sortStrings: List(String) -> List(String)
+sortStrings <- xs =>
+  match (xs) {
+    @[] => [],
+    @[h, ...t] => insertSortedStr(h, sortStrings(t))
+  }
+
+findStringIndex: (String, List(String), Int) -> Int
+findStringIndex <- (target, xs, idx) =>
+  match (xs) {
+    @[] => 0,
+    @[h, ...t] =>
+      if h == target then idx else findStringIndex(target, t, idx + 1)
+  }
+
+eraseChoiceConstructorTag: (List(ConstructorSpec), ConstructorSpec) -> CtorTag
+eraseChoiceConstructorTag = (specs, spec) =>
+  match (spec.uniqueId) {
+    @Some(uid) => StrTag(uid),
+    @None =>
+      if listLenInt<ConstructorSpec>(specs) == 1 then
+        UnitTag
+      else
+        let sortedNames = sortStrings(
+          mapList<ConstructorSpec, String>(specs, s => s.name)
+        ) in
+        IntTag(findStringIndex(spec.name, sortedNames, 0))
+  }
+
+recordFieldInfoLoop: (
+  EvalCtx,
+  List(SemVal),
+  GlobalEnv,
+  List(Key),
+  Int,
+  Int,
+  Int
+) -> EraseOut({ slot: Int, fieldType: SemVal })
+recordFieldInfoLoop <- (
+  ctx,
+  curEnv,
+  recGlobals,
+  fields,
+  targetIndex,
+  fieldIndex,
+  slot
+) =>
+  match (fields) {
+    @[] =>
+      Err(
+        eraseErr(
+          "internal-invariant",
+          "projection field index out of range",
+          None
+        )
+      ),
+    @[field, ...rest] =>
+      let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+      let @Ok(@{ ft = value, ctx1 = ctx }) = evalCore(
+        innerCtx,
+        field.type,
+        curEnv
+      )
+        else! @Err(e) => Err(e) in
+      let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+      if fieldIndex == targetIndex then
+        Ok({ value = { slot = slot, fieldType = ft }, ctx = ctxRestored })
+      else
+        let er = coreFieldErasedP(ctxRestored, field, Some(ft)) in
+        let nextSlot = if er.erased then slot else slot + 1 in
+        recordFieldInfoLoop(
+          er.ctx,
+          [makeSemNeutralVar(100000000 + fieldIndex), ...curEnv],
+          recGlobals,
+          rest,
+          targetIndex,
+          fieldIndex + 1,
+          nextSlot
+        )
+  }
+
+recordTypeRuntimeFieldInfo: (EvalCtx, SemVal, Int) ->
+  EraseOut({ slot: Int, fieldType: SemVal })
+recordTypeRuntimeFieldInfo = (ctx, recordType, targetIndex) =>
+  match (recordType) {
+    @SemRecordType(@RecordType(fields, _), recEnv, recGlobals, _, _) =>
+      recordFieldInfoLoop(ctx, recEnv, recGlobals, fields, targetIndex, 0, 0),
+    _ =>
+      Err(
+        eraseErr(
+          "internal-invariant",
+          "expected SemRecordType for runtime field info",
+          None
+        )
+      )
+  }
+
+findKeyIndex: (List(Key), String, Int) -> Maybe(Int)
+findKeyIndex <- (keys, target, idx) =>
+  match (keys) {
+    @[] => None,
+    @[k, ...rest] =>
+      if k.name == target then
+        Some(idx)
+      else
+        findKeyIndex(rest, target, idx + 1)
+  }
+
+takeListInt: <A: Type>(List(A), Int) -> List(A)
+takeListInt <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    []
+  else
+    match (xs) {
+      @[] => [],
+      @[h, ...t] => [h, ...takeListInt<A>(t, n - 1)]
+    }
+
+dropListInt: <A: Type>(List(A), Int) -> List(A)
+dropListInt <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    xs
+  else
+    match (xs) {
+      @[] => [],
+      @[_, ...t] => dropListInt<A>(t, n - 1)
+    }
+
+eqMaybeStr: (Maybe(String), Maybe(String)) -> Bool
+eqMaybeStr = (a, b) =>
+  match (a) {
+    @None =>
+      match (b) {
+        @None => True,
+        @Some(_) => False
+      },
+    @Some(sa) =>
+      match (b) {
+        @None => False,
+        @Some(sb) => sa == sb
+      }
+  }
+
+applyAllSubsts: (EvalCtx, SemVal, List(Pair(Int, SemVal))) -> {
+  value: SemVal,
+  ctx: EvalCtx
+}
+applyAllSubsts <- (ctx, val, substs) =>
+  match (substs) {
+    @[] => { value = val, ctx = ctx },
+    @[sub, ...rest] =>
+      let r = substSem(ctx, val, sub.first, sub.second) in
+      applyAllSubsts(r.ctx, r.value, rest)
+  }
+
+LamBinderEntry = { erased: Bool, binder: Binder }
+
+countNonErasedEntries: List(LamBinderEntry) -> Int
+countNonErasedEntries <- entries =>
+  match (entries) {
+    @[] => 0,
+    @[e, ...rest] => (if e.erased then 0 else 1) + countNonErasedEntries(rest)
+  }
+
+wrapLambdaReleasesLoop: (
+  List(LamBinderEntry),
+  CoreTerm,
+  Int,
+  Int,
+  ErasedTerm
+) -> ErasedTerm
+wrapLambdaReleasesLoop <- (entries, bodyTerm, binderCount, position, accBody) =>
+  match (entries) {
+    @[] => accBody,
+    @[entry, ...rest] =>
+      let nextBody = if !entry.erased
+        && eraseReleaseNeededP(
+          entry.binder,
+          bodyTerm,
+          binderCount - 1 - position
+        ) then
+        let runtimeIdx = countNonErasedEntries(rest) in
+        ERelease(runtimeIdx, accBody)
+      else
+        accBody in
+      wrapLambdaReleasesLoop(
+        rest,
+        bodyTerm,
+        binderCount,
+        position + 1,
+        nextBody
+      )
+  }
+
+eraseLiteral: LiteralValue -> ErasedTerm
+eraseLiteral =
+  @IntVal(n) => ELiteral(":integer", LitScalarInt(n))
+  <| @FloatVal(f) => ELiteral(":float", LitFloatBits(toBits(f)))
+  <| @StringVal(s) => ELiteral(":string", LitScalarStr(s))
+  <| @CharVal(c) => ELiteral(":character", LitScalarChar(c))
+
+RecEntryMeta = { entry: RecEntry, typeVal: SemVal, erased: Bool }
+
+mutual {
+  eraseLambdaBindersLoop: (
+    EvalCtx,
+    EraseContext,
+    List(Binder),
+    List(SemVal),
+    GlobalEnv,
+    List(Binder),
+    List(Maybe(String)),
+    List(LamBinderEntry)
+  ) -> EraseOut({
+      ec: EraseContext,
+      finalEnv: List(SemVal),
+      revParams: List(Maybe(String)),
+      revEntries: List(LamBinderEntry)
+    })
+  eraseLambdaBindersLoop <- (
+    ctx,
+    cur,
+    expBinders,
+    curEnv,
+    piGlobals,
+    binders,
+    revParams,
+    revEntries
+  ) =>
+    match (binders) {
+      @[] =>
+        Ok({
+          value = {
+            ec = cur,
+            finalEnv = curEnv,
+            revParams = revParams,
+            revEntries = revEntries
+          },
+          ctx = ctx
+        }),
+      @[binder, ...rest] =>
+        match (expBinders) {
+          @[] =>
+            Err(
+              eraseErr(
+                "internal-invariant",
+                "lambda binder arity mismatch during erasure",
+                binder.span
+              )
+            ),
+          @[eb, ...restExp] =>
+            let oldDepth = cur.kernelContext.depth in
+            let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+            let @Ok(@{ domain = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              eb.type,
+              curEnv
+            )
+              else! @Err(e) => Err(e) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+            let er = coreBinderErasedP(ctxRestored, binder, Some(domain)) in
+            let nextParams = if er.erased then
+              revParams
+            else
+              [binder.name, ...revParams] in
+            let nextCur = eraseKernelExtend(
+              cur,
+              binder,
+              domain,
+              er.erased,
+              None
+            ) in
+            eraseLambdaBindersLoop(
+              er.ctx,
+              nextCur,
+              restExp,
+              [makeSemNeutralVar(oldDepth), ...curEnv],
+              piGlobals,
+              rest,
+              nextParams,
+              [{ erased = er.erased, binder = binder }, ...revEntries]
+            )
+        }
+    }
+
+  eraseLambdaCheck: (
+    EvalCtx,
+    EraseContext,
+    List(Binder),
+    CoreTerm,
+    Maybe(Span),
+    SemVal
+  ) -> EraseOut(ErasedTerm)
+  eraseLambdaCheck <- (ctx, ec, lambdaBinders, bodyTerm, span, expectedType0) =>
+    let @Ok(@{ expectedType = value, ctx0 = ctx }) = forceSem(
+      ctx,
+      expectedType0
+    )
+      else! @Err(e) => Err(e) in
+    match (expectedType) {
+      @SemPiGroup(
+        @PiGroup(expectedBinders, resTerm, _, _, _, _),
+        piEnv,
+        piGlobals,
+        _,
+        _
+      ) =>
+        if listLenInt<Binder>(lambdaBinders)
+          != listLenInt<Binder>(expectedBinders) then
+          Err(
+            eraseErr(
+              "internal-invariant",
+              "lambda arity mismatch during erasure",
+              span
+            )
+          )
+        else
+          let @Ok(@{ bInfo = value, ctx1 = ctx }) = eraseLambdaBindersLoop(
+            ctx0,
+            ec,
+            expectedBinders,
+            piEnv,
+            piGlobals,
+            lambdaBinders,
+            [],
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let resInner = enterCapturedGlobals(ctx1, piGlobals) in
+          let @Ok(@{ resultType = value, ctx2Raw = ctx }) = evalCore(
+            resInner,
+            resTerm,
+            bInfo.finalEnv
+          )
+            else! @Err(e) => Err(e) in
+          let ctx2 = exitCapturedGlobals(ctx1, ctx2Raw) in
+          let orderedParams = reverse<Maybe(String)>(bInfo.revParams) in
+          let entries = reverse<LamBinderEntry>(bInfo.revEntries) in
+          let binderCount = listLenInt<LamBinderEntry>(entries) in
+          let implicitWrapper = listLenInt<Maybe(String)>(orderedParams) == 0
+            && binderCount > 0 in
+          let lamName: Maybe(String) = match (ec.ownerId) {
+            @Some(oid) =>
+              if ec.topLevelP then
+                Some(oid)
+              else
+                Some("<lambda in " + oid + ">"),
+            @None => Some("<lambda>")
+          } in
+          let bodyCtx = eraseContextWithOwner(
+            bInfo.ec,
+            ec.ownerId,
+            implicitWrapper
+          ) in
+          let uninh = erasureUninhabitedResultP(ctx2, resultType) in
+          let @Ok(
+            @{ erasedBody0 = value, ctx3 = ctx }
+          ) = if uninh.uninhabited then
+            Ok({
+              value = ELiteral(":integer", LitScalarInt(0)),
+              ctx = uninh.ctx
+            })
+          else
+            eraseCheck(uninh.ctx, bodyCtx, bodyTerm, resultType)
+            else! @Err(e) => Err(e) in
+          let erasedBody = wrapLambdaReleasesLoop(
+            entries,
+            bodyTerm,
+            binderCount,
+            0,
+            erasedBody0
+          ) in
+          Ok({
+            value = ELam(
+              lamName,
+              orderedParams,
+              False,
+              implicitWrapper,
+              erasedBody
+            ),
+            ctx = ctx3
+          }),
+      _ =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "lambda expected type is not a PiGroup",
+            span
+          )
+        )
+    }
+
+  eraseRecordFieldsLoop: (
+    EvalCtx,
+    EraseContext,
+    List(SemVal),
+    GlobalEnv,
+    List(Key),
+    List(RecordEntry),
+    List(ErasedTerm)
+  ) -> EraseOut(List(ErasedTerm))
+  eraseRecordFieldsLoop <- (
+    ctx,
+    ec,
+    curEnv,
+    recGlobals,
+    fields,
+    entries,
+    revAcc
+  ) =>
+    match (fields) {
+      @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+      @[field, ...restF] =>
+        match (entries) {
+          @[] =>
+            Err(
+              eraseErr(
+                "internal-invariant",
+                "record value field count mismatch during erasure",
+                None
+              )
+            ),
+          @[entry, ...restE] =>
+            let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+            let @Ok(@{ ft = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              field.type,
+              curEnv
+            )
+              else! @Err(e) => Err(e) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+            let er = coreFieldErasedP(ctxRestored, field, Some(ft)) in
+            let envRes: {
+              nextEnv: List(SemVal),
+              ctx: EvalCtx
+            } = match (restF) {
+              @[] => { nextEnv = curEnv, ctx = er.ctx },
+              _ =>
+                let lr = kernelMakeLazyValue(
+                  er.ctx,
+                  ec.kernelContext,
+                  entry.value,
+                  Some(field.name),
+                  entry.span
+                ) in
+                { nextEnv = [lr.value, ...curEnv], ctx = lr.ctx }
+            } in
+            if er.erased then
+              eraseRecordFieldsLoop(
+                envRes.ctx,
+                ec,
+                envRes.nextEnv,
+                recGlobals,
+                restF,
+                restE,
+                revAcc
+              )
+            else
+              let fieldOwner = match (ec.ownerId) {
+                @Some(oid) => Some(oid + "." + field.name),
+                @None => None
+              } in
+              let fieldCtx = eraseContextWithOwner(
+                ec,
+                fieldOwner,
+                ec.topLevelP
+              ) in
+              let @Ok(@{ eVal = value, ctx3 = ctx }) = eraseCheck(
+                envRes.ctx,
+                fieldCtx,
+                entry.value,
+                ft
+              )
+                else! @Err(e) => Err(e) in
+              eraseRecordFieldsLoop(
+                ctx3,
+                ec,
+                envRes.nextEnv,
+                recGlobals,
+                restF,
+                restE,
+                [eVal, ...revAcc]
+              )
+        }
+    }
+
+  eraseRecordValueCheck: (
+    EvalCtx,
+    EraseContext,
+    List(RecordEntry),
+    Maybe(Span),
+    SemVal
+  ) -> EraseOut(ErasedTerm)
+  eraseRecordValueCheck <- (ctx, ec, entries, span, expectedType0) =>
+    let @Ok(@{ expectedType = value, ctx0 = ctx }) = forceSem(
+      ctx,
+      expectedType0
+    )
+      else! @Err(e) => Err(e) in
+    match (expectedType) {
+      @SemRecordType(@RecordType(fields, _), recEnv, recGlobals, _, _) =>
+        if listLenInt<Key>(fields) != listLenInt<RecordEntry>(entries) then
+          Err(
+            eraseErr(
+              "internal-invariant",
+              "record value field count mismatch during erasure",
+              span
+            )
+          )
+        else
+          let @Ok(
+            @{ erasedEntries = value, ctx1 = ctx }
+          ) = eraseRecordFieldsLoop(
+            ctx0,
+            ec,
+            recEnv,
+            recGlobals,
+            fields,
+            entries,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = ERecord(erasedEntries), ctx = ctx1 }),
+      _ =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "record value expected type is not a record type",
+            span
+          )
+        )
+    }
+
+  eraseProjectionInfer: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    String,
+    Maybe(Span)
+  ) -> EraseOut(ErasedTerm)
+  eraseProjectionInfer <- (ctx, ec, objectTerm, key, span) =>
+    let @Ok(@{ objType0 = value, ctx0 = ctx }) = inferCore(
+      ctx,
+      ec.kernelContext,
+      objectTerm
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ objType = value, ctx1 = ctx }) = forceSem(ctx0, objType0)
+      else! @Err(e) => Err(e) in
+    let unwrapped0 = unwrapSemNewtype(objType) in
+    let @Ok(@{ unwrapped = value, ctx2 = ctx }) = forceSem(ctx1, unwrapped0)
+      else! @Err(e) => Err(e) in
+    match (unwrapped) {
+      @SemRecordType(@RecordType(fields, _), _, _, _, _) =>
+        match (findKeyIndex(fields, key, 0)) {
+          @None =>
+            Err(
+              eraseErr(
+                "internal-invariant",
+                "projection field is missing from record type",
+                span
+              )
+            ),
+          @Some(index) =>
+            let @Ok(@{ info = value, ctx3 = ctx }) = recordTypeRuntimeFieldInfo(
+              ctx2,
+              unwrapped,
+              index
+            )
+              else! @Err(e) => Err(e) in
+            let @Some(field) = listGetInt<Key>(fields, index)
+              else Err(
+                eraseErr(
+                  "internal-invariant",
+                  "projection field index out of range",
+                  span
+                )
+              ) in
+            let er = coreFieldErasedP(ctx3, field, Some(info.fieldType)) in
+            if er.erased then
+              Err(
+                eraseErr(
+                  "erased-field-projection",
+                  "runtime projection of erased field " + show(key),
+                  span
+                )
+              )
+            else
+              let @Ok(@{ eObj = value, ctx4 = ctx }) = eraseCheck(
+                er.ctx,
+                ec,
+                objectTerm,
+                objType
+              )
+                else! @Err(e) => Err(e) in
+              Ok({ value = EProj(eObj, info.slot, key), ctx = ctx4 })
+        },
+      _ =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "projection object does not have a record type",
+            span
+          )
+        )
+    }
+
+  eraseAppArgsLoop: (
+    EvalCtx,
+    EraseContext,
+    List(SemVal),
+    GlobalEnv,
+    List(Binder),
+    List(CoreTerm),
+    List(ErasedTerm)
+  ) -> EraseOut(List(ErasedTerm))
+  eraseAppArgsLoop <- (ctx, ec, curEnv, piGlobals, binders, args, revAcc) =>
+    match (binders) {
+      @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+      @[binder, ...restB] =>
+        match (args) {
+          @[] =>
+            Err(
+              eraseErr(
+                "internal-invariant",
+                "application arity mismatch during erasure",
+                None
+              )
+            ),
+          @[arg, ...restA] =>
+            let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+            let @Ok(@{ domain = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              binder.type,
+              curEnv
+            )
+              else! @Err(e) => Err(e) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+            let er = coreBinderErasedP(ctxRestored, binder, Some(domain)) in
+            let @Ok(@{ nextAcc = value, ctx2 = ctx }) = if er.erased then
+              Ok({ value = revAcc, ctx = er.ctx })
+            else
+              let @Ok(@{ eArg = value, ctxA = ctx }) = eraseCheck(
+                er.ctx,
+                ec,
+                arg,
+                domain
+              )
+                else! @Err(e) => Err(e) in
+              Ok({ value = [eArg, ...revAcc], ctx = ctxA })
+              else! @Err(e) => Err(e) in
+            let envRes: {
+              nextEnv: List(SemVal),
+              ctx: EvalCtx
+            } = match (restB) {
+              @[] => { nextEnv = curEnv, ctx = ctx2 },
+              _ =>
+                let lr = kernelMakeLazyValue(
+                  ctx2,
+                  ec.kernelContext,
+                  arg,
+                  None,
+                  None
+                ) in
+                { nextEnv = [lr.value, ...curEnv], ctx = lr.ctx }
+            } in
+            eraseAppArgsLoop(
+              envRes.ctx,
+              ec,
+              envRes.nextEnv,
+              piGlobals,
+              restB,
+              restA,
+              nextAcc
+            )
+        }
+    }
+
+  eraseAppInfer: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EraseOut(ErasedTerm)
+  eraseAppInfer <- (ctx, ec, fnTerm, args, span) =>
+    let @Ok(@{ fnType0 = value, ctx0 = ctx }) = inferCore(
+      ctx,
+      ec.kernelContext,
+      fnTerm
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ fnType = value, ctx1 = ctx }) = forceSem(ctx0, fnType0)
+      else! @Err(e) => Err(e) in
+    match (fnType) {
+      @SemPiGroup(@PiGroup(binders, _, _, _, _, _), piEnv, piGlobals, _, _) =>
+        if listLenInt<Binder>(binders) != listLenInt<CoreTerm>(args) then
+          Err(
+            eraseErr(
+              "internal-invariant",
+              "application arity mismatch during erasure",
+              span
+            )
+          )
+        else
+          let @Ok(@{ eFn = value, ctx2 = ctx }) = eraseCheck(
+            ctx1,
+            ec,
+            fnTerm,
+            fnType
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ eArgs = value, ctx3 = ctx }) = eraseAppArgsLoop(
+            ctx2,
+            ec,
+            piEnv,
+            piGlobals,
+            binders,
+            args,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = EApp(eFn, eArgs), ctx = ctx3 }),
+      _ =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "application function does not have a PiGroup type",
+            span
+          )
+        )
+    }
+
+  eraseLetParts: (EvalCtx, EraseContext, Binder, CoreTerm) ->
+    EraseOut({ domain: SemVal, erased: Bool, valueDef: SemVal })
+  eraseLetParts <- (ctx, ec, binder, valTerm) =>
+    let @Ok(@{ domain = value, ctx1 = ctx }) = kernelEvaluateType(
+      ctx,
+      ec.kernelContext,
+      binder.type
+    )
+      else! @Err(e) => Err(e) in
+    let lr = kernelMakeLazyValue(
+      ctx1,
+      ec.kernelContext,
+      valTerm,
+      binder.name,
+      binder.span
+    ) in
+    let valDef = lr.value in
+    let er1 = coreBinderErasedP(lr.ctx, binder, Some(domain)) in
+    if er1.erased then
+      Ok({
+        value = { domain = domain, erased = True, valueDef = valDef },
+        ctx = er1.ctx
+      })
+    else
+      let er2 = kernelErasedType(er1.ctx, domain) in
+      Ok({
+        value = { domain = domain, erased = er2.erased, valueDef = valDef },
+        ctx = er2.ctx
+      })
+
+  eraseLetInfer: (EvalCtx, EraseContext, Binder, CoreTerm, CoreTerm) ->
+    EraseOut(ErasedTerm)
+  eraseLetInfer <- (ctx, ec, binder, valTerm, bodyTerm) =>
+    let @Ok(@{ parts = value, ctx1 = ctx }) = eraseLetParts(
+      ctx,
+      ec,
+      binder,
+      valTerm
+    )
+      else! @Err(e) => Err(e) in
+    let innerCtx = eraseKernelExtend(
+      ec,
+      binder,
+      parts.domain,
+      parts.erased,
+      Some(parts.valueDef)
+    ) in
+    if parts.erased then
+      eraseInfer(ctx1, innerCtx, bodyTerm)
+    else
+      let @Ok(@{ eVal = value, ctx2 = ctx }) = eraseCheck(
+        ctx1,
+        ec,
+        valTerm,
+        parts.domain
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ eBody = value, ctx3 = ctx }) = eraseInfer(
+        ctx2,
+        innerCtx,
+        bodyTerm
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = ELet(
+          binder.name,
+          eraseReleaseNeededP(binder, bodyTerm, 0),
+          eVal,
+          eBody
+        ),
+        ctx = ctx3
+      })
+
+  eraseLetCheck: (EvalCtx, EraseContext, Binder, CoreTerm, CoreTerm, SemVal) ->
+    EraseOut(ErasedTerm)
+  eraseLetCheck <- (ctx, ec, binder, valTerm, bodyTerm, expectedType) =>
+    let @Ok(@{ parts = value, ctx1 = ctx }) = eraseLetParts(
+      ctx,
+      ec,
+      binder,
+      valTerm
+    )
+      else! @Err(e) => Err(e) in
+    let innerCtx = eraseKernelExtend(
+      ec,
+      binder,
+      parts.domain,
+      parts.erased,
+      Some(parts.valueDef)
+    ) in
+    if parts.erased then
+      eraseCheck(ctx1, innerCtx, bodyTerm, expectedType)
+    else
+      let @Ok(@{ eVal = value, ctx2 = ctx }) = eraseCheck(
+        ctx1,
+        ec,
+        valTerm,
+        parts.domain
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ eBody = value, ctx3 = ctx }) = eraseCheck(
+        ctx2,
+        innerCtx,
+        bodyTerm,
+        expectedType
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = ELet(
+          binder.name,
+          eraseReleaseNeededP(binder, bodyTerm, 0),
+          eVal,
+          eBody
+        ),
+        ctx = ctx3
+      })
+
+  eraseCtorArgsLoop: (
+    EvalCtx,
+    EraseContext,
+    ConstructorSpec,
+    List(CoreTerm),
+    List(SemVal),
+    Int,
+    List(ErasedTerm)
+  ) -> EraseOut(List(ErasedTerm))
+  eraseCtorArgsLoop <- (ctx, ec, spec, args, payloadTypes, idx, revAcc) =>
+    match (args) {
+      @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+      @[arg, ...restA] =>
+        match (payloadTypes) {
+          @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+          @[pt, ...restPt] =>
+            let specMult = coreConstructorPayloadMultiplicity(spec, idx) in
+            let eff = effectiveConstructorPayloadMultiplicity(
+              ctx,
+              pt,
+              specMult
+            ) in
+            if eff.mult == Erased then
+              eraseCtorArgsLoop(
+                eff.ctx,
+                ec,
+                spec,
+                restA,
+                restPt,
+                idx + 1,
+                revAcc
+              )
+            else
+              let @Ok(@{ eArg = value, ctx1 = ctx }) = eraseCheck(
+                eff.ctx,
+                ec,
+                arg,
+                pt
+              )
+                else! @Err(e) => Err(e) in
+              eraseCtorArgsLoop(
+                ctx1,
+                ec,
+                spec,
+                restA,
+                restPt,
+                idx + 1,
+                [eArg, ...revAcc]
+              )
+        }
+    }
+
+  eraseConstructorInfer: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    String,
+    Maybe(String),
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EraseOut(ErasedTerm)
+  eraseConstructorInfer <- (ctx, ec, ownerTerm, name, uid, args, span) =>
+    let @Ok(@{ ownerTy = value, ctx0 = ctx }) = kernelEvaluateType(
+      ctx,
+      ec.kernelContext,
+      ownerTerm
+    )
+      else! @Err(e) => Err(e) in
+    let chRes = kernelResolveChoiceValue(ctx0, ownerTy) in
+    match (chRes.choice) {
+      @None =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "constructor type is not a choice",
+            span
+          )
+        ),
+      @Some(choiceVal) =>
+        match (findChoiceConstructorSpecByKey(choiceVal, name, uid)) {
+          @None =>
+            Err(
+              eraseErr(
+                "internal-invariant",
+                "constructor is missing from choice",
+                span
+              )
+            ),
+          @Some(spec) =>
+            let @Ok(
+              @{ payloadTypes = value, ctx1 = ctx }
+            ) = evalChoicePayloadTypes(chRes.ctx, choiceVal, spec)
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ eArgs = value, ctx2 = ctx }) = eraseCtorArgsLoop(
+              ctx1,
+              ec,
+              spec,
+              args,
+              payloadTypes,
+              0,
+              []
+            )
+              else! @Err(e) => Err(e) in
+            let folded: ErasedTerm = match (uid) {
+              @Some("std:Nat:ctor:Z") =>
+                match (eArgs) {
+                  @[] => ELiteral(":nat", LitScalarInt(0)),
+                  _ =>
+                    ECtor(
+                      eraseChoiceConstructorTag(
+                        semChoiceConstructorSpecs(choiceVal),
+                        spec
+                      ),
+                      name,
+                      uid,
+                      eArgs
+                    )
+                },
+              @Some("std:Nat:ctor:S") =>
+                match (eArgs) {
+                  @[@ELiteral(":nat", @LitScalarInt(n))] =>
+                    ELiteral(":nat", LitScalarInt(n + 1)),
+                  _ =>
+                    ECtor(
+                      eraseChoiceConstructorTag(
+                        semChoiceConstructorSpecs(choiceVal),
+                        spec
+                      ),
+                      name,
+                      uid,
+                      eArgs
+                    )
+                },
+              @Some("std:Fin:ctor:FZ") =>
+                match (eArgs) {
+                  @[] => ELiteral(":fin", LitScalarInt(0)),
+                  _ =>
+                    ECtor(
+                      eraseChoiceConstructorTag(
+                        semChoiceConstructorSpecs(choiceVal),
+                        spec
+                      ),
+                      name,
+                      uid,
+                      eArgs
+                    )
+                },
+              @Some("std:Fin:ctor:FS") =>
+                match (eArgs) {
+                  @[@ELiteral(":fin", @LitScalarInt(n))] =>
+                    ELiteral(":fin", LitScalarInt(n + 1)),
+                  _ =>
+                    ECtor(
+                      eraseChoiceConstructorTag(
+                        semChoiceConstructorSpecs(choiceVal),
+                        spec
+                      ),
+                      name,
+                      uid,
+                      eArgs
+                    )
+                },
+              _ =>
+                ECtor(
+                  eraseChoiceConstructorTag(
+                    semChoiceConstructorSpecs(choiceVal),
+                    spec
+                  ),
+                  name,
+                  uid,
+                  eArgs
+                )
+            } in
+            Ok({ value = folded, ctx = ctx2 })
+        }
+    }
+
+  extendBranchPayloadsLoop: (
+    EvalCtx,
+    EraseContext,
+    ConstructorSpec,
+    List(Binder),
+    List(SemVal),
+    List(SemVal),
+    Bool,
+    Int,
+    List(Maybe(String))
+  ) -> { ec: EraseContext, runtimeBinders: List(Maybe(String)), ctx: EvalCtx }
+  extendBranchPayloadsLoop <- (
+    ctx,
+    ec,
+    spec,
+    binders,
+    payloadTypes,
+    args,
+    matched,
+    idx,
+    revRuntime
+  ) =>
+    match (binders) {
+      @[] => {
+        ec = ec,
+        runtimeBinders = reverse<Maybe(String)>(revRuntime),
+        ctx = ctx
+      },
+      @[binder, ...restB] =>
+        match (payloadTypes) {
+          @[] => {
+            ec = ec,
+            runtimeBinders = reverse<Maybe(String)>(revRuntime),
+            ctx = ctx
+          },
+          @[pt, ...restPt] =>
+            match (args) {
+              @[] => {
+                ec = ec,
+                runtimeBinders = reverse<Maybe(String)>(revRuntime),
+                ctx = ctx
+              },
+              @[arg, ...restArg] =>
+                let er = constructorPayloadErasedP(
+                  ctx,
+                  binder,
+                  pt,
+                  spec,
+                  idx
+                ) in
+                let defOpt = if matched then Some(arg) else None in
+                let nextEc = eraseKernelExtend(
+                  ec,
+                  binder,
+                  pt,
+                  er.erased,
+                  defOpt
+                ) in
+                let nextRev = if er.erased then
+                  revRuntime
+                else
+                  [binder.name, ...revRuntime] in
+                extendBranchPayloadsLoop(
+                  er.ctx,
+                  nextEc,
+                  spec,
+                  restB,
+                  restPt,
+                  restArg,
+                  matched,
+                  idx + 1,
+                  nextRev
+                )
+            }
+        }
+    }
+
+  extendIndexBindersLoop: (EraseContext, List(Binder), List(SemVal)) ->
+    EraseContext
+  extendIndexBindersLoop <- (ec, binders, types) =>
+    match (binders) {
+      @[] => ec,
+      @[ib, ...restB] =>
+        match (types) {
+          @[] => ec,
+          @[ty, ...restT] =>
+            extendIndexBindersLoop(
+              eraseKernelExtend(ec, ib, ty, True, None),
+              restB,
+              restT
+            )
+        }
+    }
+
+  eraseFamilyCaseAlt: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    Maybe(CoreTerm),
+    FamilyInfo,
+    SemVal,
+    Maybe(SemVal),
+    CaseAlternative
+  ) -> EraseOut(ErasedAlt)
+  eraseFamilyCaseAlt <- (
+    ctx,
+    ec,
+    resultTypeTerm,
+    motiveTerm,
+    familyInfo,
+    resultType,
+    motiveValOpt,
+    alt
+  ) =>
+    let kctx = ec.kernelContext in
+    let depth = kctx.depth in
+    let name = alt.constructorName in
+    let uid = alt.constructorUniqueId in
+    let binders = alt.binders in
+    let indexBinders = alt.indexBinders in
+    let bc = listLenInt<Binder>(indexBinders) in
+    let planRes = familyCaseBranchPlan(ctx, familyInfo, name, uid, depth) in
+    match (planRes.plan) {
+      @None =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "family case alternative constructor is missing",
+            alt.span
+          )
+        ),
+      @Some(plan) =>
+        let unify = familyCaseUnifyBranch(
+          planRes.ctx,
+          plan,
+          familyInfo.spineArgs,
+          depth
+        ) in
+        let isImp = match (unify.status) {
+          @UnifyImpossible => True,
+          _ => alt.isImpossible
+        } in
+        if isImp then
+          Err(
+            eraseErr(
+              "internal-invariant",
+              "impossible family case alternative reached erasure",
+              alt.span
+            )
+          )
+        else
+          let bcRes = applyAllSubsts(
+            unify.ctx,
+            plan.choiceType,
+            unify.allSubsts
+          ) in
+          let branchChoice = bcRes.value in
+          let spec = plan.spec in
+          let ptRes = familyCasePlanPayloadTypes(
+            bcRes.ctx,
+            plan,
+            unify.allSubsts
+          ) in
+          let ibtRes = familyCasePlanIndexBinderTypes(
+            ptRes.ctx,
+            plan,
+            unify.allSubsts
+          ) in
+          let refRes = kernelFamilyRefineContext(
+            ibtRes.ctx,
+            kctx,
+            unify.contextSubsts
+          ) in
+          let cur0: EraseContext = {
+            ...ec,
+            kernelContext = refRes.kctx,
+            topLevelP = False
+          } in
+          let cur1 = extendIndexBindersLoop(cur0, indexBinders, ibtRes.types) in
+          let payloadCount = listLenInt<Binder>(binders) in
+          let runtimeArity = listLenInt<SemVal>(ptRes.types) in
+          let payloadNeutrals = makeNeutralListFrom(depth + bc, payloadCount) in
+          let @Ok(
+            @{ allPayloadTypes = value, ctx1 = ctx }
+          ) = match (spec.proofBinders) {
+            @[] => Ok({ value = ptRes.types, ctx = refRes.ctx }),
+            _ =>
+              let @Ok(@{ pfTypes = value, ctxP = ctx }) = evalChoiceProofTypes(
+                refRes.ctx,
+                branchChoice,
+                spec,
+                takeListInt<SemVal>(payloadNeutrals, runtimeArity),
+                dropListInt<SemVal>(payloadNeutrals, runtimeArity)
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = appendList<SemVal>(ptRes.types, pfTypes),
+                ctx = ctxP
+              })
+          }
+            else! @Err(e) => Err(e) in
+          let extRes = extendBranchPayloadsLoop(
+            ctx1,
+            cur1,
+            spec,
+            binders,
+            allPayloadTypes,
+            payloadNeutrals,
+            False,
+            0,
+            []
+          ) in
+          let ctorVal = SemConstructor(
+            branchChoice,
+            None,
+            name,
+            uid,
+            payloadNeutrals,
+            None,
+            alt.span
+          ) in
+          let @Ok(@{ bType0 = value, ctx2 = ctx }) = match (motiveValOpt) {
+            @Some(mv) => applySem(extRes.ctx, mv, [ctorVal]),
+            @None => kernelEvaluateType(extRes.ctx, refRes.kctx, resultTypeTerm)
+          }
+            else! @Err(e) => Err(e) in
+          let subRes = applyAllSubsts(ctx2, bType0, unify.allSubsts) in
+          let @Some(bodyTerm) = alt.body
+            else Err(
+              eraseErr(
+                "internal-invariant",
+                "family case alternative has no body",
+                alt.span
+              )
+            ) in
+          let @Ok(@{ eBody = value, ctx3 = ctx }) = eraseCheck(
+            subRes.ctx,
+            extRes.ec,
+            bodyTerm,
+            subRes.value
+          )
+            else! @Err(e) => Err(e) in
+          let tag = eraseChoiceConstructorTag(
+            semChoiceConstructorSpecs(branchChoice),
+            spec
+          ) in
+          Ok({
+            value = {
+              tag = tag,
+              ctorName = name,
+              ctorUniqueId = uid,
+              binders = extRes.runtimeBinders,
+              body = eBody
+            },
+            ctx = ctx3
+          })
+    }
+
+  eraseFamilyCaseAltsLoop: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    Maybe(CoreTerm),
+    FamilyInfo,
+    SemVal,
+    Maybe(SemVal),
+    List(CaseAlternative),
+    List(ErasedAlt)
+  ) -> EraseOut(List(ErasedAlt))
+  eraseFamilyCaseAltsLoop <- (
+    ctx,
+    ec,
+    resTerm,
+    motiveTerm,
+    famInfo,
+    resType,
+    motiveValOpt,
+    alts,
+    revAcc
+  ) =>
+    match (alts) {
+      @[] => Ok({ value = reverse<ErasedAlt>(revAcc), ctx = ctx }),
+      @[alt, ...rest] =>
+        let @Ok(@{ eAlt = value, ctx1 = ctx }) = eraseFamilyCaseAlt(
+          ctx,
+          ec,
+          resTerm,
+          motiveTerm,
+          famInfo,
+          resType,
+          motiveValOpt,
+          alt
+        )
+          else! @Err(e) => Err(e) in
+        eraseFamilyCaseAltsLoop(
+          ctx1,
+          ec,
+          resTerm,
+          motiveTerm,
+          famInfo,
+          resType,
+          motiveValOpt,
+          rest,
+          [eAlt, ...revAcc]
+        )
+    }
+
+  eraseChoiceCaseAlt: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    Maybe(CoreTerm),
+    SemVal,
+    SemVal,
+    CaseAlternative
+  ) -> EraseOut(ErasedAlt)
+  eraseChoiceCaseAlt <- (
+    ctx,
+    ec,
+    scrutineeTerm,
+    motiveTermOpt,
+    choiceVal,
+    resultType,
+    alt
+  ) =>
+    let name = alt.constructorName in
+    let uid = alt.constructorUniqueId in
+    match (findChoiceConstructorSpecByKey(choiceVal, name, uid)) {
+      @None =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "case alternative constructor is missing",
+            alt.span
+          )
+        ),
+      @Some(spec) =>
+        let @Ok(@{ payloadTypes = value, ctx0 = ctx }) = evalChoicePayloadTypes(
+          ctx,
+          choiceVal,
+          spec
+        )
+          else! @Err(e) => Err(e) in
+        let kctx = ec.kernelContext in
+        let depth = kctx.depth in
+        let binders = alt.binders in
+        let binderCount = listLenInt<Binder>(binders) in
+        let scrRes: {
+          scrVal: Maybe(SemVal),
+          ctx: EvalCtx
+        } = match (kernelEvaluateType(ctx0, kctx, scrutineeTerm)) {
+          @Err(_) => { scrVal = None, ctx = ctx0 },
+          @Ok(r) =>
+            match (forceSem(r.ctx, r.value)) {
+              @Err(_) => { scrVal = Some(r.value), ctx = r.ctx },
+              @Ok(rf) => { scrVal = Some(rf.value), ctx = rf.ctx }
+            }
+        } in
+        let matchInfo: {
+          matched: Bool,
+          args: List(SemVal),
+          matchedVal: Maybe(SemVal)
+        } = match (scrRes.scrVal) {
+          @Some(sv) =>
+            match (sv) {
+              @SemConstructor(_, _, cName, cUid, cArgs, _, _) =>
+                if cName == spec.name
+                  && eqMaybeStr(cUid, spec.uniqueId)
+                  && listLenInt<SemVal>(cArgs) == binderCount then
+                  { matched = True, args = cArgs, matchedVal = Some(sv) }
+                else
+                  {
+                    matched = False,
+                    args = makeNeutralListFrom(depth, binderCount),
+                    matchedVal = None
+                  },
+              _ => {
+                matched = False,
+                args = makeNeutralListFrom(depth, binderCount),
+                matchedVal = None
+              }
+            },
+          @None => {
+            matched = False,
+            args = makeNeutralListFrom(depth, binderCount),
+            matchedVal = None
+          }
+        } in
+        let runtimeArity = listLenInt<SemVal>(payloadTypes) in
+        let @Ok(
+          @{ allPayloadTypes = value, ctx1 = ctx }
+        ) = match (spec.proofBinders) {
+          @[] => Ok({ value = payloadTypes, ctx = scrRes.ctx }),
+          _ =>
+            let @Ok(@{ pfTypes = value, ctxP = ctx }) = evalChoiceProofTypes(
+              scrRes.ctx,
+              choiceVal,
+              spec,
+              takeListInt<SemVal>(matchInfo.args, runtimeArity),
+              dropListInt<SemVal>(matchInfo.args, runtimeArity)
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = appendList<SemVal>(payloadTypes, pfTypes),
+              ctx = ctxP
+            })
+        }
+          else! @Err(e) => Err(e) in
+        let extRes = extendBranchPayloadsLoop(
+          ctx1,
+          ec,
+          spec,
+          binders,
+          allPayloadTypes,
+          matchInfo.args,
+          matchInfo.matched,
+          0,
+          []
+        ) in
+        let ctorVal = match (matchInfo.matchedVal) {
+          @Some(sv) => sv,
+          @None =>
+            SemConstructor(
+              choiceVal,
+              None,
+              spec.name,
+              spec.uniqueId,
+              matchInfo.args,
+              None,
+              alt.span
+            )
+        } in
+        let refRes: { ec: EraseContext, ctx: EvalCtx } = match (scrutineeTerm) {
+          @Var(vIdx, _) =>
+            let targetLevel = depth - 1 - vIdx in
+            if targetLevel >= 0 then
+              let rk = kernelRefineContext(
+                extRes.ctx,
+                extRes.ec.kernelContext,
+                targetLevel,
+                ctorVal
+              ) in
+              {
+                ec = {
+                  ...extRes.ec,
+                  kernelContext = rk.kctx,
+                  topLevelP = False
+                },
+                ctx = rk.ctx
+              }
+            else
+              { ec = extRes.ec, ctx = extRes.ctx },
+          _ => { ec = extRes.ec, ctx = extRes.ctx }
+        } in
+        let @Ok(@{ branchTy = value, ctx2 = ctx }) = match (motiveTermOpt) {
+          @Some(mTerm) =>
+            let @Ok(@{ mVal = value, ctxM = ctx }) = kernelEvaluateType(
+              refRes.ctx,
+              kctx,
+              mTerm
+            )
+              else! @Err(e) => Err(e) in
+            applySem(ctxM, mVal, [ctorVal]),
+          @None => Ok({ value = resultType, ctx = refRes.ctx })
+        }
+          else! @Err(e) => Err(e) in
+        let @Some(bodyTerm) = alt.body
+          else Err(
+            eraseErr(
+              "internal-invariant",
+              "case alternative has no body",
+              alt.span
+            )
+          ) in
+        let @Ok(@{ eBody = value, ctx3 = ctx }) = eraseCheck(
+          ctx2,
+          refRes.ec,
+          bodyTerm,
+          branchTy
+        )
+          else! @Err(e) => Err(e) in
+        let tag = eraseChoiceConstructorTag(
+          semChoiceConstructorSpecs(choiceVal),
+          spec
+        ) in
+        Ok({
+          value = {
+            tag = tag,
+            ctorName = name,
+            ctorUniqueId = uid,
+            binders = extRes.runtimeBinders,
+            body = eBody
+          },
+          ctx = ctx3
+        })
+    }
+
+  eraseChoiceCaseAltsLoop: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    Maybe(CoreTerm),
+    SemVal,
+    SemVal,
+    List(CaseAlternative),
+    List(ErasedAlt)
+  ) -> EraseOut(List(ErasedAlt))
+  eraseChoiceCaseAltsLoop <- (
+    ctx,
+    ec,
+    scrTerm,
+    motiveOpt,
+    choiceVal,
+    resType,
+    alts,
+    revAcc
+  ) =>
+    match (alts) {
+      @[] => Ok({ value = reverse<ErasedAlt>(revAcc), ctx = ctx }),
+      @[alt, ...rest] =>
+        let @Ok(@{ eAlt = value, ctx1 = ctx }) = eraseChoiceCaseAlt(
+          ctx,
+          ec,
+          scrTerm,
+          motiveOpt,
+          choiceVal,
+          resType,
+          alt
+        )
+          else! @Err(e) => Err(e) in
+        eraseChoiceCaseAltsLoop(
+          ctx1,
+          ec,
+          scrTerm,
+          motiveOpt,
+          choiceVal,
+          resType,
+          rest,
+          [eAlt, ...revAcc]
+        )
+    }
+
+  eraseCaseInfer: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    CoreTerm,
+    CoreTerm,
+    Maybe(CoreTerm),
+    List(CaseAlternative),
+    Maybe(Span),
+    Maybe(SemVal)
+  ) -> EraseOut(ErasedTerm)
+  eraseCaseInfer <- (
+    ctx,
+    ec,
+    scrutineeTerm,
+    scrTypeTerm,
+    resTypeTerm,
+    motiveOpt,
+    branches,
+    span,
+    expectedOpt
+  ) =>
+    let kctx = ec.kernelContext in
+    let @Ok(@{ resultType = value, ctx0 = ctx }) = match (expectedOpt) {
+      @Some(exp) => Ok({ value = exp, ctx = ctx }),
+      @None => kernelEvaluateType(ctx, kctx, resTypeTerm)
+    }
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ scrutineeType = value, ctx1 = ctx }) = kernelEvaluateType(
+      ctx0,
+      kctx,
+      scrTypeTerm
+    )
+      else! @Err(e) => Err(e) in
+    let chRes = kernelResolveChoiceValue(ctx1, scrutineeType) in
+    match (chRes.choice) {
+      @Some(choiceVal) =>
+        let @Ok(@{ eScrut = value, ctx2 = ctx }) = eraseCheck(
+          chRes.ctx,
+          ec,
+          scrutineeTerm,
+          scrutineeType
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ eAlts = value, ctx3 = ctx }) = eraseChoiceCaseAltsLoop(
+          ctx2,
+          ec,
+          scrutineeTerm,
+          motiveOpt,
+          choiceVal,
+          resultType,
+          branches,
+          []
+        )
+          else! @Err(e) => Err(e) in
+        Ok({ value = ECase(eScrut, eAlts), ctx = ctx3 }),
+      @None =>
+        let famRes = extractFamilyCaseSchemas(chRes.ctx, scrutineeType) in
+        match (famRes.info) {
+          @None =>
+            Err(
+              eraseErr(
+                "internal-invariant",
+                "case scrutinee is not a choice",
+                span
+              )
+            ),
+          @Some(famInfo) =>
+            let @Ok(@{ eScrut = value, ctx2 = ctx }) = eraseCheck(
+              famRes.ctx,
+              ec,
+              scrutineeTerm,
+              scrutineeType
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ motiveValOpt = value, ctx3 = ctx }) = match (motiveOpt) {
+              @Some(mTerm) =>
+                let @Ok(@{ mv = value, ctxM = ctx }) = kernelEvaluateType(
+                  ctx2,
+                  kctx,
+                  mTerm
+                )
+                  else! @Err(e) => Err(e) in
+                Ok({ value = Some(mv), ctx = ctxM }),
+              @None => Ok({ value = None, ctx = ctx2 })
+            }
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ eAlts = value, ctx4 = ctx }) = eraseFamilyCaseAltsLoop(
+              ctx3,
+              ec,
+              resTypeTerm,
+              motiveOpt,
+              famInfo,
+              resultType,
+              motiveValOpt,
+              branches,
+              []
+            )
+              else! @Err(e) => Err(e) in
+            Ok({ value = ECase(eScrut, eAlts), ctx = ctx4 })
+        }
+    }
+
+  eraseRecGroupCollectLoop: (
+    EvalCtx,
+    KernelContext,
+    EraseContext,
+    List(RecEntry),
+    List(RecEntryMeta)
+  ) -> EraseOut({ ec: EraseContext, metas: List(RecEntryMeta) })
+  eraseRecGroupCollectLoop <- (ctx, origKctx, curEc, entries, revMetas) =>
+    match (entries) {
+      @[] =>
+        Ok({
+          value = { ec = curEc, metas = reverse<RecEntryMeta>(revMetas) },
+          ctx = ctx
+        }),
+      @[entry, ...rest] =>
+        let @Ok(@{ tyVal = value, ctx0 = ctx }) = kernelEvaluateType(
+          ctx,
+          origKctx,
+          entry.type
+        )
+          else! @Err(e) => Err(e) in
+        let tl = typeLevelSignatureP(ctx0, tyVal) in
+        let er = if tl.isType then
+          { erased = True, ctx = tl.ctx }
+        else
+          erasedResultSignatureP(tl.ctx, tyVal) in
+        let @Ok(@{ tyTerm = value, ctx1 = ctx }) = readbackValue(
+          er.ctx,
+          tyVal,
+          curEc.kernelContext.depth
+        )
+          else! @Err(e) => Err(e) in
+        let bMult = if er.erased then Erased else Default in
+        let binder = makeBinder(
+          Some(entry.name),
+          tyTerm,
+          bMult,
+          Explicit,
+          NoneRole,
+          entry.span
+        ) in
+        let nextEc = eraseKernelExtend(curEc, binder, tyVal, er.erased, None) in
+        eraseRecGroupCollectLoop(
+          ctx1,
+          origKctx,
+          nextEc,
+          rest,
+          [{ entry = entry, typeVal = tyVal, erased = er.erased }, ...revMetas]
+        )
+    }
+
+  eraseRecGroupBodiesLoop: (
+    EvalCtx,
+    EraseContext,
+    List(RecEntryMeta),
+    List(ErasedRecEntry)
+  ) -> EraseOut(List(ErasedRecEntry))
+  eraseRecGroupBodiesLoop <- (ctx, curEc, metas, revAcc) =>
+    match (metas) {
+      @[] => Ok({ value = reverse<ErasedRecEntry>(revAcc), ctx = ctx }),
+      @[m, ...rest] =>
+        if m.erased then
+          eraseRecGroupBodiesLoop(ctx, curEc, rest, revAcc)
+        else
+          let entryOwner: Maybe(String) = match (
+            runtimeModuleFromId(curEc.ownerId)
+          ) {
+            @Some(modName) => Some(modName + ":" + m.entry.name),
+            @None => Some(m.entry.name)
+          } in
+          let entryCtx = eraseContextWithOwner(curEc, entryOwner, True) in
+          let @Ok(@{ eBody = value, ctx1 = ctx }) = eraseCheck(
+            ctx,
+            entryCtx,
+            m.entry.body,
+            m.typeVal
+          )
+            else! @Err(e) => Err(e) in
+          eraseRecGroupBodiesLoop(
+            ctx1,
+            curEc,
+            rest,
+            [{ name = m.entry.name, body = eBody }, ...revAcc]
+          )
+    }
+
+  eraseRecGroupInfer: (EvalCtx, EraseContext, List(RecEntry)) ->
+    EraseOut(ErasedTerm)
+  eraseRecGroupInfer <- (ctx, ec, entries) =>
+    let @Ok(@{ col = value, ctx1 = ctx }) = eraseRecGroupCollectLoop(
+      ctx,
+      ec.kernelContext,
+      ec,
+      entries,
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ eEntries = value, ctx2 = ctx }) = eraseRecGroupBodiesLoop(
+      ctx1,
+      col.ec,
+      col.metas,
+      []
+    )
+      else! @Err(e) => Err(e) in
+    Ok({ value = ERecGroup(eEntries), ctx = ctx2 })
+
+  eraseWfRecIndicesLoop: (
+    EvalCtx,
+    EraseContext,
+    List(CoreTerm),
+    List(SemVal),
+    List(Binder),
+    List(ErasedTerm)
+  ) -> EraseOut(List(ErasedTerm))
+  eraseWfRecIndicesLoop <- (ctx, ec, indexTerms, domains, binders, revAcc) =>
+    match (indexTerms) {
+      @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+      @[idxTerm, ...restI] =>
+        match (domains) {
+          @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+          @[dom, ...restD] =>
+            match (binders) {
+              @[] => Ok({ value = reverse<ErasedTerm>(revAcc), ctx = ctx }),
+              @[b, ...restB] =>
+                let er = coreBinderErasedP(ctx, b, Some(dom)) in
+                if er.erased then
+                  eraseWfRecIndicesLoop(er.ctx, ec, restI, restD, restB, revAcc)
+                else
+                  let @Ok(@{ eIdx = value, ctx1 = ctx }) = eraseCheck(
+                    er.ctx,
+                    ec,
+                    idxTerm,
+                    dom
+                  )
+                    else! @Err(e) => Err(e) in
+                  eraseWfRecIndicesLoop(
+                    ctx1,
+                    ec,
+                    restI,
+                    restD,
+                    restB,
+                    [eIdx, ...revAcc]
+                  )
+            }
+        }
+    }
+
+  eraseWfRecInfer: (
+    EvalCtx,
+    EraseContext,
+    CoreTerm,
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EraseOut(ErasedTerm)
+  eraseWfRecInfer <- (ctx, ec, evTerm, stepTerm, indexTerms, span) =>
+    let kctx = ec.kernelContext in
+    let @Ok(@{ evTy0 = value, ctx0 = ctx }) = inferCore(ctx, kctx, evTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ evTy = value, ctx1 = ctx }) = forceSem(ctx0, evTy0)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ stepTy0 = value, ctx2 = ctx }) = inferCore(ctx1, kctx, stepTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ stepTy = value, ctx3 = ctx }) = forceSem(ctx2, stepTy0)
+      else! @Err(e) => Err(e) in
+    let domains: List(SemVal) = match (evTy) {
+      @SemAccType(ts, _, _, _, _, _) => ts,
+      _ => []
+    } in
+    let stepBinders: List(Binder) = match (stepTy) {
+      @SemPiGroup(@PiGroup(bs, _, _, _, _, _), _, _, _, _) => bs,
+      _ => []
+    } in
+    let @Ok(@{ eIndices = value, ctx4 = ctx }) = eraseWfRecIndicesLoop(
+      ctx3,
+      ec,
+      indexTerms,
+      domains,
+      stepBinders,
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let stepCtx = eraseContextWithOwner(ec, ec.ownerId, True) in
+    let @Ok(@{ eStep0 = value, ctx5 = ctx }) = eraseCheck(
+      ctx4,
+      stepCtx,
+      stepTerm,
+      stepTy
+    )
+      else! @Err(e) => Err(e) in
+    let eStep = match (eStep0) {
+      @ELam(nm, ps, _, iw, body) => ELam(nm, ps, True, iw, body),
+      other => other
+    } in
+    Ok({ value = EWfRec(ec.ownerId, eStep, eIndices), ctx = ctx5 })
+
+  eraseInfer: (EvalCtx, EraseContext, CoreTerm) -> EraseOut(ErasedTerm)
+  eraseInfer <- (ctx, ec, term) =>
+    match (term) {
+      @Var(index, _) =>
+        let @Ok(rIdx) = eraseVariableIndex(ec, index, term)
+          else! @Err(e) => Err(e) in
+        Ok({ value = EVar(rIdx), ctx = ctx }),
+      @Global(id, _) => Ok({ value = EGlobal(id), ctx = ctx }),
+      @Literal(lit, _) => Ok({ value = eraseLiteral(lit), ctx = ctx }),
+      @LamGroup(params, body, span) =>
+        let @Ok(@{ ty = value, ctx0 = ctx }) = inferCore(
+          ctx,
+          ec.kernelContext,
+          term
+        )
+          else! @Err(e) => Err(e) in
+        eraseLambdaCheck(ctx0, ec, params, body, span, ty),
+      @AppGroup(fn, args, span) => eraseAppInfer(ctx, ec, fn, args, span),
+      @RecordValue(entries, span) =>
+        let @Ok(@{ ty = value, ctx0 = ctx }) = inferCore(
+          ctx,
+          ec.kernelContext,
+          term
+        )
+          else! @Err(e) => Err(e) in
+        eraseRecordValueCheck(ctx0, ec, entries, span, ty),
+      @Projection(obj, key, span) =>
+        eraseProjectionInfer(ctx, ec, obj, key, span),
+      @Let(binder, valTerm, bodyTerm, _) =>
+        eraseLetInfer(ctx, ec, binder, valTerm, bodyTerm),
+      @Constructor(owner, name, uid, args, span) =>
+        eraseConstructorInfer(ctx, ec, owner, name, uid, args, span),
+      @Case(scr, scrTy, resTy, motive, branches, span) =>
+        eraseCaseInfer(
+          ctx,
+          ec,
+          scr,
+          scrTy,
+          resTy,
+          motive,
+          branches,
+          span,
+          None
+        ),
+      @RecGroup(entries, _) => eraseRecGroupInfer(ctx, ec, entries),
+      @Coerce(inner, _, _) =>
+        let @Ok(@{ innerTy = value, ctx0 = ctx }) = inferCore(
+          ctx,
+          ec.kernelContext,
+          inner
+        )
+          else! @Err(e) => Err(e) in
+        eraseCheck(ctx0, ec, inner, innerTy),
+      @WfRec(ev, step, indices, span) =>
+        eraseWfRecInfer(ctx, ec, ev, step, indices, span),
+      @MultiplicityType(_, _, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "multiplicity type term reached runtime erasure",
+            span
+          )
+        ),
+      @CoreRefl(_, _, span) =>
+        Err(
+          eraseErr(
+            "proof-term-in-runtime",
+            "Refl proof term reached runtime erasure",
+            span
+          )
+        ),
+      @Rewrite(_, _, _, span) =>
+        Err(
+          eraseErr(
+            "proof-term-in-runtime",
+            "rewrite proof term reached runtime erasure",
+            span
+          )
+        ),
+      @CoreAcc(_, _, _, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "Acc type term reached runtime erasure",
+            span
+          )
+        ),
+      @CoreAccIntro(_, _, _, _, span) =>
+        Err(
+          eraseErr(
+            "proof-term-in-runtime",
+            "AccIntro proof term reached runtime erasure",
+            span
+          )
+        ),
+      @Newtype(_, _, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "newtype type term reached runtime erasure",
+            span
+          )
+        ),
+      @Choice(_, _, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "choice type term reached runtime erasure",
+            span
+          )
+        ),
+      @Universe(_, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "universe term reached runtime erasure",
+            span
+          )
+        ),
+      @PiGroup(_, _, _, _, _, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "PiGroup term reached runtime erasure",
+            span
+          )
+        ),
+      @RecordType(_, span) =>
+        Err(
+          eraseErr(
+            "type-term-in-runtime",
+            "record type term reached runtime erasure",
+            span
+          )
+        ),
+      @Meta(_, span) =>
+        Err(
+          eraseErr(
+            "internal-invariant",
+            "unsolved meta reached runtime erasure",
+            span
+          )
+        )
+    }
+
+  eraseCheck: (EvalCtx, EraseContext, CoreTerm, SemVal) -> EraseOut(ErasedTerm)
+  eraseCheck <- (ctx, ec, term, expectedType) =>
+    match (term) {
+      @LamGroup(params, body, span) =>
+        eraseLambdaCheck(ctx, ec, params, body, span, expectedType),
+      @RecordValue(entries, span) =>
+        let @Ok(@{ forced = value, ctx0 = ctx }) = forceSem(ctx, expectedType)
+          else! @Err(e) => Err(e) in
+        match (forced) {
+          @SemRecordType(_, _, _, _, _) =>
+            eraseRecordValueCheck(ctx0, ec, entries, span, forced),
+          _ => eraseInfer(ctx0, ec, term)
+        },
+      @Let(binder, valTerm, bodyTerm, _) =>
+        eraseLetCheck(ctx, ec, binder, valTerm, bodyTerm, expectedType),
+      @Case(scr, scrTy, resTy, motive, branches, span) =>
+        eraseCaseInfer(
+          ctx,
+          ec,
+          scr,
+          scrTy,
+          resTy,
+          motive,
+          branches,
+          span,
+          Some(expectedType)
+        ),
+      @Coerce(inner, _, _) =>
+        let @Ok(@{ innerTy = value, ctx0 = ctx }) = inferCore(
+          ctx,
+          ec.kernelContext,
+          inner
+        )
+          else! @Err(e) => Err(e) in
+        eraseCheck(ctx0, ec, inner, innerTy),
+      _ => eraseInfer(ctx, ec, term)
+    }
+}
+
+eraseCoreDefinition: (EvalCtx, CoreDef) -> EraseOut(Maybe(ErasedCoreDef))
+eraseCoreDefinition = (ctx, def) =>
+  if def.kind == DefOracle || def.valueMultiplicity == Erased then
+    Ok({ value = None, ctx = ctx })
+  else
+    let @Ok(@{ declaredType = value, ctx0 = ctx }) = evalCore(
+      ctx,
+      def.signature,
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let tl = typeLevelSignatureP(ctx0, declaredType) in
+    if tl.isType then
+      Ok({ value = None, ctx = tl.ctx })
+    else
+      let er = erasedResultSignatureP(tl.ctx, declaredType) in
+      if er.erased then
+        Ok({ value = None, ctx = er.ctx })
+      else
+        match (def.body) {
+          @None => Ok({ value = None, ctx = er.ctx }),
+          @Some(bodyTerm) =>
+            let displayOwner = eraseDisplayOwnerId(def) in
+            let ec = makeEraseContext(
+              Some(displayOwner),
+              runtimeModuleFromId(Some(def.id)),
+              True
+            ) in
+            let @Ok(@{ eBody = value, ctx1 = ctx }) = eraseCheck(
+              er.ctx,
+              ec,
+              bodyTerm,
+              declaredType
+            )
+              else! @Err(e) => Err(e) in
+            Ok({ value = Some({ id = def.id, body = eBody }), ctx = ctx1 })
+        }
+
+buildErasedCacheLoop: (EvalCtx, List(CoreDef), ErasedDefCache) ->
+  Result(ErasedDefCache, Diagnostic)
+buildErasedCacheLoop <- (ctx, defs, cache) =>
+  match (defs) {
+    @[] => Ok(cache),
+    @[def, ...rest] =>
+      let @Ok(@{ erasedOpt = value, ctx1 = ctx }) = eraseCoreDefinition(
+        ctx,
+        def
+      )
+        else! @Err(e) => Err(e) in
+      let nextCache = M.insert<String, Maybe(ErasedCoreDef)>(
+        cache,
+        def.id,
+        erasedOpt
+      ) in
+      buildErasedCacheLoop(ctx1, rest, nextCache)
+  }
+
+buildPreludeErasedCache: (List(CoreDef), GlobalEnv) ->
+  Result(ErasedDefCache, Diagnostic)
+buildPreludeErasedCache = (preludeDefs, globalEnv) =>
+  buildErasedCacheLoop(
+    makeEvalCtx(globalEnv),
+    preludeDefs,
+    M.empty<String, Maybe(ErasedCoreDef)>()
+  )
+
+eraseDefsLoop: (
+  EvalCtx,
+  List(CoreDef),
+  Maybe(ErasedDefCache),
+  List(ErasedCoreDef)
+) -> Result(List(ErasedCoreDef), Diagnostic)
+eraseDefsLoop <- (ctx, defs, cacheOpt, revAcc) =>
+  match (defs) {
+    @[] => Ok(reverse<ErasedCoreDef>(revAcc)),
+    @[def, ...rest] =>
+      let cached = match (cacheOpt) {
+        @Some(cache) => M.lookup<String, Maybe(ErasedCoreDef)>(cache, def.id),
+        @None => None
+      } in
+      match (cached) {
+        @Some(@None) => eraseDefsLoop(ctx, rest, cacheOpt, revAcc),
+        @Some(@Some(edef)) =>
+          eraseDefsLoop(ctx, rest, cacheOpt, [edef, ...revAcc]),
+        @None =>
+          let @Ok(@{ erasedOpt = value, ctx1 = ctx }) = eraseCoreDefinition(
+            ctx,
+            def
+          )
+            else! @Err(e) => Err(e) in
+          let nextAcc = match (erasedOpt) {
+            @Some(edef) => [edef, ...revAcc],
+            @None => revAcc
+          } in
+          eraseDefsLoop(ctx1, rest, cacheOpt, nextAcc)
+      }
+  }
+
+eraseProgram: (CheckedProgram, Maybe(ErasedDefCache)) ->
+  Result(List(ErasedCoreDef), Diagnostic)
+eraseProgram = (checked, preludeCache) =>
+  let defs = match (checked.runtimeDefinitions) {
+    @[] => checked.definitions,
+    xs => xs
+  } in
+  eraseDefsLoop(makeEvalCtx(checked.globalEnv), defs, preludeCache, [])
+
+export {
+  ErasedCoreDef,
+  ErasedDefCache,
+  EraseContext,
+  EraseOut,
+  runtimeModuleFromId,
+  eraseShortTypeName,
+  eraseDisplayOwnerId,
+  typeLevelSignatureP,
+  erasedResultSignatureP,
+  coreBinderErasedP,
+  coreFieldErasedP,
+  eraseChoiceConstructorTag,
+  recordTypeRuntimeFieldInfo,
+  eraseCoreDefinition,
+  buildPreludeErasedCache,
+  eraseProgram
+}

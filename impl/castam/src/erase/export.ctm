@@ -1,0 +1,397 @@
+Strings = import("std:string")
+@{
+  EntryKind,
+  MultHint,
+  ReprHint,
+  CtorTag,
+  ChoicePrimKind,
+  SlotLayout,
+  CtorLayout,
+  FieldLayout,
+  LayoutDef,
+  OracleDesc,
+  ParamHint,
+  SigHint,
+  ErasedLitVal,
+  ErasedAlt,
+  ErasedRecEntry,
+  ErasedTerm,
+  ErasedDef,
+  ErasedProgram
+} = import("erased/ast")
+@{ Sexpr } = import("utils/sexpr")
+
+boolToSexpr: Bool -> Sexpr
+boolToSexpr = b => if b then Sym("t") else Sym("nil")
+
+optStrToSexpr: Maybe(String) -> Sexpr
+optStrToSexpr = @None => Sym("nil") <| @Some(s) => Str(s)
+
+optIntToSexpr: Maybe(Int) -> Sexpr
+optIntToSexpr = @None => Sym("nil") <| @Some(n) => IntAtom(n)
+
+optSymToSexpr: Maybe(String) -> Sexpr
+optSymToSexpr = @None => Sym("nil") <| @Some(s) => Sym(s)
+
+listToSexpr: List(Sexpr) -> Sexpr
+listToSexpr = @[] => Sym("nil") <| xs => SList(xs)
+
+entryKindToSexpr: Maybe(EntryKind) -> Sexpr
+entryKindToSexpr =
+  @None => Sym("nil")
+  <| @Some(@EntryZero) => Sym(":zero")
+  <| @Some(@EntryOSWorld) => Sym(":osworld")
+
+multHintToSexpr: MultHint -> Sexpr
+multHintToSexpr =
+  @MultDefault => Sym(":default")
+  <| @MultAffine => Sym(":affine")
+  <| @MultLinear => Sym(":linear")
+  <| @MultErased => Sym(":erased")
+
+reprHintToSexpr: ReprHint -> Sexpr
+reprHintToSexpr =
+  @ReprInt => Sym(":int")
+  <| @ReprInt8 => Sym(":int8")
+  <| @ReprInt16 => Sym(":int16")
+  <| @ReprInt32 => Sym(":int32")
+  <| @ReprInt64 => Sym(":int64")
+  <| @ReprUInt8 => Sym(":uint8")
+  <| @ReprUInt16 => Sym(":uint16")
+  <| @ReprUInt32 => Sym(":uint32")
+  <| @ReprUInt64 => Sym(":uint64")
+  <| @ReprFloat32 => Sym(":float32")
+  <| @ReprFloat64 => Sym(":float64")
+  <| @ReprScalar => Sym(":scalar")
+  <| @ReprBool => Sym(":bool")
+  <| @ReprChar => Sym(":char")
+  <| @ReprString => Sym(":string")
+  <| @ReprUnit => Sym(":unit")
+  <| @ReprNat => Sym(":nat")
+  <| @ReprFin => Sym(":fin")
+  <| @ReprArray => Sym(":array")
+  <| @ReprMutArray => Sym(":mut-array")
+  <| @ReprFn => Sym(":fn")
+  <| @ReprRecord => Sym(":record")
+  <| @ReprChoice => Sym(":choice")
+  <| @ReprNewtype => Sym(":newtype")
+  <| @ReprErased => Sym(":erased")
+  <| @ReprPoly => Sym(":poly")
+  <| @ReprUnknown => Sym(":unknown")
+  <| @ReprRef(id) => SList([Sym(":ref"), Str(id)])
+
+ctorTagToSexpr: CtorTag -> Sexpr
+ctorTagToSexpr =
+  @IntTag(n) => IntAtom(n)
+  <| @StrTag(s) => Str(s)
+  <| @UnitTag => Sym("nil")
+
+choicePrimKindToSexpr: ChoicePrimKind -> Sexpr
+choicePrimKindToSexpr =
+  @PrimNat => Sym(":nat")
+  <| @PrimFin => Sym(":fin")
+  <| @PrimChoice => Sym(":choice")
+
+slotLayoutToSexpr: SlotLayout -> Sexpr
+slotLayoutToSexpr = slot =>
+  SList([
+    Sym(":slot"),
+    IntAtom(slot.index),
+    multHintToSexpr(slot.mult),
+    reprHintToSexpr(slot.repr)
+  ])
+
+ctorLayoutToSexpr: CtorLayout -> Sexpr
+ctorLayoutToSexpr = ctor =>
+  SList([
+    Sym(":ctor-layout"),
+    ctorTagToSexpr(ctor.tag),
+    Str(ctor.name),
+    optStrToSexpr(ctor.uniqueId),
+    listToSexpr(mapList<SlotLayout, Sexpr>(ctor.payloads, slotLayoutToSexpr))
+  ])
+
+fieldLayoutToSexpr: FieldLayout -> Sexpr
+fieldLayoutToSexpr = field =>
+  SList([
+    Sym(":field-layout"),
+    IntAtom(field.slot),
+    Str(field.name),
+    multHintToSexpr(field.mult),
+    reprHintToSexpr(field.repr)
+  ])
+
+layoutDefToSexpr: LayoutDef -> Sexpr
+layoutDefToSexpr =
+  @ScalarLayout(id, kind, bits, signed, ffiDesc) =>
+    SList([
+      Sym(":scalar-layout"),
+      Str(id),
+      Sym(kind),
+      optIntToSexpr(bits),
+      boolToSexpr(signed),
+      optStrToSexpr(ffiDesc)
+    ])
+  <| @ChoiceLayout(id, primKind, ctors) =>
+    SList([
+      Sym(":choice-layout"),
+      Str(id),
+      choicePrimKindToSexpr(primKind),
+      listToSexpr(mapList<CtorLayout, Sexpr>(ctors, ctorLayoutToSexpr))
+    ])
+  <| @NewtypeLayout(id, repr) =>
+    SList([Sym(":newtype-layout"), Str(id), reprHintToSexpr(repr)])
+  <| @RecordLayout(id, fields) =>
+    SList([
+      Sym(":record-layout"),
+      Str(id),
+      listToSexpr(mapList<FieldLayout, Sexpr>(fields, fieldLayoutToSexpr))
+    ])
+
+oracleDescToSexpr: OracleDesc -> Sexpr
+oracleDescToSexpr = o =>
+  SList([
+    Sym(":oracle"),
+    Str(o.id),
+    optIntToSexpr(o.arity),
+    optSymToSexpr(o.domain)
+  ])
+
+paramHintToSexpr: ParamHint -> Sexpr
+paramHintToSexpr = p =>
+  SList([
+    Sym(":param"),
+    optStrToSexpr(p.name),
+    multHintToSexpr(p.mult),
+    reprHintToSexpr(p.repr)
+  ])
+
+sigHintToSexpr: SigHint -> Sexpr
+sigHintToSexpr = hint =>
+  SList([
+    Sym(":sig-hint"),
+    SList([
+      Sym(":params"),
+      ...mapList<ParamHint, Sexpr>(hint.params, paramHintToSexpr)
+    ]),
+    SList([Sym(":result"), reprHintToSexpr(hint.result)])
+  ])
+
+erasedLitValToSexpr: ErasedLitVal -> Sexpr
+erasedLitValToSexpr =
+  @LitScalarInt(n) => SList([Sym(":scalar"), IntAtom(n)])
+  <| @LitScalarBool(b) => SList([Sym(":scalar"), boolToSexpr(b)])
+  <| @LitScalarChar(c) => SList([Sym(":scalar"), CharAtom(c)])
+  <| @LitScalarStr(s) => SList([Sym(":scalar"), Str(s)])
+  <| @LitScalarUnit => SList([Sym(":scalar"), Sym("nil")])
+  <| @LitFloatBits(bits) => SList([Sym(":float-val"), IntAtom(bits)])
+
+mutual {
+  erasedTermListToSexpr: List(ErasedTerm) -> Sexpr
+  erasedTermListToSexpr <- terms => listToSexpr(erasedTermListMap(terms, []))
+
+  erasedTermListMap: (List(ErasedTerm), List(Sexpr)) -> List(Sexpr)
+  erasedTermListMap <- (terms, revAcc) =>
+    match (terms) {
+      @[] => reverse<Sexpr>(revAcc),
+      @[t, ...rest] =>
+        erasedTermListMap(rest, [erasedTermToSexpr(t), ...revAcc])
+    }
+
+  erasedAltListMap: (List(ErasedAlt), List(Sexpr)) -> List(Sexpr)
+  erasedAltListMap <- (alts, revAcc) =>
+    match (alts) {
+      @[] => reverse<Sexpr>(revAcc),
+      @[alt, ...rest] =>
+        let s = SList([
+          Sym(":alt"),
+          ctorTagToSexpr(alt.tag),
+          Str(alt.ctorName),
+          optStrToSexpr(alt.ctorUniqueId),
+          listToSexpr(
+            mapList<Maybe(String), Sexpr>(alt.binders, optStrToSexpr)
+          ),
+          erasedTermToSexpr(alt.body)
+        ]) in
+        erasedAltListMap(rest, [s, ...revAcc])
+    }
+
+  erasedRecEntryListMap: (List(ErasedRecEntry), List(Sexpr)) -> List(Sexpr)
+  erasedRecEntryListMap <- (entries, revAcc) =>
+    match (entries) {
+      @[] => reverse<Sexpr>(revAcc),
+      @[entry, ...rest] =>
+        let s = SList([
+          Sym(":rec-entry"),
+          Str(entry.name),
+          erasedTermToSexpr(entry.body)
+        ]) in
+        erasedRecEntryListMap(rest, [s, ...revAcc])
+    }
+
+  erasedTermToSexpr: ErasedTerm -> Sexpr
+  erasedTermToSexpr <- term =>
+    match (term) {
+      @EVar(idx) => SList([Sym(":var"), IntAtom(idx)]),
+      @EGlobal(id) => SList([Sym(":global"), Str(id)]),
+      @ELiteral(kind, val) =>
+        SList([Sym(":literal"), Sym(kind), erasedLitValToSexpr(val)]),
+      @ELam(name, params, wfStep, implicitWrapper, body) =>
+        SList([
+          Sym(":lam"),
+          optStrToSexpr(name),
+          listToSexpr(mapList<Maybe(String), Sexpr>(params, optStrToSexpr)),
+          boolToSexpr(wfStep),
+          boolToSexpr(implicitWrapper),
+          erasedTermToSexpr(body)
+        ]),
+      @EApp(fn, args) =>
+        SList([
+          Sym(":app"),
+          erasedTermToSexpr(fn),
+          erasedTermListToSexpr(args)
+        ]),
+      @ERecord(entries) =>
+        SList([Sym(":record"), erasedTermListToSexpr(entries)]),
+      @EProj(obj, slot, key) =>
+        SList([Sym(":proj"), erasedTermToSexpr(obj), IntAtom(slot), Str(key)]),
+      @ELet(binder, release, val, body) =>
+        SList([
+          Sym(":let"),
+          optStrToSexpr(binder),
+          boolToSexpr(release),
+          erasedTermToSexpr(val),
+          erasedTermToSexpr(body)
+        ]),
+      @ERelease(idx, body) =>
+        SList([Sym(":release"), IntAtom(idx), erasedTermToSexpr(body)]),
+      @ECtor(tag, name, uid, args) =>
+        SList([
+          Sym(":ctor"),
+          ctorTagToSexpr(tag),
+          Str(name),
+          optStrToSexpr(uid),
+          erasedTermListToSexpr(args)
+        ]),
+      @ECase(scr, alts) =>
+        SList([
+          Sym(":case"),
+          erasedTermToSexpr(scr),
+          listToSexpr(erasedAltListMap(alts, []))
+        ]),
+      @ERecGroup(entries) =>
+        SList([
+          Sym(":rec-group"),
+          listToSexpr(erasedRecEntryListMap(entries, []))
+        ]),
+      @EWfRec(name, step, indices) =>
+        SList([
+          Sym(":wf-rec"),
+          optStrToSexpr(name),
+          erasedTermToSexpr(step),
+          erasedTermListToSexpr(indices)
+        ])
+    }
+}
+
+erasedDefToSexpr: ErasedDef -> Sexpr
+erasedDefToSexpr = def =>
+  SList([
+    Sym(":def"),
+    Str(def.id),
+    SList([Sym(":mult"), multHintToSexpr(def.mult)]),
+    sigHintToSexpr(def.sigHint),
+    erasedTermToSexpr(def.body)
+  ])
+
+erasedProgramToSexpr: ErasedProgram -> Sexpr
+erasedProgramToSexpr = prog =>
+  SList([
+    Sym(":erased-program"),
+    SList([Sym(":version"), IntAtom(prog.version)]),
+    SList([Sym(":entry"), optStrToSexpr(prog.entry)]),
+    SList([Sym(":entry-kind"), entryKindToSexpr(prog.entryKind)]),
+    SList([
+      Sym(":oracles"),
+      listToSexpr(mapList<OracleDesc, Sexpr>(prog.oracles, oracleDescToSexpr))
+    ]),
+    SList([Sym(":ffi"), listToSexpr(prog.ffi)]),
+    SList([
+      Sym(":layouts"),
+      listToSexpr(mapList<LayoutDef, Sexpr>(prog.layouts, layoutDefToSexpr))
+    ]),
+    SList([
+      Sym(":definitions"),
+      listToSexpr(mapList<ErasedDef, Sexpr>(prog.definitions, erasedDefToSexpr))
+    ])
+  ])
+
+escapeStringCharsLoop: (List(Char), List(Char)) -> List(Char)
+escapeStringCharsLoop <- (chars, revAcc) =>
+  match (chars) {
+    @[] => reverse<Char>(revAcc),
+    @[c, ...rest] =>
+      let nextAcc = match (c) {
+        '\\' => ['\\', '\\', ...revAcc],
+        '"' => ['"', '\\', ...revAcc],
+        '\n' => ['n', '\\', ...revAcc],
+        '\t' => ['t', '\\', ...revAcc],
+        '\r' => ['r', '\\', ...revAcc],
+        other => [other, ...revAcc]
+      } in
+      escapeStringCharsLoop(rest, nextAcc)
+  }
+
+renderSexprString: String -> String
+renderSexprString = s =>
+  "\"" + Strings.fromChars(escapeStringCharsLoop(Strings.toChars(s), [])) + "\""
+
+renderSexprChar: Char -> String
+renderSexprChar = c =>
+  match (c) {
+    ' ' => "#\\Space",
+    '\n' => "#\\Newline",
+    '\t' => "#\\Tab",
+    '\r' => "#\\Return",
+    other => "#\\" + Strings.fromChars([other])
+  }
+
+mutual {
+  renderSexprListChunks: (List(Sexpr), Bool, List(String)) -> List(String)
+  renderSexprListChunks <- (items, first, revChunks) =>
+    match (items) {
+      @[] => revChunks,
+      @[item, ...rest] =>
+        let withSep = if first then revChunks else [" ", ...revChunks] in
+        let after = renderSexprChunks(item, withSep) in
+        renderSexprListChunks(rest, False, after)
+    }
+
+  renderSexprChunks: (Sexpr, List(String)) -> List(String)
+  renderSexprChunks <- (sexpr, revChunks) =>
+    match (sexpr) {
+      @Sym(s) => [s, ...revChunks],
+      @Str(s) => [renderSexprString(s), ...revChunks],
+      @IntAtom(n) => [show(n), ...revChunks],
+      @CharAtom(c) => [renderSexprChar(c), ...revChunks],
+      @SList(@[]) => ["nil", ...revChunks],
+      @SList(items) =>
+        let inner = renderSexprListChunks(items, True, ["(", ...revChunks]) in
+        [")", ...inner]
+    }
+}
+
+renderErasedSexpr: Sexpr -> String
+renderErasedSexpr = sexpr =>
+  Strings.join(reverse<String>(renderSexprChunks(sexpr, [])), "")
+
+exportErasedProgramToString: ErasedProgram -> String
+exportErasedProgramToString = prog =>
+  renderErasedSexpr(erasedProgramToSexpr(prog)) + "\n"
+
+export {
+  erasedTermToSexpr,
+  erasedProgramToSexpr,
+  renderErasedSexpr,
+  exportErasedProgramToString
+}

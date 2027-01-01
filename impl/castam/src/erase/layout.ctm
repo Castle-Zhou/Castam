@@ -1,0 +1,995 @@
+M = import("std:map")
+@{
+  FrontFfiDescriptor = FfiDescriptor,
+  FfiOracleBinding
+} = import("frontend/ffi")
+@{
+  Multiplicity,
+  Binder,
+  Key,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  listGetInt,
+  isCoreEqualApplication,
+  lookupCoreDef,
+  globalEnvToList
+} = import("core/ast")
+import impl "core/ast"
+@{
+  NumericKind,
+  NumericTypeDesc,
+  OracleSemanticsDomain,
+  OracleSpec,
+  builtinNumericTypes,
+  builtinNumericTypeById,
+  lookupBuiltinOracleSpec,
+  coreSignatureRuntimeBinderCount
+} = import("core/builtins")
+import impl "core/builtins"
+@{
+  SemVal,
+  EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
+  makeEvalCtx,
+  makeSemNeutralVar
+} = import("core/value")
+@{
+  forceSem,
+  evalCore,
+  instantiatePiDomain,
+  instantiatePiResult,
+  convertType
+} = import("core/nbe")
+@{ coreLeadingLambdaBody } = import("core/positivity")
+@{
+  EntryKind,
+  MultHint,
+  ReprHint,
+  CtorTag,
+  ChoicePrimKind,
+  SlotLayout,
+  CtorLayout,
+  FieldLayout,
+  LayoutDef,
+  OracleDesc,
+  ParamHint,
+  SigHint,
+  ErasedAlt,
+  ErasedRecEntry,
+  ErasedTerm,
+  ErasedDef,
+  ErasedProgram
+} = import("erased/ast")
+@{ Sexpr } = import("utils/sexpr")
+@{
+  ErasedCoreDef,
+  coreBinderErasedP,
+  eraseChoiceConstructorTag
+} = import("erase/erase")
+
+erasedExportSchemaVersion: Int = 1
+
+multToHint: Multiplicity -> MultHint
+multToHint =
+  @Default => MultDefault
+  <| @Affine => MultAffine
+  <| @Linear => MultLinear
+  <| @Erased => MultErased
+
+numericDescRepr: NumericTypeDesc -> ReprHint
+numericDescRepr = desc =>
+  match (desc.kind) {
+    @NumInteger =>
+      match (desc.bits) {
+        @None => ReprInt,
+        @Some(8) => if desc.signed then ReprInt8 else ReprUInt8,
+        @Some(16) => if desc.signed then ReprInt16 else ReprUInt16,
+        @Some(32) => if desc.signed then ReprInt32 else ReprUInt32,
+        @Some(64) => if desc.signed then ReprInt64 else ReprUInt64,
+        _ => ReprScalar
+      },
+    @NumFloat =>
+      match (desc.bits) {
+        @Some(32) => ReprFloat32,
+        @Some(64) => ReprFloat64,
+        _ => ReprScalar
+      }
+  }
+
+exportErasedGlobalRepr: String -> ReprHint
+exportErasedGlobalRepr = id =>
+  match (builtinNumericTypeById(id)) {
+    @Some(desc) => numericDescRepr(desc),
+    @None =>
+      match (id) {
+        "std:Bool" => ReprBool,
+        "std:Char" => ReprChar,
+        "std:String" => ReprString,
+        "std:Unit" => ReprUnit,
+        "std:Nat" => ReprNat,
+        "std:Fin" => ReprFin,
+        "std:Array" => ReprArray,
+        "std:MutArray" => ReprMutArray,
+        _ => ReprRef(id)
+      }
+  }
+
+exportErasedTermRepr: CoreTerm -> ReprHint
+exportErasedTermRepr <- term =>
+  match (term) {
+    @Global(id, _) => exportErasedGlobalRepr(id),
+    @AppGroup(fn, _, _) =>
+      match (fn) {
+        @Global("std:Fin", _) => ReprFin,
+        @Global("std:Array", _) => ReprArray,
+        @Global("std:MutArray", _) => ReprMutArray,
+        @Global(id, _) => ReprRef(id),
+        _ => if isCoreEqualApplication(term) then ReprErased else ReprUnknown
+      },
+    @PiGroup(_, _, _, _, _, _) => ReprFn,
+    @Universe(_, _) => ReprErased,
+    @RecordType(_, _) => ReprRecord,
+    @Choice(_, _, _) => ReprChoice,
+    @Newtype(_, _, _) => ReprNewtype,
+    @CoreAcc(_, _, _, _) => ReprErased,
+    @MultiplicityType(_, inner, _) => exportErasedTermRepr(inner),
+    @Var(_, _) => ReprPoly,
+    _ => ReprUnknown
+  }
+
+tryEvalSignature: (EvalCtx, CoreTerm) -> { semOpt: Maybe(SemVal), ctx: EvalCtx }
+tryEvalSignature = (ctx, sig) =>
+  match (evalCore(ctx, sig, [])) {
+    @Err(_) => { semOpt = None, ctx = ctx },
+    @Ok(r) =>
+      match (forceSem(r.ctx, r.value)) {
+        @Err(_) => { semOpt = None, ctx = r.ctx },
+        @Ok(rf) => { semOpt = Some(rf.value), ctx = rf.ctx }
+      }
+  }
+
+stepPiBindersLoop: (
+  EvalCtx,
+  Maybe({ binders: List(Binder), env: List(SemVal), globals: GlobalEnv }),
+  List(Binder),
+  Int,
+  List(ParamHint)
+) -> {
+  hints: List(ParamHint),
+  finalEnv: Maybe(List(SemVal)),
+  nextDepth: Int,
+  ctx: EvalCtx
+}
+stepPiBindersLoop <- (ctx, semStepOpt, binders, curDepth, revHints) =>
+  match (binders) {
+    @[] => {
+      hints = reverse<ParamHint>(revHints),
+      finalEnv = match (semStepOpt) {
+        @Some(s) => Some(s.env),
+        @None => None
+      },
+      nextDepth = curDepth,
+      ctx = ctx
+    },
+    @[binder, ...rest] =>
+      let domRes: {
+        domOpt: Maybe(SemVal),
+        nextStep: Maybe({
+          binders: List(Binder),
+          env: List(SemVal),
+          globals: GlobalEnv
+        }),
+        ctx: EvalCtx
+      } = match (semStepOpt) {
+        @Some(s) =>
+          match (s.binders) {
+            @[sb, ...restSb] =>
+              let innerCtx = enterCapturedGlobals(ctx, s.globals) in
+              match (evalCore(innerCtx, sb.type, s.env)) {
+                @Ok(r) => {
+                  domOpt = Some(r.value),
+                  nextStep = Some({
+                    binders = restSb,
+                    env = [makeSemNeutralVar(curDepth), ...s.env],
+                    globals = s.globals
+                  }),
+                  ctx = exitCapturedGlobals(ctx, r.ctx)
+                },
+                @Err(_) => {
+                  domOpt = None,
+                  nextStep = Some({
+                    binders = restSb,
+                    env = [makeSemNeutralVar(curDepth), ...s.env],
+                    globals = s.globals
+                  }),
+                  ctx = ctx
+                }
+              },
+            @[] => { domOpt = None, nextStep = None, ctx = ctx }
+          },
+        @None => { domOpt = None, nextStep = None, ctx = ctx }
+      } in
+      let er = coreBinderErasedP(domRes.ctx, binder, domRes.domOpt) in
+      let nextHints = if er.erased then
+        revHints
+      else
+        [
+          {
+            name = binder.name,
+            mult = multToHint(binder.multiplicity),
+            repr = exportErasedTermRepr(binder.type)
+          },
+          ...revHints
+        ] in
+      stepPiBindersLoop(er.ctx, domRes.nextStep, rest, curDepth + 1, nextHints)
+  }
+
+stepPiLayer: (EvalCtx, List(Binder), CoreTerm, Maybe(SemVal), Int) -> {
+  layerParams: List(ParamHint),
+  nextTerm: CoreTerm,
+  nextSem: Maybe(SemVal),
+  nextDepth: Int,
+  ctx: EvalCtx
+}
+stepPiLayer = (ctx, binders, resultTerm, semCurOpt, depth) =>
+  let semPiRes: {
+    semInfo: Maybe({
+      binders: List(Binder),
+      resTerm: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv
+    }),
+    ctx: EvalCtx
+  } = match (semCurOpt) {
+    @Some(sv) =>
+      match (forceSem(ctx, sv)) {
+        @Ok(rf) =>
+          match (rf.value) {
+            @SemPiGroup(
+              @PiGroup(sBinders, sRes, _, _, _, _),
+              sEnv,
+              sGlobals,
+              _,
+              _
+            ) => {
+              semInfo = Some({
+                binders = sBinders,
+                resTerm = sRes,
+                env = sEnv,
+                globals = sGlobals
+              }),
+              ctx = rf.ctx
+            },
+            _ => { semInfo = None, ctx = rf.ctx }
+          },
+        @Err(_) => { semInfo = None, ctx = ctx }
+      },
+    @None => { semInfo = None, ctx = ctx }
+  } in
+  let semStepOpt: Maybe({
+    binders: List(Binder),
+    env: List(SemVal),
+    globals: GlobalEnv
+  }) = match (semPiRes.semInfo) {
+    @Some(info) =>
+      Some({ binders = info.binders, env = info.env, globals = info.globals }),
+    @None => None
+  } in
+  let step = stepPiBindersLoop(semPiRes.ctx, semStepOpt, binders, depth, []) in
+  let nextSemRes: {
+    nextSem: Maybe(SemVal),
+    ctx: EvalCtx
+  } = match (semPiRes.semInfo) {
+    @Some(info) =>
+      match (step.finalEnv) {
+        @Some(fEnv) =>
+          if listLenInt<Binder>(info.binders)
+            != listLenInt<Binder>(binders) then
+            { nextSem = None, ctx = step.ctx }
+          else
+            let innerRes = enterCapturedGlobals(step.ctx, info.globals) in
+            match (evalCore(innerRes, info.resTerm, fEnv)) {
+              @Ok(r) => {
+                nextSem = Some(r.value),
+                ctx = exitCapturedGlobals(step.ctx, r.ctx)
+              },
+              @Err(_) => { nextSem = None, ctx = step.ctx }
+            },
+        @None => { nextSem = None, ctx = step.ctx }
+      },
+    @None => { nextSem = None, ctx = step.ctx }
+  } in
+  {
+    layerParams = step.hints,
+    nextTerm = resultTerm,
+    nextSem = nextSemRes.nextSem,
+    nextDepth = step.nextDepth,
+    ctx = nextSemRes.ctx
+  }
+
+collectSigParamsLoop: (
+  EvalCtx,
+  CoreTerm,
+  Maybe(SemVal),
+  Int,
+  Int,
+  Int,
+  List(ParamHint)
+) -> {
+  current: CoreTerm,
+  semCurrent: Maybe(SemVal),
+  depth: Int,
+  params: List(ParamHint),
+  ctx: EvalCtx
+}
+collectSigParamsLoop <- (
+  ctx,
+  current,
+  semCurrent,
+  depth,
+  collected,
+  runtimeArity,
+  revParams
+) =>
+  if collected >= runtimeArity then
+    {
+      current = current,
+      semCurrent = semCurrent,
+      depth = depth,
+      params = reverse<ParamHint>(revParams),
+      ctx = ctx
+    }
+  else
+    match (current) {
+      @PiGroup(binders, resTerm, _, _, _, _) =>
+        let step = stepPiLayer(ctx, binders, resTerm, semCurrent, depth) in
+        let added = listLenInt<ParamHint>(step.layerParams) in
+        let nextRev = foldl<ParamHint, List(ParamHint)>(
+          step.layerParams,
+          revParams,
+          (acc, p) => [p, ...acc]
+        ) in
+        collectSigParamsLoop(
+          step.ctx,
+          step.nextTerm,
+          step.nextSem,
+          step.nextDepth,
+          collected + added,
+          runtimeArity,
+          nextRev
+        ),
+      _ => {
+        current = current,
+        semCurrent = semCurrent,
+        depth = depth,
+        params = reverse<ParamHint>(revParams),
+        ctx = ctx
+      }
+    }
+
+peelErasedPiLayersLoop: (EvalCtx, CoreTerm, Maybe(SemVal), Int) -> {
+  current: CoreTerm,
+  ctx: EvalCtx
+}
+peelErasedPiLayersLoop <- (ctx, current, semCurrent, depth) =>
+  match (current) {
+    @PiGroup(binders, resTerm, _, _, _, _) =>
+      let step = stepPiLayer(ctx, binders, resTerm, semCurrent, depth) in
+      match (step.layerParams) {
+        @[] =>
+          peelErasedPiLayersLoop(
+            step.ctx,
+            step.nextTerm,
+            step.nextSem,
+            step.nextDepth
+          ),
+        _ => { current = current, ctx = step.ctx }
+      },
+    _ => { current = current, ctx = ctx }
+  }
+
+buildSignatureHint: (EvalCtx, CoreTerm, ErasedTerm) -> {
+  hint: SigHint,
+  ctx: EvalCtx
+}
+buildSignatureHint = (ctx, signature, body) =>
+  let runtimeArity = match (body) {
+    @ELam(_, ps, _, _, _) => listLenInt<Maybe(String)>(ps),
+    _ => 0
+  } in
+  let ev = tryEvalSignature(ctx, signature) in
+  let col = collectSigParamsLoop(
+    ev.ctx,
+    signature,
+    ev.semOpt,
+    0,
+    0,
+    runtimeArity,
+    []
+  ) in
+  let peeled = peelErasedPiLayersLoop(
+    col.ctx,
+    col.current,
+    col.semCurrent,
+    col.depth
+  ) in
+  let resRepr = match (peeled.current) {
+    @PiGroup(_, _, _, _, _, _) => ReprFn,
+    other => exportErasedTermRepr(other)
+  } in
+  { hint = { params = col.params, result = resRepr }, ctx = peeled.ctx }
+
+isNatChoiceP: (String, List(ConstructorSpec)) -> Bool
+isNatChoiceP = (id, ctors) =>
+  if id == "std:Nat" then
+    True
+  else
+    match (ctors) {
+      @[c1, c2] => c1.name == "Z" && c2.name == "S",
+      _ => False
+    }
+
+isFinChoiceP: (String, List(ConstructorSpec)) -> Bool
+isFinChoiceP = (id, ctors) =>
+  if id == "std:Fin" then
+    True
+  else
+    match (ctors) {
+      @[c1, c2] => c1.name == "FZ" && c2.name == "FS",
+      _ => False
+    }
+
+buildSlotLayoutsLoop: (List(CoreTerm), List(Multiplicity), Int) ->
+  List(SlotLayout)
+buildSlotLayoutsLoop <- (payloadTypes, payloadMults, idx) =>
+  match (payloadTypes) {
+    @[] => [],
+    @[pt, ...restPt] =>
+      let mult = match (listGetInt<Multiplicity>(payloadMults, idx)) {
+        @Some(m) => multToHint(m),
+        @None => MultDefault
+      } in
+      let slot: SlotLayout = {
+        index = idx,
+        mult = mult,
+        repr = exportErasedTermRepr(pt)
+      } in
+      [slot, ...buildSlotLayoutsLoop(restPt, payloadMults, idx + 1)]
+  }
+
+buildCtorLayout: (List(ConstructorSpec), ConstructorSpec) -> CtorLayout
+buildCtorLayout = (allSpecs, spec) => {
+  tag = eraseChoiceConstructorTag(allSpecs, spec),
+  name = spec.name,
+  uniqueId = spec.uniqueId,
+  payloads = buildSlotLayoutsLoop(
+    spec.payloadTypes,
+    spec.payloadMultiplicities,
+    0
+  )
+}
+
+buildFieldLayoutsLoop: (List(Key), Int) -> List(FieldLayout)
+buildFieldLayoutsLoop <- (fields, slot) =>
+  match (fields) {
+    @[] => [],
+    @[f, ...rest] =>
+      let fl: FieldLayout = {
+        slot = slot,
+        name = f.name,
+        mult = multToHint(f.multiplicity),
+        repr = exportErasedTermRepr(f.type)
+      } in
+      [fl, ...buildFieldLayoutsLoop(rest, slot + 1)]
+  }
+
+buildDefinitionLayout: CoreDef -> Maybe(LayoutDef)
+buildDefinitionLayout = def =>
+  if def.id == "std:Fin" then
+    Some(
+      ChoiceLayout(
+        "std:Fin",
+        PrimFin,
+        [
+          {
+            tag = StrTag("std:Fin:ctor:FZ"),
+            name = "FZ",
+            uniqueId = Some("std:Fin:ctor:FZ"),
+            payloads = []
+          },
+          {
+            tag = StrTag("std:Fin:ctor:FS"),
+            name = "FS",
+            uniqueId = Some("std:Fin:ctor:FS"),
+            payloads = [{ index = 0, mult = MultDefault, repr = ReprFin }]
+          }
+        ]
+      )
+    )
+  else
+    match (def.body) {
+      @None => None,
+      @Some(rawBody) =>
+        match (coreLeadingLambdaBody(rawBody)) {
+          @Choice(_, ctors, _) =>
+            let primKind = if isNatChoiceP(def.id, ctors) then
+              PrimNat
+            else if isFinChoiceP(def.id, ctors) then
+              PrimFin
+            else
+              PrimChoice in
+            Some(
+              ChoiceLayout(
+                def.id,
+                primKind,
+                mapList<ConstructorSpec, CtorLayout>(
+                  ctors,
+                  s => buildCtorLayout(ctors, s)
+                )
+              )
+            ),
+          @Newtype(_, underlying, _) =>
+            Some(NewtypeLayout(def.id, exportErasedTermRepr(underlying))),
+          @RecordType(fields, _) =>
+            Some(RecordLayout(def.id, buildFieldLayoutsLoop(fields, 0))),
+          _ => None
+        }
+    }
+
+builtinScalarLayouts: () -> List(LayoutDef)
+builtinScalarLayouts = () =>
+  mapList<NumericTypeDesc, LayoutDef>(
+    builtinNumericTypes,
+    desc =>
+      let kindStr = match (desc.kind) {
+        @NumInteger => ":integer",
+        @NumFloat => ":float"
+      } in
+      ScalarLayout(desc.id, kindStr, desc.bits, desc.signed, desc.ffiDescriptor)
+  )
+
+addDefsLayoutsLoop: (List(CoreDef), M.Map(String, Bool), List(LayoutDef)) -> {
+  seen: M.Map(String, Bool),
+  revLayouts: List(LayoutDef)
+}
+addDefsLayoutsLoop <- (defs, seen, revLayouts) =>
+  match (defs) {
+    @[] => { seen = seen, revLayouts = revLayouts },
+    @[def, ...rest] =>
+      if M.member<String, Bool>(seen, def.id) then
+        addDefsLayoutsLoop(rest, seen, revLayouts)
+      else
+        match (buildDefinitionLayout(def)) {
+          @Some(layout) =>
+            addDefsLayoutsLoop(
+              rest,
+              M.insert<String, Bool>(seen, def.id, True),
+              [layout, ...revLayouts]
+            ),
+          @None => addDefsLayoutsLoop(rest, seen, revLayouts)
+        }
+  }
+
+collectLayouts: CheckedProgram -> List(LayoutDef)
+collectLayouts = checked =>
+  let globalEnv = checked.globalEnv in
+  let rev0 = reverse<LayoutDef>(builtinScalarLayouts()) in
+  let seen0 = M.empty<String, Bool>() in
+  let forcedDefs = foldl<String, List(CoreDef)>(
+    ["std:Fin", "std:Nat"],
+    [],
+    (acc, id) =>
+      match (lookupCoreDef(globalEnv, id)) {
+        @Some(d) => [d, ...acc],
+        @None => acc
+      }
+  ) in
+  let r1 = addDefsLayoutsLoop(forcedDefs, seen0, rev0) in
+  let r2 = addDefsLayoutsLoop(checked.definitions, r1.seen, r1.revLayouts) in
+  let envDefs = mapList<Pair(String, CoreDef), CoreDef>(
+    globalEnvToList(globalEnv),
+    p => p.second
+  ) in
+  let r3 = addDefsLayoutsLoop(envDefs, r2.seen, r2.revLayouts) in
+  reverse<LayoutDef>(r3.revLayouts)
+
+ffiDescriptorToSexpr: FrontFfiDescriptor -> Sexpr
+ffiDescriptorToSexpr =
+  @FfiScalarDesc(name) => Str(name)
+  <| @FfiHandleDesc(handle) => SList([Sym(":handle"), Str(handle)])
+
+buildFfiLoop: (List(FfiOracleBinding), M.Map(String, Bool), List(Sexpr)) -> {
+  ffi: List(Sexpr),
+  ffiIds: M.Map(String, Bool)
+}
+buildFfiLoop <- (bindings, seen, revAcc) =>
+  match (bindings) {
+    @[] => { ffi = reverse<Sexpr>(revAcc), ffiIds = seen },
+    @[b, ...rest] =>
+      if M.member<String, Bool>(seen, b.id) then
+        buildFfiLoop(rest, seen, revAcc)
+      else
+        let libName = if b.libraryName != "" then
+          b.libraryName
+        else
+          b.library in
+        let argSexprs = mapList<FrontFfiDescriptor, Sexpr>(
+          b.args,
+          ffiDescriptorToSexpr
+        ) in
+        let resSexpr = ffiDescriptorToSexpr(b.result) in
+        let entry = SList([
+          Sym(":ffi-oracle"),
+          Str(b.id),
+          Str(libName),
+          Str(b.symbol),
+          Str(b.abi),
+          Str(b.purity),
+          SList(argSexprs),
+          resSexpr,
+          Str(b.failure)
+        ]) in
+        buildFfiLoop(
+          rest,
+          M.insert<String, Bool>(seen, b.id, True),
+          [entry, ...revAcc]
+        )
+  }
+
+buildFfiSexprs: List(FfiOracleBinding) -> {
+  ffi: List(Sexpr),
+  ffiIds: M.Map(String, Bool)
+}
+buildFfiSexprs = bindings => buildFfiLoop(bindings, M.empty<String, Bool>(), [])
+
+oracleSemanticsDomainString: (String, OracleSpec) -> Maybe(String)
+oracleSemanticsDomainString = (id, spec) =>
+  if id == "std:charIsSpace" then
+    Some(":string")
+  else if id == "std:floatFromInt"
+    || id == "std:float32FromInt"
+    || id == "std:float32ToFloat"
+    || id == "std:floatToFloat32" then
+    None
+  else
+    match (spec.semanticsDomain) {
+      @DomNone => None,
+      @DomFloat => Some(":float"),
+      @DomBits => Some(":bits"),
+      @DomSeedPrng => Some(":seed-prng"),
+      @DomSimd => Some(":simd"),
+      @DomIoRandom => None,
+      @DomString =>
+        if id == "std:stringLines"
+          || id == "std:stringTrim"
+          || id == "std:stringWords" then
+          Some(":string")
+        else
+          None
+    }
+
+OracleAcc = { seen: M.Map(String, Bool), revOracles: List(OracleDesc) }
+
+recordOracleId: (String, GlobalEnv, M.Map(String, Bool), OracleAcc) -> OracleAcc
+recordOracleId = (id, globalEnv, excludeIds, acc) =>
+  if M.member<String, Bool>(excludeIds, id)
+    || M.member<String, Bool>(acc.seen, id) then
+    acc
+  else
+    let arity = match (lookupCoreDef(globalEnv, id)) {
+      @Some(def) => Some(coreSignatureRuntimeBinderCount(def.signature)),
+      @None => None
+    } in
+    let domain = match (lookupBuiltinOracleSpec(id)) {
+      @Some(spec) =>
+        if spec.runtimeHandlerP then
+          oracleSemanticsDomainString(id, spec)
+        else
+          None,
+      @None => None
+    } in
+    let desc: OracleDesc = { id = id, arity = arity, domain = domain } in
+    {
+      seen = M.insert<String, Bool>(acc.seen, id, True),
+      revOracles = [desc, ...acc.revOracles]
+    }
+
+isRuntimeBuiltinOracle: String -> Bool
+isRuntimeBuiltinOracle = id =>
+  match (lookupBuiltinOracleSpec(id)) {
+    @Some(spec) => spec.runtimeHandlerP,
+    @None => False
+  }
+
+mutual {
+  collectOraclesFromTermList: (
+    List(ErasedTerm),
+    GlobalEnv,
+    M.Map(String, Bool),
+    OracleAcc
+  ) -> OracleAcc
+  collectOraclesFromTermList <- (terms, globalEnv, excludeIds, acc) =>
+    match (terms) {
+      @[] => acc,
+      @[t, ...rest] =>
+        let acc1 = collectOraclesFromTerm(t, globalEnv, excludeIds, acc) in
+        collectOraclesFromTermList(rest, globalEnv, excludeIds, acc1)
+    }
+
+  collectOraclesFromAlts: (
+    List(ErasedAlt),
+    GlobalEnv,
+    M.Map(String, Bool),
+    OracleAcc
+  ) -> OracleAcc
+  collectOraclesFromAlts <- (alts, globalEnv, excludeIds, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let acc1 = collectOraclesFromTerm(
+          alt.body,
+          globalEnv,
+          excludeIds,
+          acc
+        ) in
+        collectOraclesFromAlts(rest, globalEnv, excludeIds, acc1)
+    }
+
+  collectOraclesFromRecEntries: (
+    List(ErasedRecEntry),
+    GlobalEnv,
+    M.Map(String, Bool),
+    OracleAcc
+  ) -> OracleAcc
+  collectOraclesFromRecEntries <- (entries, globalEnv, excludeIds, acc) =>
+    match (entries) {
+      @[] => acc,
+      @[e, ...rest] =>
+        let acc1 = collectOraclesFromTerm(e.body, globalEnv, excludeIds, acc) in
+        collectOraclesFromRecEntries(rest, globalEnv, excludeIds, acc1)
+    }
+
+  collectOraclesFromTerm: (
+    ErasedTerm,
+    GlobalEnv,
+    M.Map(String, Bool),
+    OracleAcc
+  ) -> OracleAcc
+  collectOraclesFromTerm <- (term, globalEnv, excludeIds, acc) =>
+    match (term) {
+      @EGlobal(id) =>
+        if isRuntimeBuiltinOracle(id) then
+          recordOracleId(id, globalEnv, excludeIds, acc)
+        else
+          acc,
+      @ELam(_, _, _, _, body) =>
+        collectOraclesFromTerm(body, globalEnv, excludeIds, acc),
+      @EApp(fn, args) =>
+        let acc1 = collectOraclesFromTerm(fn, globalEnv, excludeIds, acc) in
+        collectOraclesFromTermList(args, globalEnv, excludeIds, acc1),
+      @ERecord(entries) =>
+        collectOraclesFromTermList(entries, globalEnv, excludeIds, acc),
+      @EProj(obj, _, _) =>
+        collectOraclesFromTerm(obj, globalEnv, excludeIds, acc),
+      @ELet(_, _, val, body) =>
+        let acc1 = collectOraclesFromTerm(val, globalEnv, excludeIds, acc) in
+        collectOraclesFromTerm(body, globalEnv, excludeIds, acc1),
+      @ERelease(_, body) =>
+        collectOraclesFromTerm(body, globalEnv, excludeIds, acc),
+      @ECtor(_, _, _, args) =>
+        collectOraclesFromTermList(args, globalEnv, excludeIds, acc),
+      @ECase(scr, alts) =>
+        let acc1 = collectOraclesFromTerm(scr, globalEnv, excludeIds, acc) in
+        collectOraclesFromAlts(alts, globalEnv, excludeIds, acc1),
+      @ERecGroup(entries) =>
+        collectOraclesFromRecEntries(entries, globalEnv, excludeIds, acc),
+      @EWfRec(_, step, indices) =>
+        let acc1 = collectOraclesFromTerm(step, globalEnv, excludeIds, acc) in
+        collectOraclesFromTermList(indices, globalEnv, excludeIds, acc1),
+      @EVar(_) | @ELiteral(_, _) => acc
+    }
+}
+
+collectOracles: (
+  List(ErasedCoreDef),
+  List(CoreDef),
+  GlobalEnv,
+  M.Map(String, Bool)
+) -> List(OracleDesc)
+collectOracles = (erasedDefs, checkedOracles, globalEnv, excludeIds) =>
+  let initAcc: OracleAcc = {
+    seen = M.empty<String, Bool>(),
+    revOracles = []
+  } in
+  let acc1 = foldl<CoreDef, OracleAcc>(
+    checkedOracles,
+    initAcc,
+    (acc, odef) =>
+      if isRuntimeBuiltinOracle(odef.id) then
+        recordOracleId(odef.id, globalEnv, excludeIds, acc)
+      else
+        acc
+  ) in
+  let acc2 = foldl<ErasedCoreDef, OracleAcc>(
+    erasedDefs,
+    acc1,
+    (acc, edef) => collectOraclesFromTerm(edef.body, globalEnv, excludeIds, acc)
+  ) in
+  reverse<OracleDesc>(acc2.revOracles)
+
+osworldReferenceType: String -> CoreTerm
+osworldReferenceType = stateName =>
+  AppGroup(
+    AppGroup(Global("std:World", None), [Global("std:OSState", None)], None),
+    [
+      Constructor(
+        Global("std:OSState", None),
+        stateName,
+        Some("std:OSState:ctor:" + stateName),
+        [],
+        None
+      )
+    ],
+    None
+  )
+
+entryTypeKind: (EvalCtx, SemVal) -> { kind: Maybe(EntryKind), ctx: EvalCtx }
+entryTypeKind = (ctx, declaredType0) =>
+  match (forceSem(ctx, declaredType0)) {
+    @Err(_) => { kind = None, ctx = ctx },
+    @Ok(@{ declaredType = value, ctx0 = ctx }) =>
+      match (declaredType) {
+        @SemPiGroup(@PiGroup(binders, _, _, resultMult, _, _), _, _, _, _) =>
+          match (binders) {
+            @[] => { kind = Some(EntryZero), ctx = ctx0 },
+            @[binder] =>
+              if binder.multiplicity != Affine || resultMult != Affine then
+                { kind = None, ctx = ctx0 }
+              else
+                match (instantiatePiDomain(ctx0, declaredType, [])) {
+                  @Err(_) => { kind = None, ctx = ctx0 },
+                  @Ok(@{ domain = value, ctx1 = ctx }) =>
+                    match (
+                      instantiatePiResult(
+                        ctx1,
+                        declaredType,
+                        [makeSemNeutralVar(0)]
+                      )
+                    ) {
+                      @Err(_) => { kind = None, ctx = ctx1 },
+                      @Ok(@{ res = value, ctx2 = ctx }) =>
+                        match (
+                          evalCore(ctx2, osworldReferenceType("Ready"), [])
+                        ) {
+                          @Err(_) => { kind = None, ctx = ctx2 },
+                          @Ok(@{ readyRef = value, ctx3 = ctx }) =>
+                            match (
+                              evalCore(ctx3, osworldReferenceType("Done"), [])
+                            ) {
+                              @Err(_) => { kind = None, ctx = ctx3 },
+                              @Ok(@{ doneRef = value, ctx4 = ctx }) =>
+                                let c1 = convertType(
+                                  ctx4,
+                                  domain,
+                                  readyRef,
+                                  []
+                                ) in
+                                if !c1.ok then
+                                  { kind = None, ctx = c1.ctx }
+                                else
+                                  let c2 = convertType(
+                                    c1.ctx,
+                                    res,
+                                    doneRef,
+                                    []
+                                  ) in
+                                  if c2.ok then
+                                    { kind = Some(EntryOSWorld), ctx = c2.ctx }
+                                  else
+                                    { kind = None, ctx = c2.ctx }
+                            }
+                        }
+                    }
+                },
+            _ => { kind = None, ctx = ctx0 }
+          },
+        _ => { kind = None, ctx = ctx0 }
+      }
+  }
+
+resolveEntryKindForId: (EvalCtx, GlobalEnv, Maybe(String)) -> {
+  kind: Maybe(EntryKind),
+  ctx: EvalCtx
+}
+resolveEntryKindForId = (ctx, globalEnv, entryIdOpt) =>
+  match (entryIdOpt) {
+    @None => { kind = None, ctx = ctx },
+    @Some(entryId) =>
+      match (lookupCoreDef(globalEnv, entryId)) {
+        @None => { kind = None, ctx = ctx },
+        @Some(def) =>
+          match (evalCore(ctx, def.signature, [])) {
+            @Err(_) => { kind = None, ctx = ctx },
+            @Ok(r) => entryTypeKind(r.ctx, r.value)
+          }
+      }
+  }
+
+buildErasedDefsLoop: (
+  EvalCtx,
+  GlobalEnv,
+  List(ErasedCoreDef),
+  List(ErasedDef)
+) -> { defs: List(ErasedDef), ctx: EvalCtx }
+buildErasedDefsLoop <- (ctx, globalEnv, items, revAcc) =>
+  match (items) {
+    @[] => { defs = reverse<ErasedDef>(revAcc), ctx = ctx },
+    @[edef, ...rest] =>
+      match (lookupCoreDef(globalEnv, edef.id)) {
+        @Some(cdef) =>
+          let sigRes = buildSignatureHint(ctx, cdef.signature, edef.body) in
+          let outDef: ErasedDef = {
+            id = edef.id,
+            mult = multToHint(cdef.valueMultiplicity),
+            sigHint = sigRes.hint,
+            body = edef.body
+          } in
+          buildErasedDefsLoop(sigRes.ctx, globalEnv, rest, [outDef, ...revAcc]),
+        @None =>
+          let outDef: ErasedDef = {
+            id = edef.id,
+            mult = MultDefault,
+            sigHint = { params = [], result = ReprUnknown },
+            body = edef.body
+          } in
+          buildErasedDefsLoop(ctx, globalEnv, rest, [outDef, ...revAcc])
+      }
+  }
+
+buildErasedProgram: (
+  CheckedProgram,
+  List(ErasedCoreDef),
+  List(FfiOracleBinding),
+  Maybe(String)
+) -> ErasedProgram
+buildErasedProgram = (checked, erasedCoreDefs, ffiBindings, entryId) =>
+  let globalEnv = checked.globalEnv in
+  let ctx0 = makeEvalCtx(globalEnv) in
+  let ffiRes = buildFfiSexprs(ffiBindings) in
+  let oracles = collectOracles(
+    erasedCoreDefs,
+    checked.oracles,
+    globalEnv,
+    ffiRes.ffiIds
+  ) in
+  let layouts = collectLayouts(checked) in
+  let ekRes = resolveEntryKindForId(ctx0, globalEnv, entryId) in
+  let defsRes = buildErasedDefsLoop(ekRes.ctx, globalEnv, erasedCoreDefs, []) in
+  {
+    version = erasedExportSchemaVersion,
+    entry = entryId,
+    entryKind = ekRes.kind,
+    oracles = oracles,
+    ffi = ffiRes.ffi,
+    layouts = layouts,
+    definitions = defsRes.defs
+  }
+
+export {
+  erasedExportSchemaVersion,
+  multToHint,
+  exportErasedGlobalRepr,
+  exportErasedTermRepr,
+  buildSignatureHint,
+  buildDefinitionLayout,
+  collectLayouts,
+  buildFfiSexprs,
+  collectOracles,
+  entryTypeKind,
+  buildErasedProgram
+}
