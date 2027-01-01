@@ -128,16 +128,66 @@
     (let ((joined (mc-join-all (mapcar #'cdr leaves))))
       (mc-combine inherited joined))))
 
+(defstruct mc-pass-caches
+  (global (make-hash-table :test #'equal))
+  (closed-record (make-hash-table :test #'eq))
+  (choice (make-hash-table :test #'equal)))
+
+(defvar *mc-pass-caches* nil)
+
+(defstruct mc-weak-env-cache
+  (kind :global)
+  (table #+sbcl (make-hash-table :test #'eq :weakness :key)
+         #-sbcl (make-hash-table :test #'eq))
+  (test #'equal)
+  (last-env nil)
+  (last-cache nil))
+
+(defvar *mc-global-leaves-cache*
+  (make-mc-weak-env-cache :kind :global :test #'equal))
+(defvar *mc-closed-record-leaves-cache*
+  (make-mc-weak-env-cache :kind :closed-record :test #'eq))
+(defvar *mc-choice-leaves-cache*
+  (make-mc-weak-env-cache :kind :choice :test #'equal))
+
+(defun mc-env-cache (cache global-env &key test)
+  (declare (ignore test))
+  (let ((pass *mc-pass-caches*))
+    (when pass
+      (return-from mc-env-cache
+        (ecase (mc-weak-env-cache-kind cache)
+          (:global (mc-pass-caches-global pass))
+          (:closed-record (mc-pass-caches-closed-record pass))
+          (:choice (mc-pass-caches-choice pass))))))
+  (if (eq global-env (mc-weak-env-cache-last-env cache))
+      (mc-weak-env-cache-last-cache cache)
+      (let* ((table (mc-weak-env-cache-table cache))
+             (entry (or (gethash global-env table)
+                        (setf (gethash global-env table)
+                              (make-hash-table
+                               :test (mc-weak-env-cache-test cache))))))
+        (setf (mc-weak-env-cache-last-env cache) global-env
+              (mc-weak-env-cache-last-cache cache) entry)
+        entry)))
+
+(defun mc-prefix-leaves (prefix raw-leaves)
+  (if (or (null prefix) (null raw-leaves))
+      raw-leaves
+      (loop for leaf in raw-leaves
+            collect (cons (append prefix (car leaf)) (cdr leaf)))))
+
 (defun mc-record-type-leaves (value prefix inherited visited depth)
-  (let ((fields (core-record-type-fields (sem-record-type-term value)))
-        (leaves nil)
-        (index 0))
+  (let* ((term (sem-record-type-term value))
+         (fields (core-record-type-fields term))
+         (cur-env (sem-record-type-env value))
+         (global-env (sem-record-type-global-env value))
+         (leaves nil))
     (dolist (field fields)
       (let* ((field-name (core-field-name field))
              (field-prefix (append prefix (list field-name)))
              (field-type
                (handler-case
-                   (mc-record-field-type value index)
+                   (eval-core (core-field-type field) cur-env global-env)
                  (core-eval-error () nil)))
              (field-mult (core-field-multiplicity field))
              (universe-p
@@ -162,8 +212,10 @@
                (dolist (leaf (mc-type-leaves
                               field-type field-prefix :default
                               visited (1+ depth)))
-                 (push leaf leaves)))))))
-      (incf index))
+                 (push leaf leaves))))))
+        (setf cur-env
+              (cons (make-sem-neutral-var (allocate-synthetic-levels 1))
+                    cur-env))))
     (nreverse leaves)))
 
 (defun mc-choice-type-leaves (value prefix inherited visited depth)
@@ -226,26 +278,70 @@
                  nil
                  (list (cons prefix combined)))))
           ((sem-record-type-p value)
-           (let ((key (list :record (sem-record-type-term value))))
-             (if (and (gethash key visited)
-                      (not (eq inherited :default)))
-                 (list (cons prefix inherited))
-                 (progn
-                   (setf (gethash key visited) t)
-                   (unwind-protect
-                       (mc-record-type-leaves
-                        value prefix inherited visited depth)
-                     (remhash key visited))))))
+           (let* ((term (sem-record-type-term value))
+                  (cacheable-p
+                    (and (null (sem-record-type-env value))
+                         (eq inherited :default)))
+                  (env-cache
+                    (when cacheable-p
+                      (mc-env-cache *mc-closed-record-leaves-cache*
+                                    (sem-record-type-global-env value)
+                                    :test #'eq))))
+             (multiple-value-bind (cached found-p)
+                 (if env-cache (gethash term env-cache) (values nil nil))
+               (if found-p
+                   (mc-prefix-leaves prefix cached)
+                   (let ((key (list :record term))
+                         (top-level-p (zerop (hash-table-count visited))))
+                     (if (and (gethash key visited)
+                              (not (eq inherited :default)))
+                         (list (cons prefix inherited))
+                         (if (gethash key visited)
+                             nil
+                             (progn
+                               (setf (gethash key visited) t)
+                               (let ((result
+                                       (unwind-protect
+                                           (mc-record-type-leaves
+                                            value (if (and cacheable-p top-level-p)
+                                                      nil
+                                                      prefix)
+                                            inherited visited depth)
+                                         (remhash key visited))))
+                                 (if (and cacheable-p top-level-p)
+                                     (progn
+                                       (setf (gethash term env-cache) result)
+                                       (mc-prefix-leaves prefix result))
+                                     result))))))))))
           ((sem-choice-type-p value)
-           (let ((key (mc-type-key value)))
-             (if (gethash key visited)
-                 nil
-                 (progn
-                   (setf (gethash key visited) t)
-                   (unwind-protect
-                       (mc-choice-type-leaves
-                        value prefix inherited visited depth)
-                     (remhash key visited))))))
+           (let* ((key (mc-type-key value))
+                  (cacheable-p (eq inherited :default))
+                  (env-cache
+                    (when cacheable-p
+                      (mc-env-cache *mc-choice-leaves-cache*
+                                    (sem-choice-type-global-env value)
+                                    :test #'equal))))
+             (multiple-value-bind (cached found-p)
+                 (if env-cache (gethash key env-cache) (values nil nil))
+               (if found-p
+                   (mc-prefix-leaves prefix cached)
+                   (if (gethash key visited)
+                       nil
+                       (let ((top-level-p (zerop (hash-table-count visited))))
+                         (setf (gethash key visited) t)
+                         (let ((result
+                                 (unwind-protect
+                                     (mc-choice-type-leaves
+                                      value (if (and cacheable-p top-level-p)
+                                                nil
+                                                prefix)
+                                      inherited visited depth)
+                                   (remhash key visited))))
+                           (if (and cacheable-p top-level-p)
+                               (progn
+                                 (setf (gethash key env-cache) result)
+                                 (mc-prefix-leaves prefix result))
+                               result))))))))
           (t
            (if (or (eq inherited :default) (eq inherited :erased))
                nil
@@ -510,20 +606,29 @@
             (t (mc-semantic-outer-multiplicity type)))))))
 
 (defun mc-global-leaves (global-env id)
-  (let* ((definition (lookup-core-definition global-env id))
-         (signature (and definition
-                         (core-definition-signature definition)))
-         (type (when signature
-                 (handler-case
-                     (eval-core signature nil global-env)
-                   (core-eval-error () nil)))))
-    (when type
-      (let* ((prefix (list (list :global id)))
-             (leaves
-               (mc-type-leaves
-                type prefix :default
-                (make-hash-table :test #'equal) 0)))
-        (values leaves type)))))
+  (let ((env-cache (mc-env-cache *mc-global-leaves-cache* global-env :test #'equal)))
+    (multiple-value-bind (cached found-p)
+        (gethash id env-cache)
+      (if found-p
+          (values (car cached) (cdr cached))
+          (let* ((definition (lookup-core-definition global-env id))
+                 (signature (and definition
+                                 (core-definition-signature definition)))
+                 (type (when signature
+                         (handler-case
+                             (eval-core signature nil global-env)
+                           (core-eval-error () nil)))))
+            (if type
+                (let* ((prefix (list (list :global id)))
+                       (leaves
+                         (mc-type-leaves
+                          type prefix :default
+                          (make-hash-table :test #'equal) 0)))
+                  (setf (gethash id env-cache) (cons leaves type))
+                  (values leaves type))
+                (progn
+                  (setf (gethash id env-cache) (cons nil nil))
+                  (values nil nil))))))))
 
 (defun mc-global-actual-multiplicity (type leaves)
   (let ((leaf-mult (mc-join-all (mapcar #'cdr leaves)))

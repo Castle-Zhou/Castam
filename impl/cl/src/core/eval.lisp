@@ -289,7 +289,7 @@
          (error 'core-eval-error
                 :kind :missing-field
                 :message (format nil "record value has no field ~S" key)))
-       (sem-record-entry-value entry)))
+       (force-semantic-value (sem-record-entry-value entry))))
     ((sem-neutral-p record)
      (semantic-type-copy-with-source
       (make-sem-neutral
@@ -331,58 +331,81 @@
            (values nil nil nil))))
     (t (values nil nil nil))))
 
+(defvar *eval-global-cache*
+  #+sbcl (make-hash-table :test #'eq :weakness :key)
+  #-sbcl (make-hash-table :test #'eq))
+(defvar *last-eval-global-env* nil)
+(defvar *last-eval-global-table* nil)
+
+(defun eval-global-env-table (global-env)
+  (if (eq global-env *last-eval-global-env*)
+      *last-eval-global-table*
+      (let ((table (or (gethash global-env *eval-global-cache*)
+                       (setf (gethash global-env *eval-global-cache*)
+                             (make-hash-table :test #'eq)))))
+        (setf *last-eval-global-env* global-env
+              *last-eval-global-table* table)
+        table)))
+
+(defun eval-core-global-definition (id definition global-env)
+  (let* ((kind (and definition (core-definition-kind definition)))
+         (body (and definition (core-definition-body definition))))
+    (cond
+      ((and (unfold-definition-p definition)
+            (core-type-level-result-p
+             (core-definition-signature definition)))
+       (let ((value (eval-core body nil global-env)))
+         (if (and (sem-lam-group-p value)
+                  (sem-lam-group-source value))
+             value
+             (attach-definition-result-source value id definition))))
+      ((and (unfold-definition-p definition)
+            (core-rec-group-p body))
+       (eval-core-rec-group body nil global-env id definition))
+      ((unfold-definition-p definition)
+       (eval-core body nil global-env))
+      ((and (member kind '(:inductive :nominal))
+            (core-choice-p body))
+       (let ((choice (eval-core body nil global-env)))
+         (setf (sem-choice-type-nominal-id choice) id)
+         (attach-definition-result-source choice id definition)))
+      ((and (member kind '(:inductive :nominal))
+            (or (core-lam-group-p body)
+                (core-newtype-p body)))
+       (let ((value (eval-core body nil global-env)))
+         (cond
+           ((and (sem-choice-type-p value)
+                 (null (sem-choice-type-nominal-id value)))
+            (setf (sem-choice-type-nominal-id value) id))
+           ((and (sem-newtype-type-p value)
+                 (null (sem-newtype-type-nominal-id value)))
+            (setf (sem-newtype-type-nominal-id value) id)))
+         (attach-definition-result-source value id definition)))
+      (t
+       (make-sem-neutral-global id global-env)))))
+
 (defun eval-core (term env global-env)
   (etypecase term
     (core-var
      (force-semantic-value
       (semantic-env-lookup env (core-var-index term))))
     (core-global
-     (let* ((definition
-              (lookup-core-definition global-env (core-global-id term)))
-            (kind (and definition (core-definition-kind definition)))
-            (body (and definition (core-definition-body definition))))
-       (cond
-         ((and (unfold-definition-p definition)
-               (core-type-level-result-p
-                (core-definition-signature definition)))
-          (let ((value (eval-core body nil global-env)))
-            (if (and (sem-lam-group-p value)
-                     (sem-lam-group-source value))
-                value
-                (attach-definition-result-source
-                 value
-                 (core-global-id term)
-                 definition))))
-         ((and (unfold-definition-p definition)
-               (core-rec-group-p body))
-          (eval-core-rec-group body nil global-env
-                               (core-global-id term) definition))
-         ((unfold-definition-p definition)
-          (eval-core body nil global-env))
-         ((and (member kind '(:inductive :nominal))
-               (core-choice-p body))
-          (let ((choice (eval-core body nil global-env)))
-            (setf (sem-choice-type-nominal-id choice)
-                  (core-global-id term))
-            (attach-definition-result-source
-             choice (core-global-id term) definition)))
-         ((and (member kind '(:inductive :nominal))
-               (or (core-lam-group-p body)
-                   (core-newtype-p body)))
-          (let ((value (eval-core body nil global-env)))
-            (cond
-              ((and (sem-choice-type-p value)
-                    (null (sem-choice-type-nominal-id value)))
-               (setf (sem-choice-type-nominal-id value)
-                     (core-global-id term)))
-              ((and (sem-newtype-type-p value)
-                    (null (sem-newtype-type-nominal-id value)))
-               (setf (sem-newtype-type-nominal-id value)
-                     (core-global-id term))))
-            (attach-definition-result-source
-             value (core-global-id term) definition)))
-         (t
-          (make-sem-neutral-global (core-global-id term) global-env)))))
+     (let* ((id (core-global-id term))
+            (definition (lookup-core-definition global-env id)))
+       (if (null definition)
+           (make-sem-neutral-global id global-env)
+           (let ((table (eval-global-env-table global-env)))
+             (multiple-value-bind (cached found-p)
+                 (gethash definition table)
+               (if found-p
+                   cached
+                   (let ((value (eval-core-global-definition
+                                 id definition global-env)))
+                     (let ((body (core-definition-body definition)))
+                       (when (or (null body)
+                                 (not (core-term-has-meta-p body)))
+                         (setf (gethash definition table) value)))
+                     value)))))))
     (core-universe
      (make-sem-universe
       :level (eval-level (core-universe-level term) env global-env)
@@ -455,46 +478,87 @@
                 (lambda (entry)
                   (make-sem-record-entry
                    :name (core-record-entry-name entry)
-                   :value (eval-core (core-record-entry-value entry)
-                                     env
-                                     global-env)
+                   :value (make-sem-cell
+                           :name (core-record-entry-name entry)
+                           :state :uninitialized
+                           :body (core-record-entry-value entry)
+                           :env env
+                           :global-env global-env
+                           :span (core-record-entry-span entry))
                    :span (core-record-entry-span entry)))
                 (core-record-value-entries term))
       :term term
       :span (core-record-value-span term)))
     (core-projection
      (let* ((obj-term (core-projection-object term))
-            (key (core-projection-key term))
-            (obj-val (eval-core obj-term env global-env))
-            (result (project-semantic-record obj-val key)))
-       (when (and (semantic-type-source-capable-p result)
-                  (null (semantic-type-source result)))
-         (cond
-           ((core-global-p obj-term)
-            (let* ((gid (core-global-id obj-term))
-                   (def (lookup-core-definition global-env gid)))
-              (when def
+            (key (core-projection-key term)))
+       (cond
+         ((core-record-value-p obj-term)
+          (let ((entry (find key (core-record-value-entries obj-term)
+                             :key #'core-record-entry-name
+                             :test #'equal)))
+            (unless entry
+              (error 'core-eval-error
+                     :kind :missing-field
+                     :message (format nil "record value has no field ~S" key)))
+            (eval-core (core-record-entry-value entry) env global-env)))
+         ((core-global-p obj-term)
+          (let* ((gid (core-global-id obj-term))
+                 (def (lookup-core-definition global-env gid))
+                 (body (and def (core-definition-body def))))
+            (if (and (unfold-definition-p def)
+                     (core-record-value-p body))
+                (let ((entry (find key (core-record-value-entries body)
+                                   :key #'core-record-entry-name
+                                   :test #'equal)))
+                  (unless entry
+                    (error 'core-eval-error
+                           :kind :missing-field
+                           :message (format nil "record value has no field ~S" key)))
+                  (let ((result (eval-core (core-record-entry-value entry)
+                                           nil global-env)))
+                    (if (and (semantic-type-source-capable-p result)
+                             (null (semantic-type-source result)))
+                        (semantic-type-attach-source
+                         result gid nil
+                         (definition-source-expandable-p def)
+                         :kind (core-definition-kind def)
+                         :projections (list key)
+                         :span (core-projection-span term))
+                        result)))
+                (let* ((obj-val (eval-core obj-term env global-env))
+                       (result (project-semantic-record obj-val key)))
+                  (when (and def
+                             (semantic-type-source-capable-p result)
+                             (null (semantic-type-source result)))
+                    (setf result
+                          (semantic-type-attach-source
+                           result gid nil
+                           (definition-source-expandable-p def)
+                           :kind (core-definition-kind def)
+                           :projections (list key)
+                           :span (core-projection-span term))))
+                  result))))
+         (t
+          (let* ((obj-val (eval-core obj-term env global-env))
+                 (result (project-semantic-record obj-val key)))
+            (when (and (semantic-type-source-capable-p result)
+                       (null (semantic-type-source result))
+                       (semantic-type-source obj-val)
+                       (null (sem-type-source-groups
+                              (semantic-type-source obj-val))))
+              (let ((src (semantic-type-source obj-val)))
                 (setf result
                       (semantic-type-attach-source
-                       result gid nil
-                       (definition-source-expandable-p def)
-                       :kind (core-definition-kind def)
-                       :projections (list key)
-                       :span (core-projection-span term))))))
-           ((and (semantic-type-source obj-val)
-                 (null (sem-type-source-groups (semantic-type-source obj-val))))
-            (let ((src (semantic-type-source obj-val)))
-              (setf result
-                    (semantic-type-attach-source
-                     result
-                     (sem-type-source-global-id src)
-                     nil
-                     (sem-type-source-expandable-p src)
-                     :kind (sem-type-source-kind src)
-                     :projections (append (sem-type-source-projections src)
-                                          (list key))
-                     :span (core-projection-span term)))))))
-       result))
+                       result
+                       (sem-type-source-global-id src)
+                       nil
+                       (sem-type-source-expandable-p src)
+                       :kind (sem-type-source-kind src)
+                       :projections (append (sem-type-source-projections src)
+                                            (list key))
+                       :span (core-projection-span term)))))
+            result)))))
     (core-let
      (let ((value (eval-core (core-let-value term) env global-env)))
        (eval-core (core-let-body term)

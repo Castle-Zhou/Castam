@@ -171,21 +171,21 @@
    :global-env global-env))
 
 (defun semantic-env-lookup (env index)
-  (unless (and (integerp index)
-               (>= index 0)
-               (< index (length env)))
-    (error 'core-eval-error
-           :kind :env-index-out-of-range
-           :message (format nil "semantic environment index ~S is out of range"
-                            index)))
-  (nth index env))
+  (let ((cell (and (integerp index)
+                   (>= index 0)
+                   (nthcdr index env))))
+    (unless (consp cell)
+      (error 'core-eval-error
+             :kind :env-index-out-of-range
+             :message (format nil "semantic environment index ~S is out of range"
+                              index)))
+    (car cell)))
 
 (defun semantic-env-extend (env values)
-  (append (reverse values) env))
+  (revappend values env))
 
 (defun case-branch-env (base-env index-values payload-values)
-  (append (reverse payload-values)
-          (append (reverse index-values) base-env)))
+  (revappend payload-values (revappend index-values base-env)))
 
 (defun case-branch-fresh-values (base-level index-count payload-count)
   (values

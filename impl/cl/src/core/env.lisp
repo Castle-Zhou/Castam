@@ -29,19 +29,38 @@
   #+sbcl (make-hash-table :test #'eq :weakness :key)
   #-sbcl (make-hash-table :test #'eq))
 
-(defvar *last-core-environment* nil)
-(defvar *last-core-environment-index* nil)
-(defvar *prev-core-environment* nil)
-(defvar *prev-core-environment-index* nil)
+(defvar *core-env-mru-keys* (make-array 8 :initial-element nil))
+(defvar *core-env-mru-vals* (make-array 8 :initial-element nil))
+(defvar *core-env-mru-cursor* 0)
+(defvar *last-core-env-key* nil)
+(defvar *last-core-env-tail* nil)
+(defvar *last-core-env-index* nil)
 
 (defconstant +core-environment-index-threshold+ 16)
 
+(defun lookup-core-env-mru (environment)
+  (let ((keys *core-env-mru-keys*)
+        (vals *core-env-mru-vals*))
+    (declare (type simple-vector keys vals))
+    (dotimes (i 8 nil)
+      (when (eq environment (svref keys i))
+        (return (svref vals i))))))
+
 (defun cache-last-core-environment (environment index)
-  (unless (eq environment *last-core-environment*)
-    (setf *prev-core-environment* *last-core-environment*
-          *prev-core-environment-index* *last-core-environment-index*
-          *last-core-environment* environment
-          *last-core-environment-index* index))
+  (setf *last-core-env-key* environment
+        *last-core-env-tail* environment
+        *last-core-env-index* index)
+  (let ((keys *core-env-mru-keys*)
+        (vals *core-env-mru-vals*))
+    (declare (type simple-vector keys vals))
+    (dotimes (i 8)
+      (when (eq environment (svref keys i))
+        (setf (svref vals i) index)
+        (return-from cache-last-core-environment index)))
+    (let ((slot *core-env-mru-cursor*))
+      (setf (svref keys slot) environment
+            (svref vals slot) index
+            *core-env-mru-cursor* (logand (1+ slot) 7))))
   index)
 
 (defun build-core-environment-index (environment)
@@ -50,13 +69,8 @@
         (cursor environment))
     (loop while cursor
           do (let ((existing
-                     (cond
-                       ((eq cursor *last-core-environment*)
-                        *last-core-environment-index*)
-                       ((eq cursor *prev-core-environment*)
-                        *prev-core-environment-index*)
-                       (t
-                        (gethash cursor *core-environment-index-cache*)))))
+                     (or (lookup-core-env-mru cursor)
+                         (gethash cursor *core-environment-index-cache*))))
                (when existing
                  (setf base-index existing)
                  (return)))
@@ -79,12 +93,25 @@
 (defun lookup-core-definition (environment id)
   (when (null environment)
     (return-from lookup-core-definition nil))
-  (when (eq environment *last-core-environment*)
-    (return-from lookup-core-definition
-      (gethash id *last-core-environment-index*)))
-  (when (eq environment *prev-core-environment*)
-    (return-from lookup-core-definition
-      (gethash id *prev-core-environment-index*)))
+  (when (eq environment *last-core-env-key*)
+    (let ((tail *last-core-env-tail*)
+          (index *last-core-env-index*))
+      (if (eq environment tail)
+          (return-from lookup-core-definition (gethash id index))
+          (let ((cursor environment))
+            (loop while (and cursor (not (eq cursor tail)))
+                  do (let ((entry (car cursor)))
+                       (when (string= (car entry) id)
+                         (return-from lookup-core-definition (cdr entry))))
+                     (setf cursor (cdr cursor)))
+            (return-from lookup-core-definition
+              (when index (gethash id index)))))))
+  (let ((mru (lookup-core-env-mru environment)))
+    (when mru
+      (setf *last-core-env-key* environment
+            *last-core-env-tail* environment
+            *last-core-env-index* mru)
+      (return-from lookup-core-definition (gethash id mru))))
   (let ((cached (gethash environment *core-environment-index-cache*)))
     (when cached
       (cache-last-core-environment environment cached)
@@ -93,12 +120,12 @@
   (let ((cursor environment)
         (steps 0))
     (loop while cursor
-          do (when (eq cursor *last-core-environment*)
-               (return-from lookup-core-definition
-                 (gethash id *last-core-environment-index*)))
-             (when (eq cursor *prev-core-environment*)
-               (return-from lookup-core-definition
-                 (gethash id *prev-core-environment-index*)))
+          do (let ((mru (lookup-core-env-mru cursor)))
+               (when mru
+                 (setf *last-core-env-key* environment
+                       *last-core-env-tail* cursor
+                       *last-core-env-index* mru)
+                 (return-from lookup-core-definition (gethash id mru))))
              (let ((entry (car cursor)))
                (when (string= (car entry) id)
                  (return-from lookup-core-definition (cdr entry))))
@@ -108,6 +135,9 @@
                  (return-from lookup-core-definition
                    (gethash id index))))
              (setf cursor (cdr cursor)))
+    (setf *last-core-env-key* environment
+          *last-core-env-tail* nil
+          *last-core-env-index* nil)
     nil))
 
 (defun register-core-definition (environment definition)

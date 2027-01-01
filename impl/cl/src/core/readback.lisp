@@ -42,6 +42,44 @@
                  env
                  (sem-record-type-global-env record-type)))))
 
+(defun record-field-depends-on-prior-p (field field-index)
+  (when (plusp field-index)
+    (core-visit-term
+     (core-field-type field)
+     (lambda (node depth)
+       (cond
+         ((core-meta-p node)
+          (return-from record-field-depends-on-prior-p t))
+         ((core-var-p node)
+          (let ((offset (- (core-var-index node) depth)))
+            (when (and (>= offset 0) (< offset field-index))
+              (return-from record-field-depends-on-prior-p t)))))))))
+
+(defun instantiate-record-field-type-lazy (record-type field-index object-value-thunk)
+  (let* ((fields (core-record-type-fields
+                  (sem-record-type-term record-type)))
+         (field (nth field-index fields)))
+    (unless field
+      (error 'core-eval-error
+             :kind :field-index-out-of-range
+             :message "record field index is out of range"))
+    (if (not (record-field-depends-on-prior-p field field-index))
+        (let ((env (if (zerop field-index)
+                       (sem-record-type-env record-type)
+                       (nconc (make-list field-index)
+                              (sem-record-type-env record-type)))))
+          (eval-core (core-field-type field)
+                     env
+                     (sem-record-type-global-env record-type)))
+        (let* ((object-value (funcall object-value-thunk))
+               (prior-values
+                 (loop for i from 0 below field-index
+                       for prior-field in fields
+                       collect (project-semantic-record
+                                object-value
+                                (core-field-name prior-field)))))
+          (instantiate-record-field-type record-type field-index prior-values)))))
+
 (defun readback-neutral-head (head depth)
   (let ((kind (sem-neutral-head-kind head))
         (value (sem-neutral-head-value head)))

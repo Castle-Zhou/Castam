@@ -360,7 +360,8 @@
   definitions)
 
 (defun check-core-program (global-env definitions &key (prelude-definitions nil))
-  (let ((env global-env)
+  (let ((*mc-pass-caches* (or *mc-pass-caches* (make-mc-pass-caches)))
+        (env global-env)
         (checked nil)
         (checked-prelude nil))
     (labels ((register-checked (checked-definition)

@@ -227,17 +227,11 @@
                       :span (core-projection-span term)
                       :term term
                       :actual object-type))
-      (let ((object-value (kernel-evaluate-type
-                           global-env context object-term))
-            (prior-values nil))
-        (loop for field-index from 0 below index
-              for field in fields
-              do (setf prior-values
-                       (append prior-values
-                               (list (project-semantic-record
-                                      object-value
-                                      (core-field-name field))))))
-        (instantiate-record-field-type object-type index prior-values)))))
+      (instantiate-record-field-type-lazy
+       object-type
+       index
+       (lambda ()
+         (kernel-evaluate-type global-env context object-term))))))
 
 (defun kernel-infer-newtype (global-env context term)
   (let* ((underlying-term (core-newtype-underlying term))

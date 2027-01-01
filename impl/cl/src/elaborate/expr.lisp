@@ -2552,35 +2552,29 @@
                           (format nil "record type has no field ~S" key)
                           node
                           :actual object-type))
-        (let ((object-value
-                (safe-elaborate-evaluate-core state
-                 core-object context global-env))
-              (prior-values nil)
-              (field (nth index fields)))
-          (loop for prior-field in (subseq fields 0 index)
-                do (setf prior-values
-                         (append prior-values
-                                 (list (project-semantic-record
-                                        object-value
-                                        (core-field-name prior-field))))))
-          (let ((field-type
-                  (instantiate-record-field-type
-                   object-type index prior-values)))
-            (when key-span
-              (record-semantic-occurrence
-               state :name key
-               :span key-span
-               :target-kind :field :target-id key
-               :type field-type
-               :multiplicity (core-field-multiplicity field)
-               :definition-span (core-field-span field)
-               :context context))
-            (values
-             (make-core-projection
-              :object core-object
-              :key key
-              :span (surface-span node))
-             field-type))))))))
+        (let* ((field (nth index fields))
+               (field-type
+                 (instantiate-record-field-type-lazy
+                  object-type
+                  index
+                  (lambda ()
+                    (safe-elaborate-evaluate-core
+                     state core-object context global-env)))))
+          (when key-span
+            (record-semantic-occurrence
+             state :name key
+             :span key-span
+             :target-kind :field :target-id key
+             :type field-type
+             :multiplicity (core-field-multiplicity field)
+             :definition-span (core-field-span field)
+             :context context))
+          (values
+           (make-core-projection
+            :object core-object
+            :key key
+            :span (surface-span node))
+           field-type)))))))
 
 (defun surface-method-projection (interface-name method-name span
                                  &optional key-span)

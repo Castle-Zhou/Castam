@@ -1251,7 +1251,8 @@ definitions and builtin numeric operators."
     (elaborate-fail :invalid-program
                     "elaborate-program requires a surface program"
                     nil))
-  (let* ((prelude (prelude-snapshot-for-source *prelude-source*))
+  (let* ((*mc-pass-caches* (make-mc-pass-caches))
+         (prelude (prelude-snapshot-for-source *prelude-source*))
          (state (make-elaboration-state
                  :module-name "std"
                  :global-env (standard-core-environment)))
