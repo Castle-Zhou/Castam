@@ -868,7 +868,7 @@ tests: List(Test) = [
           )
             else! @Err(e) => fail("eval Vect(Int, n) failed: " + show(e)) in
           let vectNeutralCheck = match (vectIntN) {
-            @SemNeutral(_, _, _, _, _) => expectTrue(True),
+            @SemNeutral(_, _, _, _) => expectTrue(True),
             _ => fail("expected Vect(Int, n) to remain a neutral global app")
           } in
           let @Ok(@{ sM = value, ctx2 = ctx }) = evalCore(
@@ -1237,7 +1237,6 @@ tests: List(Test) = [
             NeutralBlocked(SemMeta(1, [], None, None)),
             [SpineApp([arg5])],
             None,
-            0,
             []
           ) in
           let ctxToMeta2 = evalCtxSolveMeta(
@@ -1295,9 +1294,8 @@ tests: List(Test) = [
             @Ok(@{ res = value }) =>
               match (res) {
                 @SemNeutral(
-                  @NeutralBlocked(@SemBlockedCase(_, _, _, _, _, _)),
+                  @NeutralBlocked(@SemBlockedCase(_, _, _, _, _)),
                   @[@SpineApp(@[a])],
-                  _,
                   _,
                   _
                 ) =>
@@ -1332,7 +1330,6 @@ tests: List(Test) = [
             0,
             [SemLiteral(IntVal(99), None)],
             ctx0.globals,
-            ctx0.globalEnvTag,
             None,
             None,
             None
@@ -1343,7 +1340,6 @@ tests: List(Test) = [
             0,
             [refB],
             ctx0.globals,
-            ctx0.globalEnvTag,
             None,
             None,
             None
@@ -1413,12 +1409,11 @@ tests: List(Test) = [
             NeutralGlobal("test:idFn"),
             [SpineApp([makeSemNeutralVar(0)])],
             Some(ctx.globals),
-            ctx.globalEnvTag,
             []
           ) in
           let unchanged = substSem(ctx, neu, 99, SemLiteral(IntVal(1), None)) in
           let stayedNeutral = match (unchanged.value) {
-            @SemNeutral(@NeutralGlobal(id), _, _, _, _) =>
+            @SemNeutral(@NeutralGlobal(id), _, _, _) =>
               expectEq(id, "test:idFn"),
             _ => fail("expected unchanged neutral global app not to unfold")
           } in
@@ -1483,10 +1478,62 @@ tests: List(Test) = [
               @SemLiteral(@IntVal(n), _) => expectEq(n, expected),
               _ => fail("expected IntVal(" + show(expected) + ")")
             } in
+          let envA = M.insert<String, CoreDef>(baseEnv, def10.id, def10) in
+          let indepCtxA = makeEvalCtx(envA) in
+          let indepCtxB0 = makeEvalCtx(envB) in
+          let @Ok(@{ indepFnA = value }) = evalCore(indepCtxA, lamTerm, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ indepValB1 = value, indepCtxB1 = ctx }) = evalCore(
+            indepCtxB0,
+            Global("test:constVal", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ indepApplied = value, indepCtxB2 = ctx }) = applySem(
+            indepCtxB1,
+            indepFnA,
+            [SemLiteral(IntVal(0), None)]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ indepValB2 = value }) = evalCore(
+            indepCtxB2,
+            Global("test:constVal", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let branchRoot = makeEvalCtx(baseEnv) in
+          let branchA = evalCtxRegisterDef(branchRoot, def10) in
+          let branchB0 = evalCtxRegisterDef(branchRoot, def20) in
+          let @Ok(@{ branchFnA = value }) = evalCore(branchA, lamTerm, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ branchValB1 = value, branchB1 = ctx }) = evalCore(
+            branchB0,
+            Global("test:constVal", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ branchApplied = value, branchB2 = ctx }) = applySem(
+            branchB1,
+            branchFnA,
+            [SemLiteral(IntVal(0), None)]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ branchValB2 = value }) = evalCore(
+            branchB2,
+            Global("test:constVal", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
           expectAll([
             checkVal(valB1, 20),
             checkVal(applied, 10),
-            checkVal(valB2, 20)
+            checkVal(valB2, 20),
+            checkVal(indepValB1, 20),
+            checkVal(indepApplied, 10),
+            checkVal(indepValB2, 20),
+            checkVal(branchValB1, 20),
+            checkVal(branchApplied, 10),
+            checkVal(branchValB2, 20)
           ])
       )
     ]

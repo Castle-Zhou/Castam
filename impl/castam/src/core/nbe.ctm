@@ -47,7 +47,6 @@ import impl "core/ast"
   evalCtxLookupMeta,
   makeSemNeutralVar,
   makeSemNeutralGlobal,
-  makeSemNeutralGlobalTagged,
   semEnvLookup,
   semEnvExtend,
   caseBranchEnv,
@@ -714,17 +713,14 @@ attachAppResultSource = (val, id, args, def) =>
 
 isSemStuckValue: SemVal -> Bool
 isSemStuckValue =
-  @SemBlockedCase(_, _, _, _, _, _) => True
+  @SemBlockedCase(_, _, _, _, _) => True
   <| @SemBlockedRewrite(_, _, _, _, _) => True
   <| @SemBlockedWfRec(_, _, _, _, _) => True
   <| @SemMeta(_, _, _, _) => True
   <| _ => False
 
 semStuckGlobalEnv: SemVal -> Maybe(GlobalEnv)
-semStuckGlobalEnv = @SemBlockedCase(_, _, _, g, _, _) => Some(g) <| _ => None
-
-semStuckGlobalTag: SemVal -> Int
-semStuckGlobalTag = @SemBlockedCase(_, _, _, _, gt, _) => gt <| _ => 0
+semStuckGlobalEnv = @SemBlockedCase(_, _, _, g, _) => Some(g) <| _ => None
 
 semCtorMatchesCaseAlt: (String, Maybe(String), CaseAlternative) -> Bool
 semCtorMatchesCaseAlt = (ctorName, ctorUid, alt) =>
@@ -751,7 +747,7 @@ coreGlobalAppParts <- term =>
 semChoiceConstructorSpecs: SemVal -> List(ConstructorSpec)
 semChoiceConstructorSpecs = val =>
   match (val) {
-    @SemChoiceType(term, _, _, _, _, _, _) =>
+    @SemChoiceType(term, _, _, _, _, _) =>
       match (term) {
         @Choice(_, specs, _) => specs,
         _ => []
@@ -781,20 +777,10 @@ makeRecRefs: (
   Int,
   SemEnv,
   GlobalEnv,
-  Int,
   Maybe(String),
   Maybe(CoreDef)
 ) -> List(SemVal)
-makeRecRefs <- (
-  recGroupId,
-  allEntries,
-  idx,
-  baseEnv,
-  globals,
-  globalTag,
-  srcId,
-  srcDef
-) =>
+makeRecRefs <- (recGroupId, allEntries, idx, baseEnv, globals, srcId, srcDef) =>
   match (listGetInt<RecEntry>(allEntries, idx)) {
     @None => [],
     @Some(entry) =>
@@ -804,7 +790,6 @@ makeRecRefs <- (
         idx,
         baseEnv,
         globals,
-        globalTag,
         srcId,
         srcDef,
         entry.span
@@ -817,7 +802,6 @@ makeRecRefs <- (
           idx + 1,
           baseEnv,
           globals,
-          globalTag,
           srcId,
           srcDef
         )
@@ -827,7 +811,7 @@ makeRecRefs <- (
 isUnforcibleStuck: (EvalCtx, SemVal) -> Bool
 isUnforcibleStuck = (ctx, v) =>
   match (v) {
-    @SemBlockedCase(_, _, _, _, _, _) => True,
+    @SemBlockedCase(_, _, _, _, _) => True,
     @SemBlockedRewrite(_, _, _, _, _) => True,
     @SemBlockedWfRec(_, _, _, _, _) => True,
     @SemMeta(id, _, _, _) =>
@@ -902,20 +886,13 @@ piGroupMultOf = term =>
 piGroupWithTotal: (SemVal, Bool) -> SemVal
 piGroupWithTotal = (piVal, totalP) =>
   match (piVal) {
-    @SemPiGroup(term, env, g, gt, src, sp) =>
+    @SemPiGroup(term, env, g, src, sp) =>
       match (term) {
         @PiGroup(bs, res, oldTotal, rm, m, tsp) =>
           if oldTotal == totalP then
             piVal
           else
-            SemPiGroup(
-              PiGroup(bs, res, totalP, rm, m, tsp),
-              env,
-              g,
-              gt,
-              src,
-              sp
-            ),
+            SemPiGroup(PiGroup(bs, res, totalP, rm, m, tsp), env, g, src, sp),
         _ => piVal
       },
     _ => piVal
@@ -931,10 +908,10 @@ recordTypeFieldsOf = term =>
 isSemTypeValue: SemVal -> Bool
 isSemTypeValue =
   @SemUniverse(_, _, _, _) => True
-  <| @SemPiGroup(_, _, _, _, _, _) => True
-  <| @SemRecordType(_, _, _, _, _, _) => True
-  <| @SemChoiceType(_, _, _, _, _, _, _) => True
-  <| @SemNewtypeType(_, _, _, _, _, _, _, _) => True
+  <| @SemPiGroup(_, _, _, _, _) => True
+  <| @SemRecordType(_, _, _, _, _) => True
+  <| @SemChoiceType(_, _, _, _, _, _) => True
+  <| @SemNewtypeType(_, _, _, _, _, _, _) => True
   <| @SemEqualType(_, _, _, _, _, _) => True
   <| @SemAccType(_, _, _, _, _, _) => True
   <| @SemMultiplicityType(_, _, _, _, _) => True
@@ -965,7 +942,7 @@ closedLevelValue <- lvl =>
 semValueToLevel: SemVal -> SemLevel
 semValueToLevel <- val =>
   match (val) {
-    @SemNeutral(head, spine, _, _, _) =>
+    @SemNeutral(head, spine, _, _) =>
       match (head) {
         @NeutralGlobal(id) =>
           if id == "std:Z" && listLenInt<SemSpineFrame>(spine) == 0 then
@@ -1111,7 +1088,7 @@ mutual {
   forceSem: (EvalCtx, SemVal) -> EvalOut(SemVal)
   forceSem <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralBlocked(rawInner), spine, _, _, _) =>
+      @SemNeutral(@NeutralBlocked(rawInner), spine, _, _) =>
         if isUnforcibleStuck(ctx, rawInner) then
           Ok({ value = val, ctx = ctx })
         else
@@ -1166,7 +1143,6 @@ mutual {
         index,
         baseEnv,
         globals,
-        globalTag,
         srcId,
         srcDef,
         span
@@ -1202,18 +1178,13 @@ mutual {
                 ...ctx,
                 activeRecKeys = [key, ...savedKeys]
               } in
-              let innerCtx = enterCapturedGlobals(
-                ctxWithKey,
-                globals,
-                globalTag
-              ) in
+              let innerCtx = enterCapturedGlobals(ctxWithKey, globals) in
               let refs = makeRecRefs(
                 recGroupId,
                 entries,
                 0,
                 baseEnv,
                 globals,
-                globalTag,
                 srcId,
                 srcDef
               ) in
@@ -1257,8 +1228,8 @@ mutual {
               } in
               Ok({ value = withSrc, ctx = ctx4 })
           },
-      @SemLazy(body, env, globals, globalTag, nameOpt, srcId, srcDef, span) =>
-        let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+      @SemLazy(body, env, globals, nameOpt, srcId, srcDef, span) =>
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
         let @Ok(@{ raw = value, ctx1 = ctx }) = evalCore(innerCtx, body, env)
           else! @Err(e) => Err(e) in
         let @Ok(@{ forcedRaw = value, ctx2 = ctx }) = forceSem(ctx1, raw)
@@ -1292,7 +1263,7 @@ mutual {
   equalTypeFromSaturatedApp: (EvalCtx, SemVal) -> EvalOut(Maybe(SemVal))
   equalTypeFromSaturatedApp <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralGlobal(id), spine, _, _, _) =>
+      @SemNeutral(@NeutralGlobal(id), spine, _, _) =>
         if id == equalTypeId then
           match (spine) {
             @[@SpineApp(@[tyArg]), @SpineApp(@[lArg, rArg])] =>
@@ -1318,7 +1289,7 @@ mutual {
     let @Ok(@{ fnVal = value, ctx1 = ctx }) = forceSem(ctx, fnVal0)
       else! @Err(e) => Err(e) in
     match (fnVal) {
-      @SemLamGroup(binders, body, env, globals, globalTag, fnSource, _) =>
+      @SemLamGroup(binders, body, env, globals, fnSource, _) =>
         let expectedLen = listLenInt<Binder>(binders) in
         let actualLen = listLenInt<SemVal>(args) in
         if expectedLen != actualLen then
@@ -1333,7 +1304,7 @@ mutual {
             )
           )
         else
-          let innerCtx = enterCapturedGlobals(ctx1, globals, globalTag) in
+          let innerCtx = enterCapturedGlobals(ctx1, globals) in
           let @Ok(@{ result = value, ctx2Raw = ctx }) = evalCore(
             innerCtx,
             body,
@@ -1352,9 +1323,9 @@ mutual {
                       True
                     else
                       match (result) {
-                        @SemChoiceType(_, _, _, _, nid, _, _) =>
+                        @SemChoiceType(_, _, _, nid, _, _) =>
                           eqMaybeString(nid, Some(rSrc.globalId)),
-                        @SemNewtypeType(_, _, _, _, nid, _, _, _) =>
+                        @SemNewtypeType(_, _, _, nid, _, _, _) =>
                           eqMaybeString(nid, Some(rSrc.globalId)),
                         _ => False
                       },
@@ -1377,12 +1348,11 @@ mutual {
             @[] => result
           } in
           Ok({ value = attached, ctx = ctx2 }),
-      @SemNeutral(head, spine, gEnv, gTag, srcList) =>
+      @SemNeutral(head, spine, gEnv, srcList) =>
         let nextNeutral = SemNeutral(
           head,
           appendList<SemSpineFrame>(spine, [SpineApp(args)]),
           gEnv,
-          gTag,
           []
         ) in
         let applied = match (srcList) {
@@ -1430,13 +1400,12 @@ mutual {
           )
             else! @Err(e) => Err(e) in
           evalWfRecValue(ctx2, evidence, step, indices, span),
-      @SemBlockedCase(_, _, _, _, _, _) =>
+      @SemBlockedCase(_, _, _, _, _) =>
         Ok({
           value = SemNeutral(
             NeutralBlocked(fnVal),
             [SpineApp(args)],
             semStuckGlobalEnv(fnVal),
-            semStuckGlobalTag(fnVal),
             []
           ),
           ctx = ctx1
@@ -1447,7 +1416,6 @@ mutual {
             NeutralBlocked(fnVal),
             [SpineApp(args)],
             semStuckGlobalEnv(fnVal),
-            semStuckGlobalTag(fnVal),
             []
           ),
           ctx = ctx1
@@ -1458,7 +1426,6 @@ mutual {
             NeutralBlocked(fnVal),
             [SpineApp(args)],
             semStuckGlobalEnv(fnVal),
-            semStuckGlobalTag(fnVal),
             []
           ),
           ctx = ctx1
@@ -1514,13 +1481,12 @@ mutual {
             ),
           @Some(entry) => forceSem(ctx1, entry.value)
         },
-      @SemNeutral(head, spine, gEnv, gTag, srcOpt) =>
+      @SemNeutral(head, spine, gEnv, srcOpt) =>
         Ok({
           value = SemNeutral(
             head,
             appendList<SemSpineFrame>(spine, [SpineProj(key)]),
             gEnv,
-            gTag,
             srcOpt
           ),
           ctx = ctx1
@@ -1532,7 +1498,6 @@ mutual {
               NeutralBlocked(record),
               [SpineProj(key)],
               semStuckGlobalEnv(record),
-              semStuckGlobalTag(record),
               []
             ),
             ctx = ctx1
@@ -1611,7 +1576,6 @@ mutual {
       0,
       env,
       ctx0.globals,
-      ctx0.globalEnvTag,
       srcId,
       srcDef
     ) in
@@ -1633,7 +1597,7 @@ mutual {
           let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, body, [])
             else! @Err(e) => Err(e) in
           let attached = match (val) {
-            @SemLamGroup(_, _, _, _, _, @[_, ..._], _) => val,
+            @SemLamGroup(_, _, _, _, @[_, ..._], _) => val,
             _ => attachDefResultSource(val, id, def)
           } in
           Ok({ value = attached, ctx = ctx1 })
@@ -1649,8 +1613,8 @@ mutual {
               let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, body, [])
                 else! @Err(e) => Err(e) in
               let withId = match (val) {
-                @SemChoiceType(t, e, g, gt, _, s, sp) =>
-                  SemChoiceType(t, e, g, gt, Some(id), s, sp),
+                @SemChoiceType(t, e, g, _, s, sp) =>
+                  SemChoiceType(t, e, g, Some(id), s, sp),
                 _ => val
               } in
               Ok({
@@ -1661,10 +1625,10 @@ mutual {
               let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, body, [])
                 else! @Err(e) => Err(e) in
               let withId = match (val) {
-                @SemChoiceType(t, e, g, gt, @None, s, sp) =>
-                  SemChoiceType(t, e, g, gt, Some(id), s, sp),
-                @SemNewtypeType(t, e, g, gt, @None, u, s, sp) =>
-                  SemNewtypeType(t, e, g, gt, Some(id), u, s, sp),
+                @SemChoiceType(t, e, g, @None, s, sp) =>
+                  SemChoiceType(t, e, g, Some(id), s, sp),
+                @SemNewtypeType(t, e, g, @None, u, s, sp) =>
+                  SemNewtypeType(t, e, g, Some(id), u, s, sp),
                 _ => val
               } in
               Ok({
@@ -1675,8 +1639,8 @@ mutual {
               let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, body, [])
                 else! @Err(e) => Err(e) in
               let withId = match (val) {
-                @SemNewtypeType(t, e, g, gt, @None, u, s, sp) =>
-                  SemNewtypeType(t, e, g, gt, Some(id), u, s, sp),
+                @SemNewtypeType(t, e, g, @None, u, s, sp) =>
+                  SemNewtypeType(t, e, g, Some(id), u, s, sp),
                 _ => val
               } in
               Ok({
@@ -1685,32 +1649,17 @@ mutual {
               }),
             _ =>
               Ok({
-                value = makeSemNeutralGlobalTagged(
-                  id,
-                  Some(ctx.globals),
-                  ctx.globalEnvTag
-                ),
+                value = makeSemNeutralGlobal(id, Some(ctx.globals)),
                 ctx = ctx
               })
           }
         else
           Ok({
-            value = makeSemNeutralGlobalTagged(
-              id,
-              Some(ctx.globals),
-              ctx.globalEnvTag
-            ),
+            value = makeSemNeutralGlobal(id, Some(ctx.globals)),
             ctx = ctx
           }),
       @None =>
-        Ok({
-          value = makeSemNeutralGlobalTagged(
-            id,
-            Some(ctx.globals),
-            ctx.globalEnvTag
-          ),
-          ctx = ctx
-        })
+        Ok({ value = makeSemNeutralGlobal(id, Some(ctx.globals)), ctx = ctx })
     }
 
   evalCore: (EvalCtx, CoreTerm, SemEnv) -> EvalOut(SemVal)
@@ -1723,11 +1672,7 @@ mutual {
         match (lookupCoreDef(ctx.globals, id)) {
           @None =>
             Ok({
-              value = makeSemNeutralGlobalTagged(
-                id,
-                Some(ctx.globals),
-                ctx.globalEnvTag
-              ),
+              value = makeSemNeutralGlobal(id, Some(ctx.globals)),
               ctx = ctx
             }),
           @Some(def) =>
@@ -1763,40 +1708,15 @@ mutual {
           else! @Err(e) => Err(e) in
         Ok({ value = SemUniverse(lvl, Some(term), [], span), ctx = ctx1 }),
       @PiGroup(_, _, _, _, _, span) =>
-        Ok({
-          value = SemPiGroup(
-            term,
-            env,
-            ctx.globals,
-            ctx.globalEnvTag,
-            [],
-            span
-          ),
-          ctx = ctx
-        }),
+        Ok({ value = SemPiGroup(term, env, ctx.globals, [], span), ctx = ctx }),
       @RecordType(_, span) =>
         Ok({
-          value = SemRecordType(
-            term,
-            env,
-            ctx.globals,
-            ctx.globalEnvTag,
-            [],
-            span
-          ),
+          value = SemRecordType(term, env, ctx.globals, [], span),
           ctx = ctx
         }),
       @LamGroup(params, body, span) =>
         Ok({
-          value = SemLamGroup(
-            params,
-            body,
-            env,
-            ctx.globals,
-            ctx.globalEnvTag,
-            [],
-            span
-          ),
+          value = SemLamGroup(params, body, env, ctx.globals, [], span),
           ctx = ctx
         }),
       @AppGroup(fnTerm, argTerms, _) =>
@@ -1811,7 +1731,7 @@ mutual {
         let @Ok(@{ res0 = value, ctx3 = ctx }) = applySem(ctx2, fnVal, argVals)
           else! @Err(e) => Err(e) in
         let @Ok(@{ res1 = value, ctx4 = ctx }) = match (res0) {
-          @SemBlockedCase(_, _, _, _, _, _) =>
+          @SemBlockedCase(_, _, _, _, _) =>
             match (coreGlobalAppParts(term)) {
               @Some(parts) =>
                 match (lookupCoreDef(ctx3.globals, parts.id)) {
@@ -1828,7 +1748,6 @@ mutual {
                           NeutralGlobal(parts.id),
                           spine,
                           Some(ctxS.globals),
-                          ctxS.globalEnvTag,
                           []
                         ),
                         ctx = ctxS
@@ -1881,7 +1800,6 @@ mutual {
               entry.value,
               env,
               ctx.globals,
-              ctx.globalEnvTag,
               Some(entry.name),
               None,
               None,
@@ -2030,15 +1948,7 @@ mutual {
         Ok({ value = SemLiteral(litVal, span), ctx = ctx }),
       @Choice(nominalId, _, span) =>
         Ok({
-          value = SemChoiceType(
-            term,
-            env,
-            ctx.globals,
-            ctx.globalEnvTag,
-            nominalId,
-            [],
-            span
-          ),
+          value = SemChoiceType(term, env, ctx.globals, nominalId, [], span),
           ctx = ctx
         }),
       @Newtype(nominalId, underlyingTerm, span) =>
@@ -2055,7 +1965,6 @@ mutual {
             term,
             env,
             ctx2.globals,
-            ctx2.globalEnvTag,
             nominalId,
             forcedU,
             [],
@@ -2210,14 +2119,7 @@ mutual {
             },
           _ =>
             Ok({
-              value = SemBlockedCase(
-                term,
-                scr,
-                env,
-                ctx2.globals,
-                ctx2.globalEnvTag,
-                span
-              ),
+              value = SemBlockedCase(term, scr, env, ctx2.globals, span),
               ctx = ctx2
             })
         },
@@ -2338,8 +2240,8 @@ mutual {
     EvalOut(List(SemVal))
   evalChoicePayloadTypes <- (ctx, choiceVal, spec) =>
     match (choiceVal) {
-      @SemChoiceType(_, env, globals, globalTag, _, _, _) =>
-        let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+      @SemChoiceType(_, env, globals, _, _, _) =>
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
         let @Ok(@{ vals = value, ctx1 = ctx }) = evalCoreListForced(
           innerCtx,
           spec.payloadTypes,
@@ -2389,11 +2291,11 @@ mutual {
   ) -> EvalOut(List(SemVal))
   evalChoiceProofTypes <- (ctx, choiceVal, spec, runtimeVals, proofVals) =>
     match (choiceVal) {
-      @SemChoiceType(_, env, globals, globalTag, _, _, _) =>
+      @SemChoiceType(_, env, globals, _, _, _) =>
         match (spec.proofBinders) {
           @[] => Ok({ value = [], ctx = ctx }),
           bs =>
-            let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+            let innerCtx = enterCapturedGlobals(ctx, globals) in
             let @Ok(@{ vals = value, ctx1 = ctx }) = evalChoiceProofTypesLoop(
               innerCtx,
               bs,
@@ -2576,7 +2478,7 @@ mutual {
   instantiatePiDomain: (EvalCtx, SemVal, List(SemVal)) -> EvalOut(SemVal)
   instantiatePiDomain <- (ctx, piVal, priorValues) =>
     match (piVal) {
-      @SemPiGroup(term, env, globals, globalTag, _, span) =>
+      @SemPiGroup(term, env, globals, _, span) =>
         let binders = piGroupBindersOf(term) in
         let idx = listLenInt<SemVal>(priorValues) in
         match (listGetInt<Binder>(binders, idx)) {
@@ -2589,7 +2491,7 @@ mutual {
               )
             ),
           @Some(binder) =>
-            let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+            let innerCtx = enterCapturedGlobals(ctx, globals) in
             let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(
               innerCtx,
               binder.type,
@@ -2611,7 +2513,7 @@ mutual {
   instantiatePiResult: (EvalCtx, SemVal, List(SemVal)) -> EvalOut(SemVal)
   instantiatePiResult <- (ctx, piVal, args) =>
     match (piVal) {
-      @SemPiGroup(term, env, globals, globalTag, _, span) =>
+      @SemPiGroup(term, env, globals, _, span) =>
         let binders = piGroupBindersOf(term) in
         if listLenInt<Binder>(binders) != listLenInt<SemVal>(args) then
           Err(
@@ -2622,7 +2524,7 @@ mutual {
             )
           )
         else
-          let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+          let innerCtx = enterCapturedGlobals(ctx, globals) in
           let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(
             innerCtx,
             piGroupResultOf(term),
@@ -2644,7 +2546,7 @@ mutual {
     EvalOut(SemVal)
   instantiateRecordFieldType <- (ctx, recType, fieldIndex, priorValues) =>
     match (recType) {
-      @SemRecordType(term, env, globals, globalTag, _, span) =>
+      @SemRecordType(term, env, globals, _, span) =>
         let fields = recordTypeFieldsOf(term) in
         match (listGetInt<Key>(fields, fieldIndex)) {
           @None =>
@@ -2665,7 +2567,7 @@ mutual {
                 )
               )
             else
-              let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+              let innerCtx = enterCapturedGlobals(ctx, globals) in
               let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(
                 innerCtx,
                 field.type,
@@ -2716,7 +2618,7 @@ mutual {
   ) -> EvalOut(SemVal)
   instantiateRecordFieldTypeLazy <- (ctx, recType, fieldIndex, objThunk) =>
     match (recType) {
-      @SemRecordType(term, env, globals, globalTag, _, span) =>
+      @SemRecordType(term, env, globals, _, span) =>
         let fields = recordTypeFieldsOf(term) in
         match (listGetInt<Key>(fields, fieldIndex)) {
           @None =>
@@ -2736,7 +2638,7 @@ mutual {
                   listReplicateInt<SemVal>(fieldIndex, makeSemNeutralVar(0)),
                   env
                 ) in
-              let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+              let innerCtx = enterCapturedGlobals(ctx, globals) in
               let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(
                 innerCtx,
                 field.type,
@@ -2913,7 +2815,7 @@ mutual {
   readbackPiGroupStructure: (EvalCtx, SemVal, Int) -> EvalOut(CoreTerm)
   readbackPiGroupStructure <- (ctx, piVal, depth) =>
     match (piVal) {
-      @SemPiGroup(term, _, _, _, _, span) =>
+      @SemPiGroup(term, _, _, _, span) =>
         let origBinders = piGroupBindersOf(term) in
         let @Ok(@{ bRes = value, ctx1 = ctx }) = readbackPiBinders(
           ctx,
@@ -3423,9 +3325,8 @@ mutual {
           ),
           ctx = ctx5
         }),
-      @SemPiGroup(_, _, _, _, _, _) =>
-        readbackPiGroupStructure(ctx, val, depth),
-      @SemRecordType(term, _, _, _, _, span) =>
+      @SemPiGroup(_, _, _, _, _) => readbackPiGroupStructure(ctx, val, depth),
+      @SemRecordType(term, _, _, _, span) =>
         let origFields = recordTypeFieldsOf(term) in
         let @Ok(@{ outFields = value, ctx1 = ctx }) = readbackRecordFields(
           ctx,
@@ -3437,12 +3338,12 @@ mutual {
         )
           else! @Err(e) => Err(e) in
         Ok({ value = RecordType(outFields, span), ctx = ctx1 }),
-      @SemChoiceType(term, env, globals, globalTag, nominalId, _, span) =>
+      @SemChoiceType(term, env, globals, nominalId, _, span) =>
         let specs: List(ConstructorSpec) = match (term) {
           @Choice(_, s, _) => s,
           _ => []
         } in
-        let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
         let @Ok(@{ outSpecs = value, ctx1 = ctx }) = readbackChoiceSpecs(
           innerCtx,
           specs,
@@ -3462,7 +3363,7 @@ mutual {
         )
           else! @Err(e) => Err(e) in
         Ok({ value = MultiplicityType(mult, innerC, span), ctx = ctx1 }),
-      @SemNewtypeType(_, _, _, _, nominalId, underlying, _, span) =>
+      @SemNewtypeType(_, _, _, nominalId, underlying, _, span) =>
         let @Ok(@{ uCore = value, ctx1 = ctx }) = readbackValue(
           ctx,
           underlying,
@@ -3484,7 +3385,7 @@ mutual {
         )
           else! @Err(e) => Err(e) in
         Ok({ value = Constructor(ownerC, name, uid, argsC, span), ctx = ctx2 }),
-      @SemBlockedCase(term, scr, baseEnv, globals, globalTag, span) =>
+      @SemBlockedCase(term, scr, baseEnv, globals, span) =>
         match (term) {
           @Case(_, scrTypeTerm, resTypeTerm, motiveOpt, alts, _) =>
             let @Ok(@{ scrC = value, ctx1 = ctx }) = readbackValue(
@@ -3493,7 +3394,7 @@ mutual {
               depth
             )
               else! @Err(e) => Err(e) in
-            let innerCtx = enterCapturedGlobals(ctx1, globals, globalTag) in
+            let innerCtx = enterCapturedGlobals(ctx1, globals) in
             let @Ok(@{ scrTyVal = value, ctx2 = ctx }) = evalCore(
               innerCtx,
               scrTypeTerm,
@@ -3556,16 +3457,16 @@ mutual {
               )
             )
         },
-      @SemRecRef(_, _, _, _, _, _, _, _, _) =>
+      @SemRecRef(_, _, _, _, _, _, _, _) =>
         let @Ok(@{ forced = value, ctx1 = ctx }) = forceSem(ctx, val)
           else! @Err(e) => Err(e) in
         readbackValue(ctx1, forced, depth),
-      @SemLazy(_, _, _, _, _, _, _, _) =>
+      @SemLazy(_, _, _, _, _, _, _) =>
         let @Ok(@{ forced = value, ctx1 = ctx }) = forceSem(ctx, val)
           else! @Err(e) => Err(e) in
         readbackValue(ctx1, forced, depth),
-      @SemLamGroup(origBinders, _, closureEnv, globals, globalTag, _, span) =>
-        let innerCtx = enterCapturedGlobals(ctx, globals, globalTag) in
+      @SemLamGroup(origBinders, _, closureEnv, globals, _, span) =>
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
         let @Ok(@{ bRes = value, ctx1Raw = ctx }) = readbackLamBinders(
           innerCtx,
           origBinders,
@@ -3609,7 +3510,7 @@ mutual {
               else! @Err(e) => Err(e) in
             Ok({ value = AppGroup(base, argCores, span), ctx = ctx1 })
         },
-      @SemNeutral(head, spine, _, _, _) =>
+      @SemNeutral(head, spine, _, _) =>
         let @Ok(@{ headCore = value, ctx1 = ctx }) = readbackNeutralHead(
           ctx,
           head,
@@ -3650,7 +3551,7 @@ mutual {
   readbackPiEta: (EvalCtx, SemVal, SemVal, Int) -> EvalOut(CoreTerm)
   readbackPiEta <- (ctx, piType, val, depth) =>
     match (piType) {
-      @SemPiGroup(term, _, _, _, _, span) =>
+      @SemPiGroup(term, _, _, _, span) =>
         let origBinders = piGroupBindersOf(term) in
         let @Ok(@{ bRes = value, ctx1 = ctx }) = readbackPiBinders(
           ctx,
@@ -3735,7 +3636,7 @@ mutual {
   readbackRecordEta: (EvalCtx, SemVal, SemVal, Int) -> EvalOut(CoreTerm)
   readbackRecordEta <- (ctx, recType, val, depth) =>
     match (recType) {
-      @SemRecordType(term, _, _, _, _, span) =>
+      @SemRecordType(term, _, _, _, span) =>
         let fields = recordTypeFieldsOf(term) in
         let @Ok(@{ entries = value, ctx1 = ctx }) = readbackRecordEtaLoop(
           ctx,
@@ -3756,9 +3657,8 @@ mutual {
     let @Ok(@{ ty = value, ctx1 = ctx }) = forceSem(ctx, ty0)
       else! @Err(e) => Err(e) in
     match (ty) {
-      @SemPiGroup(_, _, _, _, _, _) => readbackPiEta(ctx1, ty, val, depth),
-      @SemRecordType(_, _, _, _, _, _) =>
-        readbackRecordEta(ctx1, ty, val, depth),
+      @SemPiGroup(_, _, _, _, _) => readbackPiEta(ctx1, ty, val, depth),
+      @SemRecordType(_, _, _, _, _) => readbackRecordEta(ctx1, ty, val, depth),
       _ => readbackValue(ctx1, val, depth)
     }
 
@@ -3796,15 +3696,14 @@ mutual {
     EvalCtx,
     SemNeutralHead,
     Maybe(GlobalEnv),
-    Int,
     List(Pair(Int, SemVal))
   ) -> { ty: Maybe(SemVal), ctx: EvalCtx }
-  neutralHeadType <- (ctx, head, globalsOpt, gTag, varTypes) =>
+  neutralHeadType <- (ctx, head, globalsOpt, varTypes) =>
     match (head) {
       @NeutralVar(lvl) => { ty = lookupVarType(varTypes, lvl), ctx = ctx },
       @NeutralGlobal(id) =>
         let workCtx: EvalCtx = match (globalsOpt) {
-          @Some(g) => enterCapturedGlobals(ctx, g, gTag),
+          @Some(g) => enterCapturedGlobals(ctx, g),
           @None => ctx
         } in
         match (lookupCoreDef(workCtx.globals, id)) {
@@ -3873,7 +3772,7 @@ mutual {
             }
         } in
         match (forcedRes.ty) {
-          @Some(@SemPiGroup(term, _, _, _, _, _)) =>
+          @Some(@SemPiGroup(term, _, _, _, _)) =>
             match (frame) {
               @SpineApp(args) =>
                 let binders = piGroupBindersOf(term) in
@@ -3936,10 +3835,10 @@ mutual {
   }
   unfoldNeutralGlobalApp <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralGlobal(id), spine, gOpt, gTag, _) =>
+      @SemNeutral(@NeutralGlobal(id), spine, gOpt, _) =>
         if listLenInt<SemSpineFrame>(spine) > 0 && allSpineApps(spine) then
           let workCtx: EvalCtx = match (gOpt) {
-            @Some(g) => enterCapturedGlobals(ctx, g, gTag),
+            @Some(g) => enterCapturedGlobals(ctx, g),
             @None => ctx
           } in
           match (lookupCoreDef(workCtx.globals, id)) {
@@ -4198,13 +4097,13 @@ mutual {
       else
         let ctx4 = accProof.ctx in
         match (ty) {
-          @SemPiGroup(piTerm, _, _, _, _, _) =>
+          @SemPiGroup(piTerm, _, _, _, _) =>
             let piBinders = piGroupBindersOf(piTerm) in
             let checkFn: SemVal -> Maybe(ConvertReason) = fnVal =>
               match (fnVal) {
-                @SemNeutral(_, _, _, _, _) => None,
+                @SemNeutral(_, _, _, _) => None,
                 @SemWfRecClosure(_, _, _, _, _, _, _) => None,
-                @SemLamGroup(bs, _, _, _, _, _, _) =>
+                @SemLamGroup(bs, _, _, _, _, _) =>
                   if binderListsCompatible(piBinders, bs) then
                     None
                   else
@@ -4264,7 +4163,7 @@ mutual {
                       }
                 }
             },
-          @SemChoiceType(_, _, _, _, _, _, _) =>
+          @SemChoiceType(_, _, _, _, _, _) =>
             match (left) {
               @SemConstructor(lOwner, _, lName, lUid, lArgs, _, _) =>
                 match (right) {
@@ -4392,23 +4291,23 @@ mutual {
                           },
                   _ => convertCanonicalInternal(ctx4, left, right, cmp)
                 },
-              @SemNeutral(_, _, _, _, _) =>
+              @SemNeutral(_, _, _, _) =>
                 match (right) {
-                  @SemNeutral(_, _, _, _, _) =>
+                  @SemNeutral(_, _, _, _) =>
                     convertNeutralInternal(ctx4, left, right, cmp),
                   _ => convertCanonicalInternal(ctx4, left, right, cmp)
                 },
-              @SemBlockedCase(_, _, _, _, _, _) =>
+              @SemBlockedCase(_, _, _, _, _) =>
                 match (right) {
-                  @SemBlockedCase(_, _, _, _, _, _) =>
+                  @SemBlockedCase(_, _, _, _, _) =>
                     convertBlockedCase(ctx4, left, right, cmp),
                   _ => convertCanonicalInternal(ctx4, left, right, cmp)
                 },
               _ => convertCanonicalInternal(ctx4, left, right, cmp)
             },
-          @SemNewtypeType(_, _, _, _, _, underlying, _, _) =>
+          @SemNewtypeType(_, _, _, _, underlying, _, _) =>
             convertValueInternal(ctx4, underlying, left, right, cmp),
-          @SemRecordType(recTerm, _, _, _, _, _) =>
+          @SemRecordType(recTerm, _, _, _, _) =>
             convertRecordValueFields(
               ctx4,
               ty,
@@ -4470,10 +4369,8 @@ mutual {
     List(Binder),
     SemEnv,
     GlobalEnv,
-    Int,
     SemEnv,
     GlobalEnv,
-    Int,
     CompareCtx
   ) -> ConvertResult
   convertChoiceProofBinders <- (
@@ -4482,10 +4379,8 @@ mutual {
     rBinders,
     lEnv,
     lGlobals,
-    lTag,
     rEnv,
     rGlobals,
-    rTag,
     cmp
   ) =>
     match (lBinders) {
@@ -4494,7 +4389,7 @@ mutual {
         match (rBinders) {
           @[] => { ok = False, reason = ReasonConstructorArity, ctx = ctx },
           @[rb, ...rrest] =>
-            let lWorkCtx = enterCapturedGlobals(ctx, lGlobals, lTag) in
+            let lWorkCtx = enterCapturedGlobals(ctx, lGlobals) in
             match (evalCore(lWorkCtx, lb.type, lEnv)) {
               @Err(_) => {
                 ok = False,
@@ -4510,7 +4405,7 @@ mutual {
                   },
                   @Ok(@{ lTy = value, ctx2Raw = ctx }) =>
                     let ctx2 = exitCapturedGlobals(ctx, ctx2Raw) in
-                    let rWorkCtx = enterCapturedGlobals(ctx2, rGlobals, rTag) in
+                    let rWorkCtx = enterCapturedGlobals(ctx2, rGlobals) in
                     match (evalCore(rWorkCtx, rb.type, rEnv)) {
                       @Err(_) => {
                         ok = False,
@@ -4542,10 +4437,8 @@ mutual {
                                 rrest,
                                 semEnvExtend(lEnv, [f.varVal]),
                                 lGlobals,
-                                lTag,
                                 semEnvExtend(rEnv, [f.varVal]),
                                 rGlobals,
-                                rTag,
                                 f.cmp
                               )
                         }
@@ -4648,35 +4541,23 @@ mutual {
                           _ =>
                             let lInfo: {
                               env: SemEnv,
-                              globals: GlobalEnv,
-                              tag: Int
+                              globals: GlobalEnv
                             } = match (left) {
-                              @SemChoiceType(_, e, g, gt, _, _, _) => {
+                              @SemChoiceType(_, e, g, _, _, _) => {
                                 env = e,
-                                globals = g,
-                                tag = gt
+                                globals = g
                               },
-                              _ => {
-                                env = [],
-                                globals = pRes.ctx.globals,
-                                tag = pRes.ctx.globalEnvTag
-                              }
+                              _ => { env = [], globals = pRes.ctx.globals }
                             } in
                             let rInfo: {
                               env: SemEnv,
-                              globals: GlobalEnv,
-                              tag: Int
+                              globals: GlobalEnv
                             } = match (right) {
-                              @SemChoiceType(_, e, g, gt, _, _, _) => {
+                              @SemChoiceType(_, e, g, _, _, _) => {
                                 env = e,
-                                globals = g,
-                                tag = gt
+                                globals = g
                               },
-                              _ => {
-                                env = [],
-                                globals = pRes.ctx.globals,
-                                tag = pRes.ctx.globalEnvTag
-                              }
+                              _ => { env = [], globals = pRes.ctx.globals }
                             } in
                             let freshRes = allocFreshForTypes(lPayloads, cmp) in
                             let pfRes = convertChoiceProofBinders(
@@ -4685,10 +4566,8 @@ mutual {
                               rSpec.proofBinders,
                               semEnvExtend(lInfo.env, freshRes.vars),
                               lInfo.globals,
-                              lInfo.tag,
                               semEnvExtend(rInfo.env, freshRes.vars),
                               rInfo.globals,
-                              rInfo.tag,
                               freshRes.cmp
                             ) in
                             if !pfRes.ok then
@@ -4943,14 +4822,14 @@ mutual {
             convertAccType(ctx2, left, right, cmp),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
-      @SemNewtypeType(_, _, _, _, lId, lUnder, _, _) =>
+      @SemNewtypeType(_, _, _, lId, lUnder, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
             reason = ReasonMetaMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, _, rId, rUnder, _, _) =>
+          @SemNewtypeType(_, _, _, rId, rUnder, _, _) =>
             match (lId) {
               @Some(lid) =>
                 if eqMaybeString(lId, rId) then
@@ -4965,7 +4844,7 @@ mutual {
             },
           _ => { ok = False, reason = ReasonNominalMismatch, ctx = ctx2 }
         },
-      @SemPiGroup(lTerm, _, _, _, _, _) =>
+      @SemPiGroup(lTerm, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -4977,12 +4856,12 @@ mutual {
             reason = ReasonMultiplicityMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, _, _, _, _, _) => {
+          @SemNewtypeType(_, _, _, _, _, _, _) => {
             ok = False,
             reason = ReasonNominalMismatch,
             ctx = ctx2
           },
-          @SemPiGroup(rTerm, _, _, _, _, _) =>
+          @SemPiGroup(rTerm, _, _, _, _) =>
             if piGroupTotalOf(lTerm) != piGroupTotalOf(rTerm) then
               { ok = False, reason = ReasonTotalMismatch, ctx = ctx2 }
             else if piGroupResultMultOf(lTerm) != piGroupResultMultOf(rTerm)
@@ -5004,7 +4883,7 @@ mutual {
               ),
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemChoiceType(lTerm, lEnv, _, _, lId, _, _) =>
+      @SemChoiceType(lTerm, lEnv, _, lId, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -5016,12 +4895,12 @@ mutual {
             reason = ReasonMultiplicityMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, _, _, _, _, _) => {
+          @SemNewtypeType(_, _, _, _, _, _, _) => {
             ok = False,
             reason = ReasonNominalMismatch,
             ctx = ctx2
           },
-          @SemChoiceType(rTerm, rEnv, _, _, rId, _, _) =>
+          @SemChoiceType(rTerm, rEnv, _, rId, _, _) =>
             let lSrc = semChoiceSourceGlobalId(left) in
             let rSrc = semChoiceSourceGlobalId(right) in
             let lArgs = semChoiceSourceArgs(left) in
@@ -5156,7 +5035,7 @@ mutual {
             },
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemRecordType(lTerm, _, _, _, _, _) =>
+      @SemRecordType(lTerm, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -5168,12 +5047,12 @@ mutual {
             reason = ReasonMultiplicityMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, _, _, _, _, _) => {
+          @SemNewtypeType(_, _, _, _, _, _, _) => {
             ok = False,
             reason = ReasonNominalMismatch,
             ctx = ctx2
           },
-          @SemRecordType(rTerm, _, _, _, _, _) =>
+          @SemRecordType(rTerm, _, _, _, _) =>
             let lFields = recordTypeFieldsOf(lTerm) in
             let rFields = recordTypeFieldsOf(rTerm) in
             if listLenInt<Key>(lFields) != listLenInt<Key>(rFields) then
@@ -5191,7 +5070,7 @@ mutual {
               ),
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemNeutral(_, _, _, _, _) =>
+      @SemNeutral(_, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -5203,7 +5082,7 @@ mutual {
             reason = ReasonMultiplicityMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, _, _, _, _, _) => {
+          @SemNewtypeType(_, _, _, _, _, _, _) => {
             ok = False,
             reason = ReasonNominalMismatch,
             ctx = ctx2
@@ -5218,12 +5097,12 @@ mutual {
             reason = ReasonHeadMismatch,
             ctx = ctx2
           },
-          @SemNeutral(_, _, _, _, _) =>
+          @SemNeutral(_, _, _, _) =>
             convertNeutralInternal(ctx2, left, right, cmp),
-          @SemBlockedCase(_, _, _, _, _, _) =>
+          @SemBlockedCase(_, _, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, left) in
             match (unf.unfolded) {
-              @Some(@SemBlockedCase(_, _, _, _, _, _)) =>
+              @Some(@SemBlockedCase(_, _, _, _, _)) =>
                 let uVal = match (unf.unfolded) {
                   @Some(v) => v,
                   @None => left
@@ -5233,19 +5112,19 @@ mutual {
             },
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemBlockedCase(_, _, _, _, _, _) =>
+      @SemBlockedCase(_, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
             reason = ReasonMetaMismatch,
             ctx = ctx2
           },
-          @SemBlockedCase(_, _, _, _, _, _) =>
+          @SemBlockedCase(_, _, _, _, _) =>
             convertBlockedCase(ctx2, left, right, cmp),
-          @SemNeutral(_, _, _, _, _) =>
+          @SemNeutral(_, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, right) in
             match (unf.unfolded) {
-              @Some(@SemBlockedCase(_, _, _, _, _, _)) =>
+              @Some(@SemBlockedCase(_, _, _, _, _)) =>
                 let uVal = match (unf.unfolded) {
                   @Some(v) => v,
                   @None => right
@@ -5267,7 +5146,7 @@ mutual {
             reason = ReasonMultiplicityMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, _, _, _, _, _) => {
+          @SemNewtypeType(_, _, _, _, _, _, _) => {
             ok = False,
             reason = ReasonNominalMismatch,
             ctx = ctx2
@@ -5291,10 +5170,8 @@ mutual {
     List(CaseAlternative),
     SemEnv,
     GlobalEnv,
-    Int,
     SemEnv,
     GlobalEnv,
-    Int,
     CompareCtx
   ) -> ConvertResult
   convertBlockedCaseAlts <- (
@@ -5303,10 +5180,8 @@ mutual {
     rAlts,
     lBaseEnv,
     lGlobals,
-    lTag,
     rBaseEnv,
     rGlobals,
-    rTag,
     cmp
   ) =>
     match (lAlts) {
@@ -5348,10 +5223,8 @@ mutual {
                           rrest,
                           lBaseEnv,
                           lGlobals,
-                          lTag,
                           rBaseEnv,
                           rGlobals,
-                          rTag,
                           iFresh.cmp
                         ),
                       @Some(_) => {
@@ -5368,11 +5241,7 @@ mutual {
                         ctx = ctx
                       },
                       @Some(rBodyTerm) =>
-                        let lWorkCtx = enterCapturedGlobals(
-                          ctx,
-                          lGlobals,
-                          lTag
-                        ) in
+                        let lWorkCtx = enterCapturedGlobals(ctx, lGlobals) in
                         match (evalCore(lWorkCtx, lBodyTerm, lEnv)) {
                           @Err(_) => {
                             ok = False,
@@ -5383,8 +5252,7 @@ mutual {
                             let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
                             let rWorkCtx = enterCapturedGlobals(
                               ctx1,
-                              rGlobals,
-                              rTag
+                              rGlobals
                             ) in
                             match (evalCore(rWorkCtx, rBodyTerm, rEnv)) {
                               @Err(_) => {
@@ -5418,10 +5286,8 @@ mutual {
                                     rrest,
                                     lBaseEnv,
                                     lGlobals,
-                                    lTag,
                                     rBaseEnv,
                                     rGlobals,
-                                    rTag,
                                     iFresh.cmp
                                   )
                             }
@@ -5434,21 +5300,13 @@ mutual {
   convertBlockedCase: (EvalCtx, SemVal, SemVal, CompareCtx) -> ConvertResult
   convertBlockedCase <- (ctx, left, right, cmp) =>
     match (left) {
-      @SemBlockedCase(
-        @Case(_, _, _, _, lAlts, _),
-        lScr,
-        lEnv,
-        lGlobals,
-        lTag,
-        _
-      ) =>
+      @SemBlockedCase(@Case(_, _, _, _, lAlts, _), lScr, lEnv, lGlobals, _) =>
         match (right) {
           @SemBlockedCase(
             @Case(_, _, _, _, rAlts, _),
             rScr,
             rEnv,
             rGlobals,
-            rTag,
             _
           ) =>
             let sRes = convertCanonicalInternal(ctx, lScr, rScr, cmp) in
@@ -5468,10 +5326,8 @@ mutual {
                 rAlts,
                 lEnv,
                 lGlobals,
-                lTag,
                 rEnv,
                 rGlobals,
-                rTag,
                 cmp
               ),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx }
@@ -5726,9 +5582,9 @@ mutual {
   convertNeutralInternal: (EvalCtx, SemVal, SemVal, CompareCtx) -> ConvertResult
   convertNeutralInternal <- (ctx, left, right, cmp) =>
     match (left) {
-      @SemNeutral(lHead, lSpine, lGOpt, lGTag, _) =>
+      @SemNeutral(lHead, lSpine, lGOpt, _) =>
         match (right) {
-          @SemNeutral(rHead, rSpine, rGOpt, rGTag, _) =>
+          @SemNeutral(rHead, rSpine, rGOpt, _) =>
             let headRes: ConvertResult = match (lHead) {
               @NeutralVar(lv) =>
                 match (rHead) {
@@ -5765,7 +5621,6 @@ mutual {
                 headRes.ctx,
                 lHead,
                 lGOpt,
-                lGTag,
                 cmp.variableTypes
               ) in
               let lDoms = neutralSpineDomainsLoop(
@@ -5777,7 +5632,6 @@ mutual {
                 lDoms.ctx,
                 rHead,
                 rGOpt,
-                rGTag,
                 cmp.variableTypes
               ) in
               let rDoms = neutralSpineDomainsLoop(
@@ -5802,7 +5656,7 @@ mutual {
     ConvertResult
   convertLamEtaOther <- (ctx, closure, other, binders, cmp) =>
     let okOther = match (other) {
-      @SemNeutral(_, _, _, _, _) => True,
+      @SemNeutral(_, _, _, _) => True,
       @SemWfRecClosure(_, _, _, _, _, _, _) => True,
       _ => False
     } in
@@ -5838,19 +5692,19 @@ mutual {
             convertMetaValues(ctx2, lId, lArgs, rId, rArgs, cmp),
           _ => { ok = False, reason = ReasonMetaMismatch, ctx = ctx2 }
         },
-      @SemBlockedCase(_, _, _, _, _, _) =>
+      @SemBlockedCase(_, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
             reason = ReasonMetaMismatch,
             ctx = ctx2
           },
-          @SemBlockedCase(_, _, _, _, _, _) =>
+          @SemBlockedCase(_, _, _, _, _) =>
             convertBlockedCase(ctx2, left, right, cmp),
-          @SemNeutral(_, _, _, _, _) =>
+          @SemNeutral(_, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, right) in
             match (unf.unfolded) {
-              @Some(@SemBlockedCase(_, _, _, _, _, _)) =>
+              @Some(@SemBlockedCase(_, _, _, _, _)) =>
                 let uVal = match (unf.unfolded) {
                   @Some(v) => v,
                   @None => right
@@ -5899,7 +5753,7 @@ mutual {
                       ReasonConstructorPayload
                     ) in
                 let specWithProofs = match (fOwner) {
-                  @SemChoiceType(_, _, _, _, _, _, _) =>
+                  @SemChoiceType(_, _, _, _, _, _) =>
                     match (
                       findChoiceConstructorSpecByKey(fOwner, lName, lUid)
                     ) {
@@ -5990,17 +5844,17 @@ mutual {
               { ok = False, reason = ReasonLiteralMismatch, ctx = ctx2 },
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
-      @SemNeutral(_, _, _, _, _) =>
+      @SemNeutral(_, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
             reason = ReasonMetaMismatch,
             ctx = ctx2
           },
-          @SemBlockedCase(_, _, _, _, _, _) =>
+          @SemBlockedCase(_, _, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, left) in
             match (unf.unfolded) {
-              @Some(@SemBlockedCase(_, _, _, _, _, _)) =>
+              @Some(@SemBlockedCase(_, _, _, _, _)) =>
                 let uVal = match (unf.unfolded) {
                   @Some(v) => v,
                   @None => left
@@ -6008,9 +5862,9 @@ mutual {
                 convertBlockedCase(unf.ctx, uVal, right, cmp),
               _ => { ok = False, reason = ReasonHeadMismatch, ctx = unf.ctx }
             },
-          @SemNeutral(_, _, _, _, _) =>
+          @SemNeutral(_, _, _, _) =>
             convertNeutralInternal(ctx2, left, right, cmp),
-          @SemLamGroup(rBinders, _, _, _, _, _, _) =>
+          @SemLamGroup(rBinders, _, _, _, _, _) =>
             convertLamEtaOther(ctx2, right, left, rBinders, cmp),
           @SemRecordValue(rEntries, _, _) =>
             convertRecordEtaNeutral(ctx2, rEntries, left, cmp),
@@ -6103,7 +5957,7 @@ mutual {
               { ok = False, reason = ReasonWfRecArity, ctx = ctx2 }
             else
               convertCanonicalInternal(ctx2, lStep, rStep, cmp),
-          @SemLamGroup(rBinders, _, _, _, _, _, _) =>
+          @SemLamGroup(rBinders, _, _, _, _, _) =>
             convertLamEtaOther(ctx2, right, left, rBinders, cmp),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
@@ -6137,14 +5991,14 @@ mutual {
             convertBlockedRewrite(ctx2, left, right, cmp),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
-      @SemLamGroup(lBinders, _, _, _, _, _, _) =>
+      @SemLamGroup(lBinders, _, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
             reason = ReasonMetaMismatch,
             ctx = ctx2
           },
-          @SemLamGroup(rBinders, _, _, _, _, _, _) =>
+          @SemLamGroup(rBinders, _, _, _, _, _) =>
             if !binderListsCompatible(lBinders, rBinders) then
               { ok = False, reason = ReasonBinderMismatch, ctx = ctx2 }
             else
@@ -6181,7 +6035,7 @@ mutual {
               { ok = False, reason = ReasonFieldMismatch, ctx = ctx2 }
             else
               convertRecordEntriesCanonical(ctx2, lEntries, rEntries, cmp),
-          @SemNeutral(_, _, _, _, _) =>
+          @SemNeutral(_, _, _, _) =>
             convertRecordEtaNeutral(ctx2, lEntries, right, cmp),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
@@ -6338,10 +6192,10 @@ mutual {
   }
   tryReduceNeutralApp <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralGlobal(id), spine, gOpt, gTag, _) =>
+      @SemNeutral(@NeutralGlobal(id), spine, gOpt, _) =>
         if listLenInt<SemSpineFrame>(spine) > 0 && allSpineApps(spine) then
           let workCtx: EvalCtx = match (gOpt) {
-            @Some(g) => enterCapturedGlobals(ctx, g, gTag),
+            @Some(g) => enterCapturedGlobals(ctx, g),
             @None => ctx
           } in
           match (lookupCoreDef(workCtx.globals, id)) {
@@ -6358,7 +6212,7 @@ mutual {
                       @Ok(@{ applied = value, ctx2 = ctx }) =>
                         let ctxOut = exitCapturedGlobals(ctx, ctx2) in
                         match (applied) {
-                          @SemBlockedCase(_, _, _, _, _, _) => {
+                          @SemBlockedCase(_, _, _, _, _) => {
                             reduced = None,
                             ctx = ctxOut
                           },
@@ -6402,43 +6256,43 @@ mutual {
           changed = r.changed,
           ctx = r.ctx
         },
-      @SemPiGroup(term, env, g, gt, src, span) =>
+      @SemPiGroup(term, env, g, src, span) =>
         let r = substSemList(ctx, env, target, rep) in
         {
           value = if r.changed then
-            SemPiGroup(term, r.values, g, gt, src, span)
+            SemPiGroup(term, r.values, g, src, span)
           else
             val,
           changed = r.changed,
           ctx = r.ctx
         },
-      @SemRecordType(term, env, g, gt, src, span) =>
+      @SemRecordType(term, env, g, src, span) =>
         let r = substSemList(ctx, env, target, rep) in
         {
           value = if r.changed then
-            SemRecordType(term, r.values, g, gt, src, span)
+            SemRecordType(term, r.values, g, src, span)
           else
             val,
           changed = r.changed,
           ctx = r.ctx
         },
-      @SemChoiceType(term, env, g, gt, nid, src, span) =>
+      @SemChoiceType(term, env, g, nid, src, span) =>
         let r = substSemList(ctx, env, target, rep) in
         {
           value = if r.changed then
-            SemChoiceType(term, r.values, g, gt, nid, src, span)
+            SemChoiceType(term, r.values, g, nid, src, span)
           else
             val,
           changed = r.changed,
           ctx = r.ctx
         },
-      @SemNewtypeType(term, env, g, gt, nid, under, src, span) =>
+      @SemNewtypeType(term, env, g, nid, under, src, span) =>
         let r1 = substSemList(ctx, env, target, rep) in
         let r2 = substSemTracked(r1.ctx, under, target, rep) in
         let ch = r1.changed || r2.changed in
         {
           value = if ch then
-            SemNewtypeType(term, r1.values, g, gt, nid, r2.value, src, span)
+            SemNewtypeType(term, r1.values, g, nid, r2.value, src, span)
           else
             val,
           changed = ch,
@@ -6474,7 +6328,7 @@ mutual {
           changed = ch,
           ctx = r2.ctx
         },
-      @SemBlockedCase(term, scr, env, g, gt, span) =>
+      @SemBlockedCase(term, scr, env, g, span) =>
         let sRes = substSemTracked(ctx, scr, target, rep) in
         let eRes = substSemList(sRes.ctx, env, target, rep) in
         let ch = sRes.changed || eRes.changed in
@@ -6492,7 +6346,7 @@ mutual {
                   @Some(alt) =>
                     match (alt.body) {
                       @Some(body) =>
-                        let innerCtx = enterCapturedGlobals(eRes.ctx, g, gt) in
+                        let innerCtx = enterCapturedGlobals(eRes.ctx, g) in
                         let nextEnvRes: {
                           env: SemEnv,
                           ctx: EvalCtx
@@ -6538,7 +6392,6 @@ mutual {
                               sRes.value,
                               eRes.values,
                               g,
-                              gt,
                               span
                             ),
                             changed = ch,
@@ -6551,7 +6404,6 @@ mutual {
                           sRes.value,
                           eRes.values,
                           g,
-                          gt,
                           span
                         ),
                         changed = ch,
@@ -6564,7 +6416,6 @@ mutual {
                       sRes.value,
                       eRes.values,
                       g,
-                      gt,
                       span
                     ),
                     changed = ch,
@@ -6572,38 +6423,21 @@ mutual {
                   }
                 },
               _ => {
-                value = SemBlockedCase(
-                  term,
-                  sRes.value,
-                  eRes.values,
-                  g,
-                  gt,
-                  span
-                ),
+                value = SemBlockedCase(term, sRes.value, eRes.values, g, span),
                 changed = ch,
                 ctx = eRes.ctx
               }
             },
           _ => {
             value = if ch then
-              SemBlockedCase(term, sRes.value, eRes.values, g, gt, span)
+              SemBlockedCase(term, sRes.value, eRes.values, g, span)
             else
               val,
             changed = ch,
             ctx = eRes.ctx
           }
         },
-      @SemRecRef(
-        recGroupId,
-        entries,
-        index,
-        baseEnv,
-        g,
-        gt,
-        srcId,
-        srcDef,
-        span
-      ) =>
+      @SemRecRef(recGroupId, entries, index, baseEnv, g, srcId, srcDef, span) =>
         let r = substSemList(ctx, baseEnv, target, rep) in
         {
           value = if r.changed then
@@ -6613,7 +6447,6 @@ mutual {
               index,
               r.values,
               g,
-              gt,
               srcId,
               srcDef,
               span
@@ -6623,11 +6456,11 @@ mutual {
           changed = r.changed,
           ctx = r.ctx
         },
-      @SemLazy(body, env, g, gt, name, srcId, srcDef, span) =>
+      @SemLazy(body, env, g, name, srcId, srcDef, span) =>
         let r = substSemList(ctx, env, target, rep) in
         {
           value = if r.changed then
-            SemLazy(body, r.values, g, gt, name, srcId, srcDef, span)
+            SemLazy(body, r.values, g, name, srcId, srcDef, span)
           else
             val,
           changed = r.changed,
@@ -6640,11 +6473,11 @@ mutual {
           changed = r.changed,
           ctx = r.ctx
         },
-      @SemLamGroup(binders, body, env, g, gt, src, span) =>
+      @SemLamGroup(binders, body, env, g, src, span) =>
         let r = substSemList(ctx, env, target, rep) in
         {
           value = if r.changed then
-            SemLamGroup(binders, body, r.values, g, gt, src, span)
+            SemLamGroup(binders, body, r.values, g, src, span)
           else
             val,
           changed = r.changed,
@@ -6788,7 +6621,7 @@ mutual {
           changed = ch,
           ctx = r5.ctx
         },
-      @SemNeutral(head, spine, g, gt, _) =>
+      @SemNeutral(head, spine, g, _) =>
         let spRes = substSemSpine(ctx, spine, target, rep) in
         match (head) {
           @NeutralVar(lvl) =>
@@ -6799,7 +6632,7 @@ mutual {
               }
             else if spRes.changed then
               {
-                value = SemNeutral(head, spRes.spine, g, gt, []),
+                value = SemNeutral(head, spRes.spine, g, []),
                 changed = True,
                 ctx = spRes.ctx
               }
@@ -6815,7 +6648,6 @@ mutual {
                     NeutralBlocked(hRes.value),
                     spRes.spine,
                     g,
-                    gt,
                     []
                   ),
                   changed = True,
@@ -6824,7 +6656,7 @@ mutual {
               }
             else if spRes.changed then
               {
-                value = SemNeutral(head, spRes.spine, g, gt, []),
+                value = SemNeutral(head, spRes.spine, g, []),
                 changed = True,
                 ctx = hRes.ctx
               }
@@ -6834,7 +6666,7 @@ mutual {
             if !spRes.changed then
               { value = val, changed = False, ctx = spRes.ctx }
             else
-              let neu = SemNeutral(head, spRes.spine, g, gt, []) in
+              let neu = SemNeutral(head, spRes.spine, g, []) in
               let red = tryReduceNeutralApp(spRes.ctx, neu) in
               match (red.reduced) {
                 @Some(rv) => { value = rv, changed = True, ctx = red.ctx },
@@ -6877,7 +6709,7 @@ mutual {
       @Err(_) => { level = None, ctx = ctx },
       @Ok(@{ val = value, ctx1 = ctx }) =>
         match (val) {
-          @SemNeutral(@NeutralVar(lvl), @[], _, _, _) => {
+          @SemNeutral(@NeutralVar(lvl), @[], _, _) => {
             level = Some(lvl),
             ctx = ctx1
           },
@@ -6945,7 +6777,7 @@ mutual {
       @Err(_) => { found = False, ctx = ctx },
       @Ok(@{ val = value, ctx1 = ctx }) =>
         match (val) {
-          @SemNeutral(head, spine, _, _, _) =>
+          @SemNeutral(head, spine, _, _) =>
             let hFound: { found: Bool, ctx: EvalCtx } = match (head) {
               @NeutralVar(lvl) => { found = lvl == level, ctx = ctx1 },
               @NeutralBlocked(inner) => semContainsLevel(ctx1, inner, level),
@@ -6979,18 +6811,18 @@ mutual {
             else
               let r2 = semContainsLevel(r1.ctx, p, level) in
               if r2.found then r2 else semContainsLevel(r2.ctx, v, level),
-          @SemBlockedCase(_, scr, env, _, _, _) =>
+          @SemBlockedCase(_, scr, env, _, _) =>
             let r1 = semContainsLevel(ctx1, scr, level) in
             if r1.found then r1 else semListContainsLevel(r1.ctx, env, level),
-          @SemLamGroup(_, _, env, _, _, _, _) =>
+          @SemLamGroup(_, _, env, _, _, _) =>
             semListContainsLevel(ctx1, env, level),
-          @SemPiGroup(_, env, _, _, _, _) =>
+          @SemPiGroup(_, env, _, _, _) =>
             semListContainsLevel(ctx1, env, level),
-          @SemChoiceType(_, env, _, _, _, _, _) =>
+          @SemChoiceType(_, env, _, _, _, _) =>
             semListContainsLevel(ctx1, env, level),
-          @SemRecordType(_, env, _, _, _, _) =>
+          @SemRecordType(_, env, _, _, _) =>
             semListContainsLevel(ctx1, env, level),
-          @SemNewtypeType(_, env, _, _, _, under, _, _) =>
+          @SemNewtypeType(_, env, _, _, under, _, _) =>
             let r1 = semContainsLevel(ctx1, under, level) in
             if r1.found then r1 else semListContainsLevel(r1.ctx, env, level),
           @SemUniverse(lvl, _, _, _) => semLevelContainsLevel(ctx1, lvl, level),
@@ -7126,7 +6958,7 @@ mutual {
                         } = match (forceSem(ctx4, lOwner)) {
                           @Ok(@{ fOwner = value, ctx5 = ctx }) =>
                             match (fOwner) {
-                              @SemChoiceType(_, _, _, _, _, _, _) =>
+                              @SemChoiceType(_, _, _, _, _, _) =>
                                 match (
                                   findChoiceConstructorSpecByKey(
                                     fOwner,
@@ -7435,7 +7267,7 @@ mutual {
                       @Err(_) => { schemas = None, ctx = ctx1 },
                       @Ok(@{ caseChoice = value, ctx2 = ctx }) =>
                         match (caseChoice) {
-                          @SemChoiceType(_, _, _, _, _, _, _) =>
+                          @SemChoiceType(_, _, _, _, _, _) =>
                             familyWalkAlts(
                               ctx2,
                               alts,
@@ -7461,7 +7293,7 @@ mutual {
               @Err(_) => { schemas = None, ctx = ctx1 },
               @Ok(@{ choiceVal = value, ctx2 = ctx }) =>
                 match (choiceVal) {
-                  @SemChoiceType(_, _, _, _, _, _, _) =>
+                  @SemChoiceType(_, _, _, _, _, _) =>
                     let svRes = familyApplySubstsList(
                       ctx2,
                       initialNeutrals,
@@ -7570,7 +7402,7 @@ mutual {
       @Err(_) => { info = None, ctx = ctx },
       @Ok(@{ val = value, ctx1 = ctx }) =>
         match (val) {
-          @SemNeutral(@NeutralGlobal(fid), spine, _, _, _) =>
+          @SemNeutral(@NeutralGlobal(fid), spine, _, _) =>
             if listLenInt<SemSpineFrame>(spine) > 0 && allSpineApps(spine) then
               extractFamilyCaseSchemasForSpine(
                 ctx1,
@@ -7855,7 +7687,7 @@ mutual {
               @Err(_) => { info = None, spineArgs = [], ctx = ctx },
               @Ok(@{ stv = value, ctx1 = ctx }) =>
                 match (stv) {
-                  @SemNeutral(_, _, _, _, _) =>
+                  @SemNeutral(_, _, _, _) =>
                     let r = extractFamilyCaseSchemas(ctx1, stv) in
                     match (r.info) {
                       @Some(inf) => {
@@ -7865,7 +7697,7 @@ mutual {
                       },
                       @None => { info = None, spineArgs = [], ctx = r.ctx }
                     },
-                  @SemChoiceType(_, _, _, _, _, _, _) =>
+                  @SemChoiceType(_, _, _, _, _, _) =>
                     match (semChoiceSourceGlobalId(stv)) {
                       @Some(fid) =>
                         let args = semChoiceSourceArgs(stv) in
@@ -7962,7 +7794,7 @@ semPrimitiveTypeId: (EvalCtx, SemVal) -> { id: Maybe(String), ctx: EvalCtx }
 semPrimitiveTypeId = (ctx, val) =>
   let res = peelMultiplicityType(ctx, val) in
   let id = match (res.value) {
-    @SemNeutral(@NeutralGlobal(gid), @[], _, _, _) => Some(gid),
+    @SemNeutral(@NeutralGlobal(gid), @[], _, _) => Some(gid),
     _ => None
   } in
   { id = id, ctx = res.ctx }
@@ -8066,9 +7898,9 @@ typeCompat = (ctx, actual0, expected0, varTypes) =>
             },
           _ => { order = LevelNo, reason = eqRes.reason, ctx = ctx2 }
         },
-      @SemPiGroup(aTerm, _, _, _, _, _) =>
+      @SemPiGroup(aTerm, _, _, _, _) =>
         match (expected) {
-          @SemPiGroup(eTerm, _, _, _, _, _) =>
+          @SemPiGroup(eTerm, _, _, _, _) =>
             let aTotal = piGroupTotalOf(aTerm) in
             let eTotal = piGroupTotalOf(eTerm) in
             if aTotal && !eTotal then
