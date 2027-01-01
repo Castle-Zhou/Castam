@@ -24,6 +24,14 @@
 (defstruct rt-read-slice
   (data #()))
 
+(defstruct rt-simd
+  kind
+  (lanes #()))
+
+(defstruct rt-mask
+  (width 0)
+  (bits 0))
+
 (defstruct rt-seed
   state)
 

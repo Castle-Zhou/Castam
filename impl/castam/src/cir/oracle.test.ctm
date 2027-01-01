@@ -117,7 +117,7 @@ tests = [
         "inventory counts and classification",
         () =>
           expectAll([
-            expectEq(natToInt(length(pureOracleIds)), 270),
+            expectEq(natToInt(length(pureOracleIds)), 356),
             expectEq(natToInt(length(effectOracleIds)), 39),
             expectEq(natToInt(length(concurrencyOracleIds)), 7),
             expectTrue(isPureOracle("std:addInt")),
@@ -129,6 +129,11 @@ tests = [
             expectTrue(isPureOracle("std:mutArrayNew")),
             expectTrue(isPureOracle("std:mutArrayWithReadView")),
             expectTrue(isPureOracle("std:prefetchRead")),
+            expectTrue(isPureOracle("std:vec16u8LoadRead")),
+            expectTrue(isPureOracle("std:vec4f32Fma")),
+            expectTrue(isPureOracle("std:mask16ToBitmask")),
+            expectTrue(isPureOracle("std:vec4i32ReduceAdd")),
+            expectTrue(isPureOracle("std:vec4u32CmpLt")),
             expectTrue(isEffectOracle("std:mutArrayWithReadViewIO")),
             expectTrue(isPureOracle("std:seedNext")),
             expectTrue(isEffectOracle("std:osPrintLine")),
@@ -808,6 +813,109 @@ tests = [
             expectEq(exitCode, Some(7))
           ]) in
           { result = res, io = ioFinal }
+      ),
+      test(
+        "SIMD pure oracles cover Vec16u8, Vec4f32 FMA/min/max/reduceAdd, Vec2f64, Vec4i32, Vec4u32",
+        () =>
+          let @Ok(v16) = evalPureOracle("std:vec16u8Splat", [VInt(7)])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(v16m) = evalPureOracle(
+            "std:vec16u8WithLane",
+            [v16, VFin(3), VInt(99)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(m16) = evalPureOracle("std:vec16u8CmpEq", [v16, v16m])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let slice18 = VReadSlice([
+            VInt(0),
+            VInt(1),
+            VInt(2),
+            VInt(3),
+            VInt(4),
+            VInt(5),
+            VInt(6),
+            VInt(7),
+            VInt(8),
+            VInt(9),
+            VInt(10),
+            VInt(11),
+            VInt(12),
+            VInt(13),
+            VInt(14),
+            VInt(15),
+            VInt(16),
+            VInt(17)
+          ]) in
+          let @Ok(lrOk) = evalPureOracle(
+            "std:vec16u8LoadRead",
+            [slice18, VNat(2)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let lrLane = match (lrOk) {
+            @VCtor(_, @Some("Some"), _, @[vecVal]) =>
+              evalPureOracle("std:vec16u8LaneAt", [vecVal, VFin(15)]),
+            _ => Err(RuntimeTrap("expected Some"))
+          } in
+          let eps = 1.0 / 8388608.0 in
+          let @Ok(fa) = evalPureOracle("std:vec4f32Splat", [VFloat(1.0 + eps)])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(fb) = evalPureOracle("std:vec4f32Splat", [VFloat(1.0 - eps)])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(fc) = evalPureOracle("std:vec4f32Splat", [VFloat(-1.0)])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(ffma) = evalPureOracle("std:vec4f32Fma", [fa, fb, fc])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(fmaLane) = evalPureOracle(
+            "std:vec4f32LaneAt",
+            [ffma, VFin(0)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let fmaBits = match (fmaLane) {
+            @VFloat(x) => Floats.toBits(x),
+            _ => 0
+          } in
+          let @Ok(ivA) = evalPureOracle(
+            "std:vec4i32From4",
+            [VInt(2147483647), VInt(-1), VInt(0), VInt(5)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(ivB) = evalPureOracle(
+            "std:vec4i32From4",
+            [VInt(1), VInt(0), VInt(0), VInt(2)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(ivAdd) = evalPureOracle("std:vec4i32Add", [ivA, ivB])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(uvA) = evalPureOracle(
+            "std:vec4u32From4",
+            [VInt(4294967295), VInt(0), VInt(10), VInt(20)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(uvB) = evalPureOracle(
+            "std:vec4u32From4",
+            [VInt(1), VInt(1), VInt(5), VInt(20)]
+          )
+            else! @Err(e) => expectEq(show(e), "ok") in
+          let @Ok(uvAdd) = evalPureOracle("std:vec4u32Add", [uvA, uvB])
+            else! @Err(e) => expectEq(show(e), "ok") in
+          expectAll([
+            expectEq(show(v16), "#<vec16u8>"),
+            expectEq(show(m16), "#<mask16>"),
+            expectPureOk("std:mask16ToBitmask", [m16], "65527"),
+            expectPureOk("std:mask16Any", [m16], "True"),
+            expectPureOk("std:mask16All", [m16], "False"),
+            expectEq(
+              match (lrLane) {
+                @Ok(v) => show(v),
+                @Err(e) => show(e)
+              },
+              "17"
+            ),
+            expectPureOk("std:vec16u8LoadRead", [slice18, VNat(3)], "None"),
+            expectEq(fmaBits, Floats.toBits(-(eps * eps))),
+            expectPureOk("std:vec4i32LaneAt", [ivAdd, VFin(0)], "-2147483648"),
+            expectPureOk("std:vec4u32LaneAt", [uvAdd, VFin(0)], "0")
+          ])
       )
     ]
   )

@@ -1,0 +1,383 @@
+Prim = import("std:primitive")
+
+Vec16u8: Type
+Vec16u8 = Prim.Vec16u8
+
+Mask16: Type
+Mask16 = Prim.Mask16
+
+Vec4f32: Type
+Vec4f32 = Prim.Vec4f32
+
+Mask4: Type
+Mask4 = Prim.Mask4
+
+Vec2f64: Type
+Vec2f64 = Prim.Vec2f64
+
+Mask2: Type
+Mask2 = Prim.Mask2
+
+Vec4i32: Type
+Vec4i32 = Prim.Vec4i32
+
+Vec4u32: Type
+Vec4u32 = Prim.Vec4u32
+
+vec16u8Splat: UInt8 -> Vec16u8
+vec16u8Splat = Prim.vec16u8Splat
+
+vec16u8FromArray: Array(16, UInt8) -> Vec16u8
+vec16u8FromArray = Prim.vec16u8FromArray
+
+vec16u8LoadRead: <tag: erase Nat, n: erase Nat>(
+  Prim.ReadSlice(tag, n, UInt8),
+  Nat
+) -> Maybe(Vec16u8)
+vec16u8LoadRead = Prim.vec16u8LoadRead
+
+vec16u8LaneAt: (Vec16u8, Fin(16)) -> UInt8
+vec16u8LaneAt = Prim.vec16u8LaneAt
+
+vec16u8WithLane: (Vec16u8, Fin(16), UInt8) -> Vec16u8
+vec16u8WithLane = Prim.vec16u8WithLane
+
+vec16u8CmpEq: (Vec16u8, Vec16u8) -> Mask16
+vec16u8CmpEq = Prim.vec16u8CmpEq
+
+vec16u8CmpLt: (Vec16u8, Vec16u8) -> Mask16
+vec16u8CmpLt = Prim.vec16u8CmpLt
+
+vec16u8BitAnd: (Vec16u8, Vec16u8) -> Vec16u8
+vec16u8BitAnd = Prim.vec16u8BitAnd
+
+vec16u8BitOr: (Vec16u8, Vec16u8) -> Vec16u8
+vec16u8BitOr = Prim.vec16u8BitOr
+
+vec16u8BitXor: (Vec16u8, Vec16u8) -> Vec16u8
+vec16u8BitXor = Prim.vec16u8BitXor
+
+vec16u8Select: (Mask16, Vec16u8, Vec16u8) -> Vec16u8
+vec16u8Select = Prim.vec16u8Select
+
+mask16ToBitmask: Mask16 -> UInt32
+mask16ToBitmask = Prim.mask16ToBitmask
+
+mask16Any: Mask16 -> Bool
+mask16Any = Prim.mask16Any
+
+mask16All: Mask16 -> Bool
+mask16All = Prim.mask16All
+
+vec4f32Splat: Float32 -> Vec4f32
+vec4f32Splat = Prim.vec4f32Splat
+
+vec4f32From4: (Float32, Float32, Float32, Float32) -> Vec4f32
+vec4f32From4 = Prim.vec4f32From4
+
+vec4f32LaneAt: (Vec4f32, Fin(4)) -> Float32
+vec4f32LaneAt = Prim.vec4f32LaneAt
+
+vec4f32WithLane: (Vec4f32, Fin(4), Float32) -> Vec4f32
+vec4f32WithLane = Prim.vec4f32WithLane
+
+vec4f32Add: (Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Add = Prim.vec4f32Add
+
+vec4f32Sub: (Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Sub = Prim.vec4f32Sub
+
+vec4f32Mul: (Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Mul = Prim.vec4f32Mul
+
+vec4f32Div: (Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Div = Prim.vec4f32Div
+
+vec4f32Sqrt: Vec4f32 -> Vec4f32
+vec4f32Sqrt = Prim.vec4f32Sqrt
+
+vec4f32Abs: Vec4f32 -> Vec4f32
+vec4f32Abs = Prim.vec4f32Abs
+
+vec4f32Neg: Vec4f32 -> Vec4f32
+vec4f32Neg = Prim.vec4f32Neg
+
+vec4f32Min: (Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Min = Prim.vec4f32Min
+
+vec4f32Max: (Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Max = Prim.vec4f32Max
+
+vec4f32Fma: (Vec4f32, Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Fma = Prim.vec4f32Fma
+
+vec4f32ReduceAdd: Vec4f32 -> Float32
+vec4f32ReduceAdd = Prim.vec4f32ReduceAdd
+
+vec4f32CmpEq: (Vec4f32, Vec4f32) -> Mask4
+vec4f32CmpEq = Prim.vec4f32CmpEq
+
+vec4f32CmpLt: (Vec4f32, Vec4f32) -> Mask4
+vec4f32CmpLt = Prim.vec4f32CmpLt
+
+vec4f32CmpLe: (Vec4f32, Vec4f32) -> Mask4
+vec4f32CmpLe = Prim.vec4f32CmpLe
+
+vec4f32Select: (Mask4, Vec4f32, Vec4f32) -> Vec4f32
+vec4f32Select = Prim.vec4f32Select
+
+mask4ToBitmask: Mask4 -> UInt32
+mask4ToBitmask = Prim.mask4ToBitmask
+
+mask4Any: Mask4 -> Bool
+mask4Any = Prim.mask4Any
+
+mask4All: Mask4 -> Bool
+mask4All = Prim.mask4All
+
+vec2f64Splat: Float -> Vec2f64
+vec2f64Splat = Prim.vec2f64Splat
+
+vec2f64From2: (Float, Float) -> Vec2f64
+vec2f64From2 = Prim.vec2f64From2
+
+vec2f64LaneAt: (Vec2f64, Fin(2)) -> Float
+vec2f64LaneAt = Prim.vec2f64LaneAt
+
+vec2f64WithLane: (Vec2f64, Fin(2), Float) -> Vec2f64
+vec2f64WithLane = Prim.vec2f64WithLane
+
+vec2f64Add: (Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Add = Prim.vec2f64Add
+
+vec2f64Sub: (Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Sub = Prim.vec2f64Sub
+
+vec2f64Mul: (Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Mul = Prim.vec2f64Mul
+
+vec2f64Div: (Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Div = Prim.vec2f64Div
+
+vec2f64Sqrt: Vec2f64 -> Vec2f64
+vec2f64Sqrt = Prim.vec2f64Sqrt
+
+vec2f64Abs: Vec2f64 -> Vec2f64
+vec2f64Abs = Prim.vec2f64Abs
+
+vec2f64Neg: Vec2f64 -> Vec2f64
+vec2f64Neg = Prim.vec2f64Neg
+
+vec2f64Min: (Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Min = Prim.vec2f64Min
+
+vec2f64Max: (Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Max = Prim.vec2f64Max
+
+vec2f64Fma: (Vec2f64, Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Fma = Prim.vec2f64Fma
+
+vec2f64ReduceAdd: Vec2f64 -> Float
+vec2f64ReduceAdd = Prim.vec2f64ReduceAdd
+
+vec2f64CmpEq: (Vec2f64, Vec2f64) -> Mask2
+vec2f64CmpEq = Prim.vec2f64CmpEq
+
+vec2f64CmpLt: (Vec2f64, Vec2f64) -> Mask2
+vec2f64CmpLt = Prim.vec2f64CmpLt
+
+vec2f64CmpLe: (Vec2f64, Vec2f64) -> Mask2
+vec2f64CmpLe = Prim.vec2f64CmpLe
+
+vec2f64Select: (Mask2, Vec2f64, Vec2f64) -> Vec2f64
+vec2f64Select = Prim.vec2f64Select
+
+mask2ToBitmask: Mask2 -> UInt32
+mask2ToBitmask = Prim.mask2ToBitmask
+
+mask2Any: Mask2 -> Bool
+mask2Any = Prim.mask2Any
+
+mask2All: Mask2 -> Bool
+mask2All = Prim.mask2All
+
+vec4i32Splat: Int32 -> Vec4i32
+vec4i32Splat = Prim.vec4i32Splat
+
+vec4i32From4: (Int32, Int32, Int32, Int32) -> Vec4i32
+vec4i32From4 = Prim.vec4i32From4
+
+vec4i32LaneAt: (Vec4i32, Fin(4)) -> Int32
+vec4i32LaneAt = Prim.vec4i32LaneAt
+
+vec4i32WithLane: (Vec4i32, Fin(4), Int32) -> Vec4i32
+vec4i32WithLane = Prim.vec4i32WithLane
+
+vec4i32Add: (Vec4i32, Vec4i32) -> Vec4i32
+vec4i32Add = Prim.vec4i32Add
+
+vec4i32Sub: (Vec4i32, Vec4i32) -> Vec4i32
+vec4i32Sub = Prim.vec4i32Sub
+
+vec4i32Mul: (Vec4i32, Vec4i32) -> Vec4i32
+vec4i32Mul = Prim.vec4i32Mul
+
+vec4i32BitAnd: (Vec4i32, Vec4i32) -> Vec4i32
+vec4i32BitAnd = Prim.vec4i32BitAnd
+
+vec4i32BitOr: (Vec4i32, Vec4i32) -> Vec4i32
+vec4i32BitOr = Prim.vec4i32BitOr
+
+vec4i32BitXor: (Vec4i32, Vec4i32) -> Vec4i32
+vec4i32BitXor = Prim.vec4i32BitXor
+
+vec4i32CmpEq: (Vec4i32, Vec4i32) -> Mask4
+vec4i32CmpEq = Prim.vec4i32CmpEq
+
+vec4i32CmpLt: (Vec4i32, Vec4i32) -> Mask4
+vec4i32CmpLt = Prim.vec4i32CmpLt
+
+vec4i32Select: (Mask4, Vec4i32, Vec4i32) -> Vec4i32
+vec4i32Select = Prim.vec4i32Select
+
+vec4i32ReduceAdd: Vec4i32 -> Int32
+vec4i32ReduceAdd = Prim.vec4i32ReduceAdd
+
+vec4u32Splat: UInt32 -> Vec4u32
+vec4u32Splat = Prim.vec4u32Splat
+
+vec4u32From4: (UInt32, UInt32, UInt32, UInt32) -> Vec4u32
+vec4u32From4 = Prim.vec4u32From4
+
+vec4u32LaneAt: (Vec4u32, Fin(4)) -> UInt32
+vec4u32LaneAt = Prim.vec4u32LaneAt
+
+vec4u32WithLane: (Vec4u32, Fin(4), UInt32) -> Vec4u32
+vec4u32WithLane = Prim.vec4u32WithLane
+
+vec4u32Add: (Vec4u32, Vec4u32) -> Vec4u32
+vec4u32Add = Prim.vec4u32Add
+
+vec4u32Sub: (Vec4u32, Vec4u32) -> Vec4u32
+vec4u32Sub = Prim.vec4u32Sub
+
+vec4u32Mul: (Vec4u32, Vec4u32) -> Vec4u32
+vec4u32Mul = Prim.vec4u32Mul
+
+vec4u32BitAnd: (Vec4u32, Vec4u32) -> Vec4u32
+vec4u32BitAnd = Prim.vec4u32BitAnd
+
+vec4u32BitOr: (Vec4u32, Vec4u32) -> Vec4u32
+vec4u32BitOr = Prim.vec4u32BitOr
+
+vec4u32BitXor: (Vec4u32, Vec4u32) -> Vec4u32
+vec4u32BitXor = Prim.vec4u32BitXor
+
+vec4u32CmpEq: (Vec4u32, Vec4u32) -> Mask4
+vec4u32CmpEq = Prim.vec4u32CmpEq
+
+vec4u32CmpLt: (Vec4u32, Vec4u32) -> Mask4
+vec4u32CmpLt = Prim.vec4u32CmpLt
+
+vec4u32Select: (Mask4, Vec4u32, Vec4u32) -> Vec4u32
+vec4u32Select = Prim.vec4u32Select
+
+vec4u32ReduceAdd: Vec4u32 -> UInt32
+vec4u32ReduceAdd = Prim.vec4u32ReduceAdd
+
+export {
+  Vec16u8,
+  Mask16,
+  Vec4f32,
+  Mask4,
+  Vec2f64,
+  Mask2,
+  Vec4i32,
+  Vec4u32,
+  vec16u8Splat,
+  vec16u8FromArray,
+  vec16u8LoadRead,
+  vec16u8LaneAt,
+  vec16u8WithLane,
+  vec16u8CmpEq,
+  vec16u8CmpLt,
+  vec16u8BitAnd,
+  vec16u8BitOr,
+  vec16u8BitXor,
+  vec16u8Select,
+  mask16ToBitmask,
+  mask16Any,
+  mask16All,
+  vec4f32Splat,
+  vec4f32From4,
+  vec4f32LaneAt,
+  vec4f32WithLane,
+  vec4f32Add,
+  vec4f32Sub,
+  vec4f32Mul,
+  vec4f32Div,
+  vec4f32Sqrt,
+  vec4f32Abs,
+  vec4f32Neg,
+  vec4f32Min,
+  vec4f32Max,
+  vec4f32Fma,
+  vec4f32ReduceAdd,
+  vec4f32CmpEq,
+  vec4f32CmpLt,
+  vec4f32CmpLe,
+  vec4f32Select,
+  mask4ToBitmask,
+  mask4Any,
+  mask4All,
+  vec2f64Splat,
+  vec2f64From2,
+  vec2f64LaneAt,
+  vec2f64WithLane,
+  vec2f64Add,
+  vec2f64Sub,
+  vec2f64Mul,
+  vec2f64Div,
+  vec2f64Sqrt,
+  vec2f64Abs,
+  vec2f64Neg,
+  vec2f64Min,
+  vec2f64Max,
+  vec2f64Fma,
+  vec2f64ReduceAdd,
+  vec2f64CmpEq,
+  vec2f64CmpLt,
+  vec2f64CmpLe,
+  vec2f64Select,
+  mask2ToBitmask,
+  mask2Any,
+  mask2All,
+  vec4i32Splat,
+  vec4i32From4,
+  vec4i32LaneAt,
+  vec4i32WithLane,
+  vec4i32Add,
+  vec4i32Sub,
+  vec4i32Mul,
+  vec4i32BitAnd,
+  vec4i32BitOr,
+  vec4i32BitXor,
+  vec4i32CmpEq,
+  vec4i32CmpLt,
+  vec4i32Select,
+  vec4i32ReduceAdd,
+  vec4u32Splat,
+  vec4u32From4,
+  vec4u32LaneAt,
+  vec4u32WithLane,
+  vec4u32Add,
+  vec4u32Sub,
+  vec4u32Mul,
+  vec4u32BitAnd,
+  vec4u32BitOr,
+  vec4u32BitXor,
+  vec4u32CmpEq,
+  vec4u32CmpLt,
+  vec4u32Select,
+  vec4u32ReduceAdd
+}

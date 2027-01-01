@@ -63,7 +63,14 @@
                :sar-oob :sign-extend
                :rotate-mod-width t
                :clz-zero :width
-               :ctz-zero :width))))
+               :ctz-zero :width))
+   (cons :simd
+         (list :version :simd-v1
+               :width-bits 128
+               :fma-rounding :single-round-nearest-even
+               :min-max-kind :ieee-754-2019-min-max-num
+               :reduce-add-order :balanced-tree
+               :int32-overflow :wrapping))))
 
 (defun oracle-semantics-entry (domain)
   (cdr (assoc domain *oracle-semantics-versions* :test #'eq)))
@@ -82,7 +89,35 @@
 
 (defparameter *prelude-opaque-oracle-names*
   '("Reader" "Writer" "Array" "MutArray" "ReadSlice" "Seed" "Actor" "Join"
-    "Sender" "Receiver" "Positive"))
+    "Sender" "Receiver" "Positive"
+    "Vec16u8" "Mask16" "Vec4f32" "Mask4" "Vec2f64" "Mask2" "Vec4i32" "Vec4u32"))
+
+(defparameter *prelude-simd-oracle-names*
+  '("vec16u8Splat" "vec16u8FromArray" "vec16u8LoadRead"
+    "vec16u8LaneAt" "vec16u8WithLane"
+    "vec16u8CmpEq" "vec16u8CmpLt"
+    "vec16u8BitAnd" "vec16u8BitOr" "vec16u8BitXor" "vec16u8Select"
+    "mask16ToBitmask" "mask16Any" "mask16All"
+    "vec4f32Splat" "vec4f32From4" "vec4f32LaneAt" "vec4f32WithLane"
+    "vec4f32Add" "vec4f32Sub" "vec4f32Mul" "vec4f32Div"
+    "vec4f32Sqrt" "vec4f32Abs" "vec4f32Neg"
+    "vec4f32Min" "vec4f32Max" "vec4f32Fma" "vec4f32ReduceAdd"
+    "vec4f32CmpEq" "vec4f32CmpLt" "vec4f32CmpLe" "vec4f32Select"
+    "mask4ToBitmask" "mask4Any" "mask4All"
+    "vec2f64Splat" "vec2f64From2" "vec2f64LaneAt" "vec2f64WithLane"
+    "vec2f64Add" "vec2f64Sub" "vec2f64Mul" "vec2f64Div"
+    "vec2f64Sqrt" "vec2f64Abs" "vec2f64Neg"
+    "vec2f64Min" "vec2f64Max" "vec2f64Fma" "vec2f64ReduceAdd"
+    "vec2f64CmpEq" "vec2f64CmpLt" "vec2f64CmpLe" "vec2f64Select"
+    "mask2ToBitmask" "mask2Any" "mask2All"
+    "vec4i32Splat" "vec4i32From4" "vec4i32LaneAt" "vec4i32WithLane"
+    "vec4i32Add" "vec4i32Sub" "vec4i32Mul"
+    "vec4i32BitAnd" "vec4i32BitOr" "vec4i32BitXor"
+    "vec4i32CmpEq" "vec4i32CmpLt" "vec4i32Select" "vec4i32ReduceAdd"
+    "vec4u32Splat" "vec4u32From4" "vec4u32LaneAt" "vec4u32WithLane"
+    "vec4u32Add" "vec4u32Sub" "vec4u32Mul"
+    "vec4u32BitAnd" "vec4u32BitOr" "vec4u32BitXor"
+    "vec4u32CmpEq" "vec4u32CmpLt" "vec4u32Select" "vec4u32ReduceAdd"))
 
 (defparameter *prelude-effect-oracle-qualified-names*
   '("osPrint" "osReadLine" "osRandomInt" "osStart"
@@ -99,25 +134,27 @@
     "mutArrayWithReadViewIO"))
 
 (defparameter *prelude-pure-function-oracle-names*
-  '("eqString" "ltString" "concatString" "formatFloatFixed"
-    "eqChar" "ltChar" "showChar"
-    "intParse"
-    "floatParse" "floatFloor" "floatCeil" "floatRound"
-    "floatToBits" "bitsToFloat"
-    "seedFromInt" "seedNext"
-    "arrayFromVect" "arrayToVect" "arrayAt" "arrayModify" "arraySlice"
-    "uint64ToFin" "natToFin" "prefetchArray"
-    "mutArrayNew" "mutArrayThaw" "mutArrayFreeze" "mutArrayDispose"
-    "mutArrayGet" "mutArraySet" "mutArraySwap"
-    "mutArrayCopyFromArray" "mutArrayCopyFromSlice"
-    "readSliceAt" "mutArrayWithReadView" "prefetchRead"
-    "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
-    "stringSubstring" "stringLines" "stringWords" "stringSplit"
-    "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"
-    "stringToUpper" "stringToLower" "stringContains"
-    "charIsDigit" "charIsAlpha" "charIsSpace" "charToUpper" "charToLower"
-    "charToInt" "charFromInt"
-    "decPositive" "intMeasure" "intMeasureStep"))
+  (append
+   '("eqString" "ltString" "concatString" "formatFloatFixed"
+     "eqChar" "ltChar" "showChar"
+     "intParse"
+     "floatParse" "floatFloor" "floatCeil" "floatRound"
+     "floatToBits" "bitsToFloat"
+     "seedFromInt" "seedNext"
+     "arrayFromVect" "arrayToVect" "arrayAt" "arrayModify" "arraySlice"
+     "uint64ToFin" "natToFin" "prefetchArray"
+     "mutArrayNew" "mutArrayThaw" "mutArrayFreeze" "mutArrayDispose"
+     "mutArrayGet" "mutArraySet" "mutArraySwap"
+     "mutArrayCopyFromArray" "mutArrayCopyFromSlice"
+     "readSliceAt" "mutArrayWithReadView" "prefetchRead"
+     "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
+     "stringSubstring" "stringLines" "stringWords" "stringSplit"
+     "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"
+     "stringToUpper" "stringToLower" "stringContains"
+     "charIsDigit" "charIsAlpha" "charIsSpace" "charToUpper" "charToLower"
+     "charToInt" "charFromInt"
+     "decPositive" "intMeasure" "intMeasureStep")
+   *prelude-simd-oracle-names*))
 
 (defun prelude-oracle-semantics-domain (qualified-name)
   (cond
@@ -138,6 +175,8 @@
              '("seedFromInt" "seedNext")
              :test #'string=)
      :seed-prng)
+    ((member qualified-name *prelude-simd-oracle-names* :test #'string=)
+     :simd)
     ((string= qualified-name "osRandomInt") :io-random)
     (t nil)))
 
@@ -149,7 +188,12 @@
                       :id (concatenate 'string "std:" name)
                       :purity :pure
                       :total-p t
-                      :unrestricted-p (not (null (member name '("Actor" "ReadSlice")
+                      :unrestricted-p (not (null (member name
+                                                         '("Actor" "ReadSlice"
+                                                           "Vec16u8" "Mask16"
+                                                           "Vec4f32" "Mask4"
+                                                           "Vec2f64" "Mask2"
+                                                           "Vec4i32" "Vec4u32")
                                                          :test #'string=)))
                       :runtime-handler-p nil
                       :kind :prelude-opaque

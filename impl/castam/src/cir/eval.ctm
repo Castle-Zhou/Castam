@@ -185,6 +185,14 @@ formatCirVal <-
   <| @VArray(elems) => "[" + Strings.join(map(elems, formatCirVal), ", ") + "]"
   <| @VMutArray(_) => "#<mut-array>"
   <| @VReadSlice(_) => "#<read-slice>"
+  <| @VSimd(@SVec16u8(_)) => "#<vec16u8>"
+  <| @VSimd(@SMask16(_)) => "#<mask16>"
+  <| @VSimd(@SVec4f32(_)) => "#<vec4f32>"
+  <| @VSimd(@SMask4(_)) => "#<mask4>"
+  <| @VSimd(@SVec2f64(_)) => "#<vec2f64>"
+  <| @VSimd(@SMask2(_)) => "#<mask2>"
+  <| @VSimd(@SVec4i32(_)) => "#<vec4i32>"
+  <| @VSimd(@SVec4u32(_)) => "#<vec4u32>"
   <| @VCtor(tag, name, uniqueId, slots) =>
     if uniqueId == Some("std:True") then
       "True"

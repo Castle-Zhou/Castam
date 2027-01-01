@@ -150,7 +150,32 @@
                                       "shl" "shr" "rotl" "rotr"
                                       "popcount" "clz" "ctz")
                       collect (format nil "std:~A~A" prefix suffix)))
-   '("std:sarInt8" "std:sarInt16" "std:sarInt32" "std:sarInt64")))
+   '("std:sarInt8" "std:sarInt16" "std:sarInt32" "std:sarInt64")
+   '("std:vec16u8Splat" "std:vec16u8FromArray" "std:vec16u8LoadRead"
+     "std:vec16u8LaneAt" "std:vec16u8WithLane"
+     "std:vec16u8CmpEq" "std:vec16u8CmpLt"
+     "std:vec16u8BitAnd" "std:vec16u8BitOr" "std:vec16u8BitXor" "std:vec16u8Select"
+     "std:mask16ToBitmask" "std:mask16Any" "std:mask16All"
+     "std:vec4f32Splat" "std:vec4f32From4" "std:vec4f32LaneAt" "std:vec4f32WithLane"
+     "std:vec4f32Add" "std:vec4f32Sub" "std:vec4f32Mul" "std:vec4f32Div"
+     "std:vec4f32Sqrt" "std:vec4f32Abs" "std:vec4f32Neg"
+     "std:vec4f32Min" "std:vec4f32Max" "std:vec4f32Fma" "std:vec4f32ReduceAdd"
+     "std:vec4f32CmpEq" "std:vec4f32CmpLt" "std:vec4f32CmpLe" "std:vec4f32Select"
+     "std:mask4ToBitmask" "std:mask4Any" "std:mask4All"
+     "std:vec2f64Splat" "std:vec2f64From2" "std:vec2f64LaneAt" "std:vec2f64WithLane"
+     "std:vec2f64Add" "std:vec2f64Sub" "std:vec2f64Mul" "std:vec2f64Div"
+     "std:vec2f64Sqrt" "std:vec2f64Abs" "std:vec2f64Neg"
+     "std:vec2f64Min" "std:vec2f64Max" "std:vec2f64Fma" "std:vec2f64ReduceAdd"
+     "std:vec2f64CmpEq" "std:vec2f64CmpLt" "std:vec2f64CmpLe" "std:vec2f64Select"
+     "std:mask2ToBitmask" "std:mask2Any" "std:mask2All"
+     "std:vec4i32Splat" "std:vec4i32From4" "std:vec4i32LaneAt" "std:vec4i32WithLane"
+     "std:vec4i32Add" "std:vec4i32Sub" "std:vec4i32Mul"
+     "std:vec4i32BitAnd" "std:vec4i32BitOr" "std:vec4i32BitXor"
+     "std:vec4i32CmpEq" "std:vec4i32CmpLt" "std:vec4i32Select" "std:vec4i32ReduceAdd"
+     "std:vec4u32Splat" "std:vec4u32From4" "std:vec4u32LaneAt" "std:vec4u32WithLane"
+     "std:vec4u32Add" "std:vec4u32Sub" "std:vec4u32Mul"
+     "std:vec4u32BitAnd" "std:vec4u32BitOr" "std:vec4u32BitXor"
+     "std:vec4u32CmpEq" "std:vec4u32CmpLt" "std:vec4u32Select" "std:vec4u32ReduceAdd")))
 
 (defparameter *effect-oracle-ids*
   '("std:osStart" "std:osPrint" "std:osPrintLine" "std:osPrintErr"
@@ -199,12 +224,12 @@
 (defun test-packages-and-oracle-coverage ()
   (check "cir-prog package exists" (not (null (find-package :cir-prog))))
   (check "cir-rt package exists" (not (null (find-package :cir-rt))))
-  (check-equal "pure oracle inventory count" 270 (length *pure-oracle-ids*))
+  (check-equal "pure oracle inventory count" 356 (length *pure-oracle-ids*))
   (check-equal "effect oracle inventory count" 39 (length *effect-oracle-ids*))
   (let ((all-ids (append *pure-oracle-ids* *effect-oracle-ids*))
         (table (symbol-value (rt-sym "*ORACLE-DISPATCH-TABLE*"))))
-    (check-equal "total oracle inventory count" 309 (length all-ids))
-    (check-equal "dispatch table exact count" 309 (hash-table-count table))
+    (check-equal "total oracle inventory count" 395 (length all-ids))
+    (check-equal "dispatch table exact count" 395 (hash-table-count table))
     (dolist (id all-ids)
       (let* ((suffix (subseq id 4))
              (sym-name (string-upcase (concatenate 'string "OP-" suffix))))
@@ -515,6 +540,47 @@
     (check-equal "withReadViewIO result" "y" (aref vw-io 0))
     (check-equal "mutArrayFreeze result" "[\"head\", \"x\", \"y\"]" (rt-call "FORMAT-VALUE" frozen))
     (check "mutArrayDispose unit" (eq (rt-val "+UNIT+") (rt-call "OP-MUTARRAYDISPOSE" thawed))))
+  (let* ((v16a (rt-call "OP-VEC16U8SPLAT" 7))
+         (v16b (rt-call "OP-VEC16U8WITHLANE" v16a 3 99))
+         (m16 (rt-call "OP-VEC16U8CMPEQ" v16a v16b))
+         (m18 (rt-call "OP-MUTARRAYNEW" 18 7))
+         (m18b (rt-call "OP-MUTARRAYSET" m18 2 99))
+         (lr-res (rt-call "OP-MUTARRAYWITHREADVIEW"
+                          m18b
+                          (lambda (sl)
+                            (let ((ok (rt-call "OP-VEC16U8LOADREAD" sl 1))
+                                  (oob (rt-call "OP-VEC16U8LOADREAD" sl 3)))
+                              (list (rt-call "OP-VEC16U8LANEAT"
+                                             (aref (rt-call "CTOR-SLOTS" ok) 0) 1)
+                                    (rt-call "CTOR-NAME" oob))))))
+         (eps (/ 1.0f0 8388608.0f0))
+         (fma32 (rt-call "OP-VEC4F32FMA"
+                         (rt-call "OP-VEC4F32SPLAT" (+ 1.0f0 eps))
+                         (rt-call "OP-VEC4F32SPLAT" (- 1.0f0 eps))
+                         (rt-call "OP-VEC4F32SPLAT" -1.0f0)))
+         (nan32 (coerce (rt-call "BITS->FLOAT" #x7FF8000000000000) 'single-float))
+         (vmin (rt-call "OP-VEC4F32MIN"
+                        (rt-call "OP-VEC4F32FROM4" nan32 -0.0f0 1.0f0 2.0f0)
+                        (rt-call "OP-VEC4F32FROM4" 5.0f0 0.0f0 3.0f0 1.0f0)))
+         (red32 (rt-call "OP-VEC4F32REDUCEADD"
+                         (rt-call "OP-VEC4F32FROM4" 16777216.0f0 1.0f0 1.0f0 1.0f0)))
+         (iv (rt-call "OP-VEC4I32ADD"
+                      (rt-call "OP-VEC4I32FROM4" 2147483647 -2147483648 -1 10)
+                      (rt-call "OP-VEC4I32FROM4" 1 -1 1 20)))
+         (uv (rt-call "OP-VEC4U32SUB"
+                      (rt-call "OP-VEC4U32FROM4" 0 10 20 30)
+                      (rt-call "OP-VEC4U32FROM4" 1 5 20 1))))
+    (check-equal "vec16u8 format" "#<vec16u8>" (rt-call "FORMAT-VALUE" v16a))
+    (check-equal "mask16 format" "#<mask16>" (rt-call "FORMAT-VALUE" m16))
+    (check-equal "mask16 bitmask" #xFFF7 (rt-call "OP-MASK16TOBITMASK" m16))
+    (check-equal "vec16u8LoadRead" '(99 "None") (aref lr-res 0))
+    (check-equal "vec4f32Fma cancellation" (- (* eps eps))
+                 (rt-call "OP-VEC4F32LANEAT" fma32 0))
+    (check-equal "vec4f32Min NaN" 5.0f0 (rt-call "OP-VEC4F32LANEAT" vmin 0))
+    (check "vec4f32Min -0.0" (minusp (float-sign (rt-call "OP-VEC4F32LANEAT" vmin 1))))
+    (check-equal "vec4f32ReduceAdd balanced" 16777218.0f0 red32)
+    (check-equal "vec4i32Add wrap" -2147483648 (rt-call "OP-VEC4I32LANEAT" iv 0))
+    (check-equal "vec4u32Sub wrap" 4294967295 (rt-call "OP-VEC4U32LANEAT" uv 0)))
   (let* ((s0 (rt-call "OP-SEEDFROMINT" 12345))
          (r1 (rt-call "OP-SEEDNEXT" s0))
          (r2 (rt-call "OP-SEEDNEXT" s0))

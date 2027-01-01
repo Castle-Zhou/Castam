@@ -879,6 +879,12 @@ static void ctm_format_into(ctm_buf_t* b, ctm_val_t v) {
       }
       return;
     }
+    if (sub == CTM_IMM_SUBTAG_MASK) {
+      char tmp[32];
+      int n = snprintf(tmp, sizeof(tmp), "#<mask%u>", (unsigned)ctm_mask_width(v));
+      ctm_buf_append(b, tmp, (size_t)n);
+      return;
+    }
     ctm_trap("cannot format unknown immediate runtime value");
   }
   if (!ctm_is_ptr(v)) {
@@ -961,6 +967,16 @@ static void ctm_format_into(ctm_buf_t* b, ctm_val_t v) {
     case CTM_OBJ_READ_SLICE:
       ctm_buf_append(b, "#<read-slice>", 13);
       return;
+    case CTM_OBJ_SIMD: {
+      switch (obj->subkind) {
+        case CTM_SIMD_16U8: ctm_buf_append(b, "#<vec16u8>", 10); return;
+        case CTM_SIMD_4F32: ctm_buf_append(b, "#<vec4f32>", 10); return;
+        case CTM_SIMD_2F64: ctm_buf_append(b, "#<vec2f64>", 10); return;
+        case CTM_SIMD_4I32: ctm_buf_append(b, "#<vec4i32>", 10); return;
+        case CTM_SIMD_4U32: ctm_buf_append(b, "#<vec4u32>", 10); return;
+        default: ctm_trap("cannot format unknown SIMD runtime value");
+      }
+    }
     case CTM_OBJ_CTOR: {
       const ctm_ctor_t* c = (const ctm_ctor_t*)obj;
       if (c->unique_id != NULL) {

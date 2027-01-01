@@ -51,6 +51,13 @@
              #:vec-at
              #:vec-modify
              #:vec-slice
+             #:simd-float-sqrt
+             #:simd-float-abs
+             #:simd-float-neg
+             #:simd-float-min
+             #:simd-float-max
+             #:simd-float-fma
+             #:simd-float-cmp
              #:io-error-info
              #:parse-path
              #:strip-line-cr
@@ -572,6 +579,164 @@
            (<= (+ start count) (length vector)))
       (values (subseq vector start (+ start count)) t)
       (values nil nil)))
+
+(defun simd-float-zero (bits &optional negative)
+  (if (eql bits 32)
+      (if negative -0.0f0 0.0f0)
+      (if negative -0.0d0 0.0d0)))
+
+(defun simd-float-nan (bits)
+  (if (eql bits 32)
+      (sb-kernel:make-single-float #x7FC00000)
+      (sb-kernel:make-double-float #x7FF80000 0)))
+
+(defun simd-coerce-float (value bits)
+  (coerce value (float-type-for-bits bits)))
+
+(defun simd-float-sqrt (value bits)
+  (let* ((ftype (float-type-for-bits bits))
+         (x (coerce value ftype)))
+    (call-with-float-traps-masked
+     (lambda ()
+       (cond
+         ((sb-ext:float-nan-p x) x)
+         ((zerop x) x)
+         ((< x 0) (simd-float-nan bits))
+         ((sb-ext:float-infinity-p x) x)
+         (t (coerce (sqrt x) ftype)))))))
+
+(defun simd-float-abs (value bits)
+  (let* ((ftype (float-type-for-bits bits))
+         (x (coerce value ftype)))
+    (call-with-float-traps-masked
+     (lambda ()
+       (cond
+         ((sb-ext:float-nan-p x) x)
+         ((zerop x) (simd-float-zero bits nil))
+         (t (coerce (abs x) ftype)))))))
+
+(defun simd-float-neg (value bits)
+  (let ((x (simd-coerce-float value bits)))
+    (call-with-float-traps-masked (lambda () (- x)))))
+
+(defun simd-float-min (a b bits)
+  (let ((fa (simd-coerce-float a bits))
+        (fb (simd-coerce-float b bits)))
+    (call-with-float-traps-masked
+     (lambda ()
+       (cond
+         ((sb-ext:float-nan-p fa) fb)
+         ((sb-ext:float-nan-p fb) fa)
+         ((and (zerop fa) (zerop fb))
+          (if (or (minusp (float-sign fa)) (minusp (float-sign fb)))
+              (simd-float-zero bits t)
+              (simd-float-zero bits nil)))
+         ((< fa fb) fa)
+         (t fb))))))
+
+(defun simd-float-max (a b bits)
+  (let ((fa (simd-coerce-float a bits))
+        (fb (simd-coerce-float b bits)))
+    (call-with-float-traps-masked
+     (lambda ()
+       (cond
+         ((sb-ext:float-nan-p fa) fb)
+         ((sb-ext:float-nan-p fb) fa)
+         ((and (zerop fa) (zerop fb))
+          (if (and (minusp (float-sign fa)) (minusp (float-sign fb)))
+              (simd-float-zero bits t)
+              (simd-float-zero bits nil)))
+         ((> fa fb) fa)
+         (t fb))))))
+
+(defun simd-float-fma (a b c bits)
+  (let* ((ftype (float-type-for-bits bits))
+         (fa (coerce a ftype))
+         (fb (coerce b ftype))
+         (fc (coerce c ftype)))
+    (call-with-float-traps-masked
+     (lambda ()
+       (cond
+         ((or (sb-ext:float-nan-p fa)
+              (sb-ext:float-nan-p fb)
+              (sb-ext:float-nan-p fc))
+          (coerce (+ (* fa fb) fc) ftype))
+         ((or (sb-ext:float-infinity-p fa)
+              (sb-ext:float-infinity-p fb))
+          (coerce (+ (* fa fb) fc) ftype))
+         ((sb-ext:float-infinity-p fc)
+          fc)
+         (t
+          (let ((exact (+ (* (rational fa) (rational fb)) (rational fc))))
+            (if (zerop exact)
+                (let ((prod-neg (not (eq (minusp (float-sign fa))
+                                         (minusp (float-sign fb)))))
+                      (c-neg (minusp (float-sign fc))))
+                  (if (and (or (zerop fa) (zerop fb))
+                           (zerop fc)
+                           prod-neg
+                           c-neg)
+                      (simd-float-zero bits t)
+                      (simd-float-zero bits nil)))
+                (let ((res (coerce exact ftype)))
+                  (if (and (zerop res) (minusp exact))
+                      (simd-float-zero bits t)
+                      res))))))))))
+
+(defun simd-float-cmp (op a b bits)
+  (let ((fa (simd-coerce-float a bits))
+        (fb (simd-coerce-float b bits)))
+    (call-with-float-traps-masked
+     (lambda ()
+       (and (not (sb-ext:float-nan-p fa))
+            (not (sb-ext:float-nan-p fb))
+            (ecase op
+              (:eq (= fa fb))
+              (:lt (< fa fb))
+              (:le (<= fa fb))))))))
+
+(defun simd-map1 (v width fn)
+  (let ((out (make-array width)))
+    (dotimes (i width out)
+      (setf (svref out i) (funcall fn (svref v i))))))
+
+(defun simd-map2 (a b width fn)
+  (let ((out (make-array width)))
+    (dotimes (i width out)
+      (setf (svref out i) (funcall fn (svref a i) (svref b i))))))
+
+(defun simd-map3 (a b c width fn)
+  (let ((out (make-array width)))
+    (dotimes (i width out)
+      (setf (svref out i) (funcall fn (svref a i) (svref b i) (svref c i))))))
+
+(defun simd-cmp-mask (a b width pred)
+  (let ((bits 0))
+    (dotimes (i width bits)
+      (when (funcall pred (svref a i) (svref b i))
+        (setf bits (logior bits (ash 1 i)))))))
+
+(defun simd-select (mask a b width)
+  (let ((out (make-array width)))
+    (dotimes (i width out)
+      (setf (svref out i)
+            (if (logbitp i mask) (svref a i) (svref b i))))))
+
+(defun simd-with-lane (v idx val width)
+  (if (and (integerp idx) (>= idx 0) (< idx width))
+      (let ((out (copy-seq v)))
+        (setf (svref out idx) val)
+        (values out nil))
+      (values nil (list :code :array-index-out-of-range
+                        :message "SIMD lane index is out of bounds"
+                        :value idx))))
+
+(defun simd-lane-at (v idx width)
+  (if (and (integerp idx) (>= idx 0) (< idx width))
+      (values (svref v idx) nil)
+      (values nil (list :code :array-index-out-of-range
+                        :message "SIMD lane index is out of bounds"
+                        :value idx))))
 
 (defun io-error-info (condition)
   (let ((message (princ-to-string condition)))
@@ -1268,6 +1433,489 @@
                     (lambda (args params)
                       (declare (ignore params))
                       (values (int-to-nat-count (first args)) nil)))
+    ;; 128-bit portable SIMD oracles (:simd-v1)
+    (pr-register-op table "std:vec16u8Splat" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (make-array 16 :initial-element (logand (first args) #xFF)) nil)))
+    (pr-register-op table "std:vec16u8FromArray" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((src (first args)))
+                        (if (= (length src) 16)
+                            (let ((out (make-array 16)))
+                              (dotimes (i 16)
+                                (setf (svref out i) (logand (aref src i) #xFF)))
+                              (values out nil))
+                            (values nil (list :code :invalid-argument
+                                              :message "vec16u8FromArray requires length 16"))))))
+    (pr-register-op table "std:vec16u8LoadRead" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((src (first args))
+                            (off (second args)))
+                        (if (and (integerp off) (>= off 0) (<= (+ off 16) (length src)))
+                            (let ((out (make-array 16)))
+                              (dotimes (i 16)
+                                (setf (svref out i) (logand (aref src (+ off i)) #xFF)))
+                              (values (list :some out) nil))
+                            (values '(:none) nil)))))
+    (pr-register-op table "std:vec16u8LaneAt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-lane-at (first args) (second args) 16)))
+    (pr-register-op table "std:vec16u8WithLane" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-with-lane (first args) (second args)
+                                      (logand (third args) #xFF) 16)))
+    (pr-register-op table "std:vec16u8CmpEq" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 16 #'=) nil)))
+    (pr-register-op table "std:vec16u8CmpLt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 16 #'<) nil)))
+    (pr-register-op table "std:vec16u8BitAnd" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 16
+                                         (lambda (a b) (logand a b #xFF)))
+                              nil)))
+    (pr-register-op table "std:vec16u8BitOr" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 16
+                                         (lambda (a b) (logand (logior a b) #xFF)))
+                              nil)))
+    (pr-register-op table "std:vec16u8BitXor" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 16
+                                         (lambda (a b) (logand (logxor a b) #xFF)))
+                              nil)))
+    (pr-register-op table "std:vec16u8Select" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-select (first args) (second args) (third args) 16) nil)))
+    (pr-register-op table "std:mask16ToBitmask" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (logand (first args) #xFFFF) nil)))
+    (pr-register-op table "std:mask16Any" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (not (zerop (logand (first args) #xFFFF))) nil)))
+    (pr-register-op table "std:mask16All" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (= (logand (first args) #xFFFF) #xFFFF) nil)))
+    ;; Vec4f32 + Mask4
+    (pr-register-op table "std:vec4f32Splat" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (make-array 4 :initial-element (simd-coerce-float (first args) 32)) nil)))
+    (pr-register-op table "std:vec4f32From4" 4 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (vector (simd-coerce-float (nth 0 args) 32)
+                                      (simd-coerce-float (nth 1 args) 32)
+                                      (simd-coerce-float (nth 2 args) 32)
+                                      (simd-coerce-float (nth 3 args) 32))
+                              nil)))
+    (pr-register-op table "std:vec4f32LaneAt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-lane-at (first args) (second args) 4)))
+    (pr-register-op table "std:vec4f32WithLane" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-with-lane (first args) (second args)
+                                      (simd-coerce-float (third args) 32) 4)))
+    (pr-register-op table "std:vec4f32Add" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (+ a b)))))
+                              nil)))
+    (pr-register-op table "std:vec4f32Sub" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (- a b)))))
+                              nil)))
+    (pr-register-op table "std:vec4f32Mul" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (* a b)))))
+                              nil)))
+    (pr-register-op table "std:vec4f32Div" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (/ a b)))))
+                              nil)))
+    (pr-register-op table "std:vec4f32Sqrt" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map1 (first args) 4 (lambda (x) (simd-float-sqrt x 32))) nil)))
+    (pr-register-op table "std:vec4f32Abs" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map1 (first args) 4 (lambda (x) (simd-float-abs x 32))) nil)))
+    (pr-register-op table "std:vec4f32Neg" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map1 (first args) 4 (lambda (x) (simd-float-neg x 32))) nil)))
+    (pr-register-op table "std:vec4f32Min" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (simd-float-min a b 32)))
+                              nil)))
+    (pr-register-op table "std:vec4f32Max" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (simd-float-max a b 32)))
+                              nil)))
+    (pr-register-op table "std:vec4f32Fma" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map3 (first args) (second args) (third args) 4
+                                         (lambda (a b c) (simd-float-fma a b c 32)))
+                              nil)))
+    (pr-register-op table "std:vec4f32ReduceAdd" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((v (first args)))
+                        (values (call-with-float-traps-masked
+                                 (lambda ()
+                                   (+ (+ (svref v 0) (svref v 1))
+                                      (+ (svref v 2) (svref v 3)))))
+                                nil))))
+    (pr-register-op table "std:vec4f32CmpEq" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4
+                                             (lambda (a b) (simd-float-cmp :eq a b 32)))
+                              nil)))
+    (pr-register-op table "std:vec4f32CmpLt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4
+                                             (lambda (a b) (simd-float-cmp :lt a b 32)))
+                              nil)))
+    (pr-register-op table "std:vec4f32CmpLe" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4
+                                             (lambda (a b) (simd-float-cmp :le a b 32)))
+                              nil)))
+    (pr-register-op table "std:vec4f32Select" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-select (first args) (second args) (third args) 4) nil)))
+    (pr-register-op table "std:mask4ToBitmask" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (logand (first args) #xF) nil)))
+    (pr-register-op table "std:mask4Any" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (not (zerop (logand (first args) #xF))) nil)))
+    (pr-register-op table "std:mask4All" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (= (logand (first args) #xF) #xF) nil)))
+    ;; Vec2f64 + Mask2
+    (pr-register-op table "std:vec2f64Splat" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (make-array 2 :initial-element (simd-coerce-float (first args) 64)) nil)))
+    (pr-register-op table "std:vec2f64From2" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (vector (simd-coerce-float (nth 0 args) 64)
+                                      (simd-coerce-float (nth 1 args) 64))
+                              nil)))
+    (pr-register-op table "std:vec2f64LaneAt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-lane-at (first args) (second args) 2)))
+    (pr-register-op table "std:vec2f64WithLane" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-with-lane (first args) (second args)
+                                      (simd-coerce-float (third args) 64) 2)))
+    (pr-register-op table "std:vec2f64Add" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 2
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (+ a b)))))
+                              nil)))
+    (pr-register-op table "std:vec2f64Sub" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 2
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (- a b)))))
+                              nil)))
+    (pr-register-op table "std:vec2f64Mul" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 2
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (* a b)))))
+                              nil)))
+    (pr-register-op table "std:vec2f64Div" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 2
+                                         (lambda (a b)
+                                           (call-with-float-traps-masked (lambda () (/ a b)))))
+                              nil)))
+    (pr-register-op table "std:vec2f64Sqrt" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map1 (first args) 2 (lambda (x) (simd-float-sqrt x 64))) nil)))
+    (pr-register-op table "std:vec2f64Abs" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map1 (first args) 2 (lambda (x) (simd-float-abs x 64))) nil)))
+    (pr-register-op table "std:vec2f64Neg" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map1 (first args) 2 (lambda (x) (simd-float-neg x 64))) nil)))
+    (pr-register-op table "std:vec2f64Min" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 2
+                                         (lambda (a b) (simd-float-min a b 64)))
+                              nil)))
+    (pr-register-op table "std:vec2f64Max" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 2
+                                         (lambda (a b) (simd-float-max a b 64)))
+                              nil)))
+    (pr-register-op table "std:vec2f64Fma" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map3 (first args) (second args) (third args) 2
+                                         (lambda (a b c) (simd-float-fma a b c 64)))
+                              nil)))
+    (pr-register-op table "std:vec2f64ReduceAdd" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let ((v (first args)))
+                        (values (call-with-float-traps-masked
+                                 (lambda () (+ (svref v 0) (svref v 1))))
+                                nil))))
+    (pr-register-op table "std:vec2f64CmpEq" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 2
+                                             (lambda (a b) (simd-float-cmp :eq a b 64)))
+                              nil)))
+    (pr-register-op table "std:vec2f64CmpLt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 2
+                                             (lambda (a b) (simd-float-cmp :lt a b 64)))
+                              nil)))
+    (pr-register-op table "std:vec2f64CmpLe" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 2
+                                             (lambda (a b) (simd-float-cmp :le a b 64)))
+                              nil)))
+    (pr-register-op table "std:vec2f64Select" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-select (first args) (second args) (third args) 2) nil)))
+    (pr-register-op table "std:mask2ToBitmask" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (logand (first args) #x3) nil)))
+    (pr-register-op table "std:mask2Any" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (not (zerop (logand (first args) #x3))) nil)))
+    (pr-register-op table "std:mask2All" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (= (logand (first args) #x3) #x3) nil)))
+    ;; Vec4i32
+    (pr-register-op table "std:vec4i32Splat" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (make-array 4 :initial-element (wrap-fixed-integer (first args) 32 t)) nil)))
+    (pr-register-op table "std:vec4i32From4" 4 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (vector (wrap-fixed-integer (nth 0 args) 32 t)
+                                      (wrap-fixed-integer (nth 1 args) 32 t)
+                                      (wrap-fixed-integer (nth 2 args) 32 t)
+                                      (wrap-fixed-integer (nth 3 args) 32 t))
+                              nil)))
+    (pr-register-op table "std:vec4i32LaneAt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-lane-at (first args) (second args) 4)))
+    (pr-register-op table "std:vec4i32WithLane" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-with-lane (first args) (second args)
+                                      (wrap-fixed-integer (third args) 32 t) 4)))
+    (pr-register-op table "std:vec4i32Add" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (wrap-fixed-integer (+ a b) 32 t)))
+                              nil)))
+    (pr-register-op table "std:vec4i32Sub" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (wrap-fixed-integer (- a b) 32 t)))
+                              nil)))
+    (pr-register-op table "std:vec4i32Mul" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (wrap-fixed-integer (* a b) 32 t)))
+                              nil)))
+    (pr-register-op table "std:vec4i32BitAnd" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (wrap-fixed-integer
+                                            (logand (logand a #xFFFFFFFF) (logand b #xFFFFFFFF))
+                                            32 t)))
+                              nil)))
+    (pr-register-op table "std:vec4i32BitOr" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (wrap-fixed-integer
+                                            (logior (logand a #xFFFFFFFF) (logand b #xFFFFFFFF))
+                                            32 t)))
+                              nil)))
+    (pr-register-op table "std:vec4i32BitXor" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b)
+                                           (wrap-fixed-integer
+                                            (logxor (logand a #xFFFFFFFF) (logand b #xFFFFFFFF))
+                                            32 t)))
+                              nil)))
+    (pr-register-op table "std:vec4i32CmpEq" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4 #'=) nil)))
+    (pr-register-op table "std:vec4i32CmpLt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4 #'<) nil)))
+    (pr-register-op table "std:vec4i32Select" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-select (first args) (second args) (third args) 4) nil)))
+    (pr-register-op table "std:vec4i32ReduceAdd" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let* ((v (first args))
+                             (s01 (wrap-fixed-integer (+ (svref v 0) (svref v 1)) 32 t))
+                             (s23 (wrap-fixed-integer (+ (svref v 2) (svref v 3)) 32 t)))
+                        (values (wrap-fixed-integer (+ s01 s23) 32 t) nil))))
+    ;; Vec4u32
+    (pr-register-op table "std:vec4u32Splat" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (make-array 4 :initial-element (logand (first args) #xFFFFFFFF)) nil)))
+    (pr-register-op table "std:vec4u32From4" 4 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (vector (logand (nth 0 args) #xFFFFFFFF)
+                                      (logand (nth 1 args) #xFFFFFFFF)
+                                      (logand (nth 2 args) #xFFFFFFFF)
+                                      (logand (nth 3 args) #xFFFFFFFF))
+                              nil)))
+    (pr-register-op table "std:vec4u32LaneAt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-lane-at (first args) (second args) 4)))
+    (pr-register-op table "std:vec4u32WithLane" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (simd-with-lane (first args) (second args)
+                                      (logand (third args) #xFFFFFFFF) 4)))
+    (pr-register-op table "std:vec4u32Add" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (logand (+ a b) #xFFFFFFFF)))
+                              nil)))
+    (pr-register-op table "std:vec4u32Sub" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (logand (- a b) #xFFFFFFFF)))
+                              nil)))
+    (pr-register-op table "std:vec4u32Mul" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (logand (* a b) #xFFFFFFFF)))
+                              nil)))
+    (pr-register-op table "std:vec4u32BitAnd" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (logand a b #xFFFFFFFF)))
+                              nil)))
+    (pr-register-op table "std:vec4u32BitOr" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (logand (logior a b) #xFFFFFFFF)))
+                              nil)))
+    (pr-register-op table "std:vec4u32BitXor" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-map2 (first args) (second args) 4
+                                         (lambda (a b) (logand (logxor a b) #xFFFFFFFF)))
+                              nil)))
+    (pr-register-op table "std:vec4u32CmpEq" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4 #'=) nil)))
+    (pr-register-op table "std:vec4u32CmpLt" 2 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-cmp-mask (first args) (second args) 4 #'<) nil)))
+    (pr-register-op table "std:vec4u32Select" 3 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (values (simd-select (first args) (second args) (third args) 4) nil)))
+    (pr-register-op table "std:vec4u32ReduceAdd" 1 :simd
+                    (lambda (args params)
+                      (declare (ignore params))
+                      (let* ((v (first args))
+                             (s01 (logand (+ (svref v 0) (svref v 1)) #xFFFFFFFF))
+                             (s23 (logand (+ (svref v 2) (svref v 3)) #xFFFFFFFF)))
+                        (values (logand (+ s01 s23) #xFFFFFFFF) nil))))
     table))
 
 (defparameter *primitive-runtime-ops* (build-primitive-runtime-ops))

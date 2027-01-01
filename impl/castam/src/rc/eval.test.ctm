@@ -1891,6 +1891,107 @@ tests = [
               ]),
             @Err(msg) => expectEq(msg, "Ok")
           }
+      ),
+      test(
+        "SIMD vec16u8LoadRead on HReadSlice and vec4f32Fma maintain zero heap leaks",
+        () =>
+          let viewCb: CirFn = {
+            id = "simdViewCb",
+            name = Some("simdViewCb"),
+            params = [mkParam(0, "view", TyUnknown)],
+            retType = TyInt,
+            body = BLet(
+              mkParam(1, "loaded", TyUnknown),
+              EOracleCall("std:vec16u8LoadRead", [AVar(0), ALit(LitNat(1))]),
+              BLet(
+                mkParam(2, "oob", TyUnknown),
+                EOracleCall("std:vec16u8LoadRead", [AVar(0), ALit(LitNat(3))]),
+                BCase(
+                  AVar(1),
+                  [
+                    {
+                      tag = IntTag(1),
+                      ctorName = Some("Some"),
+                      uniqueId = None,
+                      binders = [mkParam(3, "v", TyUnknown)],
+                      body = BLet(
+                        mkParam(4, "pat", TyUnknown),
+                        EOracleCall("std:vec16u8Splat", [ALit(LitInt(7))]),
+                        BLet(
+                          mkParam(5, "mask", TyUnknown),
+                          EOracleCall("std:vec16u8CmpEq", [AVar(3), AVar(4)]),
+                          BLet(
+                            mkParam(6, "bits", TyInt),
+                            EOracleCall("std:mask16ToBitmask", [AVar(5)]),
+                            BReturn(AVar(6))
+                          )
+                        )
+                      )
+                    }
+                  ],
+                  Some(BReturn(ALit(LitInt(-1))))
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyInt,
+            body = BLet(
+              mkParam(0, "m0", TyUnknown),
+              EOracleCall(
+                "std:mutArrayNew",
+                [ALit(LitNat(18)), ALit(LitInt(7))]
+              ),
+              BLet(
+                mkParam(1, "m1", TyUnknown),
+                EOracleCall(
+                  "std:mutArraySet",
+                  [AVar(0), ALit(LitFin(2)), ALit(LitInt(99))]
+                ),
+                BLet(
+                  mkParam(2, "cb", TyFn),
+                  EMakeClosure("simdViewCb", []),
+                  BLet(
+                    mkParam(3, "vr", TyRecord(None)),
+                    EOracleCall(
+                      "std:mutArrayWithReadView",
+                      [AVar(1), AVar(2)]
+                    ),
+                    BLet(
+                      mkParam(4, "bits", TyInt),
+                      EProj(AVar(3), 0, Some("result")),
+                      BLet(
+                        mkParam(5, "m2", TyUnknown),
+                        EProj(AVar(3), 1, Some("array")),
+                        BLet(
+                          mkParam(6, "disp", TyUnit),
+                          EOracleCall("std:mutArrayDispose", [AVar(5)]),
+                          BReturn(AVar(4))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([viewCb, mainFn], [], Some("main"), Some(EntryZero)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "65533"),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
       )
     ]
   )

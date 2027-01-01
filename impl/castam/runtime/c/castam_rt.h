@@ -36,6 +36,7 @@ typedef ctm_val_t (*ctm_apply_fn_t)(const ctm_val_t* argv);
 #define CTM_IMM_SUBTAG_CHAR   2ULL
 #define CTM_IMM_SUBTAG_FIN    3ULL
 #define CTM_IMM_SUBTAG_HANDLE 4ULL
+#define CTM_IMM_SUBTAG_MASK   5ULL
 #define CTM_IMM_SUBTAG_BOUNCE 15ULL
 
 #define CTM_MAKE_IMM(subtag, payload) \
@@ -73,7 +74,16 @@ enum ctm_obj_kind {
   CTM_OBJ_HANDLE     = 10,
   CTM_OBJ_SLOT_TOKEN = 11,
   CTM_OBJ_MUT_ARRAY  = 12,
-  CTM_OBJ_READ_SLICE = 13
+  CTM_OBJ_READ_SLICE = 13,
+  CTM_OBJ_SIMD       = 14
+};
+
+enum ctm_simd_kind {
+  CTM_SIMD_16U8 = 0,
+  CTM_SIMD_4F32 = 1,
+  CTM_SIMD_2F64 = 2,
+  CTM_SIMD_4I32 = 3,
+  CTM_SIMD_4U32 = 4
 };
 
 enum ctm_ctor_tag_kind {
@@ -147,6 +157,17 @@ typedef struct {
 
 typedef struct {
   ctm_obj_t hdr;
+  union {
+    uint8_t u8[16];
+    float f32[4];
+    double f64[2];
+    int32_t i32[4];
+    uint32_t u32[4];
+  } u;
+} ctm_simd_t;
+
+typedef struct {
+  ctm_obj_t hdr;
   uint32_t limbs[];
 } ctm_bigint_t;
 
@@ -182,6 +203,8 @@ _Static_assert(offsetof(ctm_string_t, bytes) == offsetof(ctm_string_lit1_t, byte
 _Static_assert(offsetof(ctm_array_t, elems) == offsetof(ctm_array_lit1_t, elems), "array elems offset mismatch");
 _Static_assert(offsetof(ctm_bigint_t, limbs) == offsetof(ctm_bigint_lit1_t, limbs), "bigint limbs offset mismatch");
 _Static_assert(sizeof(ctm_float_t) == 24, "ctm_float_t must be 24 bytes");
+_Static_assert(offsetof(ctm_simd_t, u) == 16, "ctm_simd_t payload must start at offset 16");
+_Static_assert(sizeof(ctm_simd_t) == 32, "ctm_simd_t must be 32 bytes");
 
 typedef struct {
   ctm_apply_fn_t fn;
@@ -291,6 +314,23 @@ static inline bool ctm_is_small_fin(ctm_val_t v) {
 
 static inline uint64_t ctm_small_fin_val(ctm_val_t v) {
   return ctm_imm_payload(v);
+}
+
+static inline ctm_val_t ctm_make_mask(uint16_t width, uint16_t bits) {
+  return CTM_MAKE_IMM(CTM_IMM_SUBTAG_MASK,
+                      (((uint64_t)width) << 16) | ((uint64_t)bits & 0xFFFFULL));
+}
+
+static inline bool ctm_is_mask(ctm_val_t v) {
+  return ctm_is_imm(v) && ctm_imm_subtag(v) == CTM_IMM_SUBTAG_MASK;
+}
+
+static inline uint16_t ctm_mask_width(ctm_val_t v) {
+  return (uint16_t)(ctm_imm_payload(v) >> 16);
+}
+
+static inline uint16_t ctm_mask_bits(ctm_val_t v) {
+  return (uint16_t)(ctm_imm_payload(v) & 0xFFFFULL);
 }
 
 static inline bool ctm_nat_is_zero(ctm_val_t v) {
@@ -446,7 +486,7 @@ float ctm_bigint_to_float32(ctm_val_t v);
 ctm_val_t ctm_format_value(ctm_val_t v);
 void ctm_print_value(ctm_val_t v);
 
-/* Pure oracles (270) */
+/* Pure oracles (356) */
 
 ctm_val_t ctm_op_eqInt(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_ltInt(ctm_val_t a, ctm_val_t b);
@@ -673,6 +713,99 @@ CTM_DECL_BITS_FAMILY(UInt16);
 CTM_DECL_BITS_FAMILY(UInt32);
 CTM_DECL_BITS_FAMILY(UInt64);
 #undef CTM_DECL_BITS_FAMILY
+
+/* 128-bit portable SIMD oracles (:simd-v1, 86) */
+
+ctm_val_t ctm_op_vec16u8Splat(ctm_val_t x);
+ctm_val_t ctm_op_vec16u8FromArray(ctm_val_t arr);
+ctm_val_t ctm_op_vec16u8LoadRead(ctm_val_t slice, ctm_val_t offset);
+ctm_val_t ctm_op_vec16u8LaneAt(ctm_val_t v, ctm_val_t idx);
+ctm_val_t ctm_op_vec16u8WithLane(ctm_val_t v, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_vec16u8CmpEq(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec16u8CmpLt(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec16u8BitAnd(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec16u8BitOr(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec16u8BitXor(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec16u8Select(ctm_val_t mask, ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_mask16ToBitmask(ctm_val_t mask);
+ctm_val_t ctm_op_mask16Any(ctm_val_t mask);
+ctm_val_t ctm_op_mask16All(ctm_val_t mask);
+
+ctm_val_t ctm_op_vec4f32Splat(ctm_val_t x);
+ctm_val_t ctm_op_vec4f32From4(ctm_val_t a, ctm_val_t b, ctm_val_t c, ctm_val_t d);
+ctm_val_t ctm_op_vec4f32LaneAt(ctm_val_t v, ctm_val_t idx);
+ctm_val_t ctm_op_vec4f32WithLane(ctm_val_t v, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_vec4f32Add(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Sub(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Mul(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Div(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Sqrt(ctm_val_t v);
+ctm_val_t ctm_op_vec4f32Abs(ctm_val_t v);
+ctm_val_t ctm_op_vec4f32Neg(ctm_val_t v);
+ctm_val_t ctm_op_vec4f32Min(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Max(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Fma(ctm_val_t a, ctm_val_t b, ctm_val_t c);
+ctm_val_t ctm_op_vec4f32ReduceAdd(ctm_val_t v);
+ctm_val_t ctm_op_vec4f32CmpEq(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32CmpLt(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32CmpLe(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4f32Select(ctm_val_t mask, ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_mask4ToBitmask(ctm_val_t mask);
+ctm_val_t ctm_op_mask4Any(ctm_val_t mask);
+ctm_val_t ctm_op_mask4All(ctm_val_t mask);
+
+ctm_val_t ctm_op_vec2f64Splat(ctm_val_t x);
+ctm_val_t ctm_op_vec2f64From2(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64LaneAt(ctm_val_t v, ctm_val_t idx);
+ctm_val_t ctm_op_vec2f64WithLane(ctm_val_t v, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_vec2f64Add(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Sub(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Mul(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Div(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Sqrt(ctm_val_t v);
+ctm_val_t ctm_op_vec2f64Abs(ctm_val_t v);
+ctm_val_t ctm_op_vec2f64Neg(ctm_val_t v);
+ctm_val_t ctm_op_vec2f64Min(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Max(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Fma(ctm_val_t a, ctm_val_t b, ctm_val_t c);
+ctm_val_t ctm_op_vec2f64ReduceAdd(ctm_val_t v);
+ctm_val_t ctm_op_vec2f64CmpEq(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64CmpLt(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64CmpLe(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec2f64Select(ctm_val_t mask, ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_mask2ToBitmask(ctm_val_t mask);
+ctm_val_t ctm_op_mask2Any(ctm_val_t mask);
+ctm_val_t ctm_op_mask2All(ctm_val_t mask);
+
+ctm_val_t ctm_op_vec4i32Splat(ctm_val_t x);
+ctm_val_t ctm_op_vec4i32From4(ctm_val_t a, ctm_val_t b, ctm_val_t c, ctm_val_t d);
+ctm_val_t ctm_op_vec4i32LaneAt(ctm_val_t v, ctm_val_t idx);
+ctm_val_t ctm_op_vec4i32WithLane(ctm_val_t v, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_vec4i32Add(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32Sub(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32Mul(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32BitAnd(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32BitOr(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32BitXor(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32CmpEq(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32CmpLt(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32Select(ctm_val_t mask, ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4i32ReduceAdd(ctm_val_t v);
+
+ctm_val_t ctm_op_vec4u32Splat(ctm_val_t x);
+ctm_val_t ctm_op_vec4u32From4(ctm_val_t a, ctm_val_t b, ctm_val_t c, ctm_val_t d);
+ctm_val_t ctm_op_vec4u32LaneAt(ctm_val_t v, ctm_val_t idx);
+ctm_val_t ctm_op_vec4u32WithLane(ctm_val_t v, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_vec4u32Add(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32Sub(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32Mul(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32BitAnd(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32BitOr(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32BitXor(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32CmpEq(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32CmpLt(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32Select(ctm_val_t mask, ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_vec4u32ReduceAdd(ctm_val_t v);
 
 /* Sequential effect oracles (32) */
 

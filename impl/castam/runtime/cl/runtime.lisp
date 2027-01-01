@@ -35,6 +35,16 @@
    #:make-cir-read-slice
    #:cir-read-slice-p
    #:cir-read-slice-data
+   #:cir-simd
+   #:make-cir-simd
+   #:cir-simd-p
+   #:cir-simd-kind
+   #:cir-simd-lanes
+   #:cir-mask
+   #:make-cir-mask
+   #:cir-mask-p
+   #:cir-mask-width
+   #:cir-mask-bits
    #:cir-ctor
    #:make-ctor
    #:cir-ctor-p
@@ -82,7 +92,32 @@
    #:run-entry
    #:call-oracle
    #:make-oracle-closure
-   ;; Pure oracles (270)
+   ;; Pure oracles (356)
+   #:op-vec16u8Splat #:op-vec16u8FromArray #:op-vec16u8LoadRead
+   #:op-vec16u8LaneAt #:op-vec16u8WithLane
+   #:op-vec16u8CmpEq #:op-vec16u8CmpLt
+   #:op-vec16u8BitAnd #:op-vec16u8BitOr #:op-vec16u8BitXor #:op-vec16u8Select
+   #:op-mask16ToBitmask #:op-mask16Any #:op-mask16All
+   #:op-vec4f32Splat #:op-vec4f32From4 #:op-vec4f32LaneAt #:op-vec4f32WithLane
+   #:op-vec4f32Add #:op-vec4f32Sub #:op-vec4f32Mul #:op-vec4f32Div
+   #:op-vec4f32Sqrt #:op-vec4f32Abs #:op-vec4f32Neg
+   #:op-vec4f32Min #:op-vec4f32Max #:op-vec4f32Fma #:op-vec4f32ReduceAdd
+   #:op-vec4f32CmpEq #:op-vec4f32CmpLt #:op-vec4f32CmpLe #:op-vec4f32Select
+   #:op-mask4ToBitmask #:op-mask4Any #:op-mask4All
+   #:op-vec2f64Splat #:op-vec2f64From2 #:op-vec2f64LaneAt #:op-vec2f64WithLane
+   #:op-vec2f64Add #:op-vec2f64Sub #:op-vec2f64Mul #:op-vec2f64Div
+   #:op-vec2f64Sqrt #:op-vec2f64Abs #:op-vec2f64Neg
+   #:op-vec2f64Min #:op-vec2f64Max #:op-vec2f64Fma #:op-vec2f64ReduceAdd
+   #:op-vec2f64CmpEq #:op-vec2f64CmpLt #:op-vec2f64CmpLe #:op-vec2f64Select
+   #:op-mask2ToBitmask #:op-mask2Any #:op-mask2All
+   #:op-vec4i32Splat #:op-vec4i32From4 #:op-vec4i32LaneAt #:op-vec4i32WithLane
+   #:op-vec4i32Add #:op-vec4i32Sub #:op-vec4i32Mul
+   #:op-vec4i32BitAnd #:op-vec4i32BitOr #:op-vec4i32BitXor
+   #:op-vec4i32CmpEq #:op-vec4i32CmpLt #:op-vec4i32Select #:op-vec4i32ReduceAdd
+   #:op-vec4u32Splat #:op-vec4u32From4 #:op-vec4u32LaneAt #:op-vec4u32WithLane
+   #:op-vec4u32Add #:op-vec4u32Sub #:op-vec4u32Mul
+   #:op-vec4u32BitAnd #:op-vec4u32BitOr #:op-vec4u32BitXor
+   #:op-vec4u32CmpEq #:op-vec4u32CmpLt #:op-vec4u32Select #:op-vec4u32ReduceAdd
    #:op-bitAndInt8 #:op-bitOrInt8 #:op-bitXorInt8 #:op-bitNotInt8
    #:op-shlInt8 #:op-shrInt8 #:op-sarInt8 #:op-rotlInt8 #:op-rotrInt8
    #:op-popcountInt8 #:op-clzInt8 #:op-ctzInt8
@@ -373,7 +408,14 @@
                :sar-oob :sign-extend
                :rotate-mod-width t
                :clz-zero :width
-               :ctz-zero :width))))
+               :ctz-zero :width))
+   (cons :simd
+         (list :version :simd-v1
+               :width-bits 128
+               :fma-rounding :single-round-nearest-even
+               :min-max-kind :ieee-754-2019-min-max-num
+               :reduce-add-order :balanced-tree
+               :int32-overflow :wrapping))))
 
 (defparameter *string-semantics* (cdr (assoc :string *semantics-versions* :test #'eq)))
 (defparameter *float-semantics* (cdr (assoc :float *semantics-versions* :test #'eq)))
@@ -400,6 +442,14 @@
 
 (defstruct cir-read-slice
   (data +empty-slots+ :type simple-vector))
+
+(defstruct cir-simd
+  kind
+  (lanes +empty-slots+ :type simple-vector))
+
+(defstruct cir-mask
+  (width 0 :type fixnum)
+  (bits 0 :type fixnum))
 
 (defstruct (cir-ctor
             (:constructor make-ctor (tag name unique-id slots))
@@ -682,6 +732,14 @@
              (map 'list #'format-value (cir-array-data value))))
     (cir-mut-array "#<mut-array>")
     (cir-read-slice "#<read-slice>")
+    (cir-simd
+     (ecase (cir-simd-kind value)
+       (:vec16u8 "#<vec16u8>")
+       (:vec4f32 "#<vec4f32>")
+       (:vec2f64 "#<vec2f64>")
+       (:vec4i32 "#<vec4i32>")
+       (:vec4u32 "#<vec4u32>")))
+    (cir-mask (format nil "#<mask~D>" (cir-mask-width value)))
     (cir-ctor
      (let ((unique-id (ctor-unique-id value))
            (name (ctor-name value))
@@ -822,7 +880,18 @@
                         (:seed-next '(vector (first val)
                                       (make-cir-seed :state (second val))))
                         (:array '(make-cir-array :data val))
-                        (:maybe-array '(wrap-pr-maybe-array val)))))
+                        (:maybe-array '(wrap-pr-maybe-array val))
+                        (:vec16u8 '(make-cir-simd :kind :vec16u8 :lanes val))
+                        (:maybe-vec16u8 '(if (eq (first val) :some)
+                                             (rt-some (make-cir-simd :kind :vec16u8 :lanes (second val)))
+                                             +none+))
+                        (:mask16 '(make-cir-mask :width 16 :bits val))
+                        (:vec4f32 '(make-cir-simd :kind :vec4f32 :lanes val))
+                        (:mask4 '(make-cir-mask :width 4 :bits val))
+                        (:vec2f64 '(make-cir-simd :kind :vec2f64 :lanes val))
+                        (:mask2 '(make-cir-mask :width 2 :bits val))
+                        (:vec4i32 '(make-cir-simd :kind :vec4i32 :lanes val))
+                        (:vec4u32 '(make-cir-simd :kind :vec4u32 :lanes val)))))
     `(progn
        (defvar ,fn-var (fetch-pr-fn ,id))
        (defun ,fn-name ,params
@@ -1195,6 +1264,312 @@
       +none+
       (rt-some (1- n))))
 (register-oracle "std:pred" op-pred)
+
+;; 128-bit portable SIMD oracles (:simd-v1)
+
+(defun require-simd (value expected-kind op-id)
+  (unless (and (cir-simd-p value) (eq (cir-simd-kind value) expected-kind))
+    (runtime-error (format nil "expected ~A in ~A" expected-kind op-id)))
+  (cir-simd-lanes value))
+
+(defun require-mask (value expected-width op-id)
+  (unless (and (cir-mask-p value) (= (cir-mask-width value) expected-width))
+    (runtime-error (format nil "expected Mask~D in ~A" expected-width op-id)))
+  (cir-mask-bits value))
+
+(define-pr-op op-vec16u8Splat "std:vec16u8Splat" (x) :wrap :vec16u8)
+(define-pr-op op-vec16u8FromArray "std:vec16u8FromArray" (arr)
+  :check-err t :wrap :vec16u8
+  :arg-forms ((progn
+                (unless (cir-array-p arr)
+                  (runtime-error "expected Array in std:vec16u8FromArray"))
+                (cir-array-data arr))))
+(define-pr-op op-vec16u8LoadRead "std:vec16u8LoadRead" (slice off)
+  :wrap :maybe-vec16u8
+  :arg-forms ((cir-read-slice-data (require-read-slice slice "std:vec16u8LoadRead")) off))
+(define-pr-op op-vec16u8LaneAt "std:vec16u8LaneAt" (v idx)
+  :check-err t
+  :arg-forms ((require-simd v :vec16u8 "std:vec16u8LaneAt") idx))
+(define-pr-op op-vec16u8WithLane "std:vec16u8WithLane" (v idx val)
+  :check-err t :wrap :vec16u8
+  :arg-forms ((require-simd v :vec16u8 "std:vec16u8WithLane") idx val))
+(define-pr-op op-vec16u8CmpEq "std:vec16u8CmpEq" (a b)
+  :wrap :mask16
+  :arg-forms ((require-simd a :vec16u8 "std:vec16u8CmpEq")
+              (require-simd b :vec16u8 "std:vec16u8CmpEq")))
+(define-pr-op op-vec16u8CmpLt "std:vec16u8CmpLt" (a b)
+  :wrap :mask16
+  :arg-forms ((require-simd a :vec16u8 "std:vec16u8CmpLt")
+              (require-simd b :vec16u8 "std:vec16u8CmpLt")))
+(define-pr-op op-vec16u8BitAnd "std:vec16u8BitAnd" (a b)
+  :wrap :vec16u8
+  :arg-forms ((require-simd a :vec16u8 "std:vec16u8BitAnd")
+              (require-simd b :vec16u8 "std:vec16u8BitAnd")))
+(define-pr-op op-vec16u8BitOr "std:vec16u8BitOr" (a b)
+  :wrap :vec16u8
+  :arg-forms ((require-simd a :vec16u8 "std:vec16u8BitOr")
+              (require-simd b :vec16u8 "std:vec16u8BitOr")))
+(define-pr-op op-vec16u8BitXor "std:vec16u8BitXor" (a b)
+  :wrap :vec16u8
+  :arg-forms ((require-simd a :vec16u8 "std:vec16u8BitXor")
+              (require-simd b :vec16u8 "std:vec16u8BitXor")))
+(define-pr-op op-vec16u8Select "std:vec16u8Select" (m a b)
+  :wrap :vec16u8
+  :arg-forms ((require-mask m 16 "std:vec16u8Select")
+              (require-simd a :vec16u8 "std:vec16u8Select")
+              (require-simd b :vec16u8 "std:vec16u8Select")))
+(define-pr-op op-mask16ToBitmask "std:mask16ToBitmask" (m)
+  :arg-forms ((require-mask m 16 "std:mask16ToBitmask")))
+(define-pr-op op-mask16Any "std:mask16Any" (m)
+  :wrap :bool
+  :arg-forms ((require-mask m 16 "std:mask16Any")))
+(define-pr-op op-mask16All "std:mask16All" (m)
+  :wrap :bool
+  :arg-forms ((require-mask m 16 "std:mask16All")))
+
+(define-pr-op op-vec4f32Splat "std:vec4f32Splat" (x) :wrap :vec4f32)
+(define-pr-op op-vec4f32From4 "std:vec4f32From4" (a b c d) :wrap :vec4f32)
+(define-pr-op op-vec4f32LaneAt "std:vec4f32LaneAt" (v idx)
+  :check-err t
+  :arg-forms ((require-simd v :vec4f32 "std:vec4f32LaneAt") idx))
+(define-pr-op op-vec4f32WithLane "std:vec4f32WithLane" (v idx val)
+  :check-err t :wrap :vec4f32
+  :arg-forms ((require-simd v :vec4f32 "std:vec4f32WithLane") idx val))
+(define-pr-op op-vec4f32Add "std:vec4f32Add" (a b)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Add")
+              (require-simd b :vec4f32 "std:vec4f32Add")))
+(define-pr-op op-vec4f32Sub "std:vec4f32Sub" (a b)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Sub")
+              (require-simd b :vec4f32 "std:vec4f32Sub")))
+(define-pr-op op-vec4f32Mul "std:vec4f32Mul" (a b)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Mul")
+              (require-simd b :vec4f32 "std:vec4f32Mul")))
+(define-pr-op op-vec4f32Div "std:vec4f32Div" (a b)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Div")
+              (require-simd b :vec4f32 "std:vec4f32Div")))
+(define-pr-op op-vec4f32Sqrt "std:vec4f32Sqrt" (v)
+  :wrap :vec4f32
+  :arg-forms ((require-simd v :vec4f32 "std:vec4f32Sqrt")))
+(define-pr-op op-vec4f32Abs "std:vec4f32Abs" (v)
+  :wrap :vec4f32
+  :arg-forms ((require-simd v :vec4f32 "std:vec4f32Abs")))
+(define-pr-op op-vec4f32Neg "std:vec4f32Neg" (v)
+  :wrap :vec4f32
+  :arg-forms ((require-simd v :vec4f32 "std:vec4f32Neg")))
+(define-pr-op op-vec4f32Min "std:vec4f32Min" (a b)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Min")
+              (require-simd b :vec4f32 "std:vec4f32Min")))
+(define-pr-op op-vec4f32Max "std:vec4f32Max" (a b)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Max")
+              (require-simd b :vec4f32 "std:vec4f32Max")))
+(define-pr-op op-vec4f32Fma "std:vec4f32Fma" (a b c)
+  :wrap :vec4f32
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32Fma")
+              (require-simd b :vec4f32 "std:vec4f32Fma")
+              (require-simd c :vec4f32 "std:vec4f32Fma")))
+(define-pr-op op-vec4f32ReduceAdd "std:vec4f32ReduceAdd" (v)
+  :arg-forms ((require-simd v :vec4f32 "std:vec4f32ReduceAdd")))
+(define-pr-op op-vec4f32CmpEq "std:vec4f32CmpEq" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32CmpEq")
+              (require-simd b :vec4f32 "std:vec4f32CmpEq")))
+(define-pr-op op-vec4f32CmpLt "std:vec4f32CmpLt" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32CmpLt")
+              (require-simd b :vec4f32 "std:vec4f32CmpLt")))
+(define-pr-op op-vec4f32CmpLe "std:vec4f32CmpLe" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4f32 "std:vec4f32CmpLe")
+              (require-simd b :vec4f32 "std:vec4f32CmpLe")))
+(define-pr-op op-vec4f32Select "std:vec4f32Select" (m a b)
+  :wrap :vec4f32
+  :arg-forms ((require-mask m 4 "std:vec4f32Select")
+              (require-simd a :vec4f32 "std:vec4f32Select")
+              (require-simd b :vec4f32 "std:vec4f32Select")))
+(define-pr-op op-mask4ToBitmask "std:mask4ToBitmask" (m)
+  :arg-forms ((require-mask m 4 "std:mask4ToBitmask")))
+(define-pr-op op-mask4Any "std:mask4Any" (m)
+  :wrap :bool
+  :arg-forms ((require-mask m 4 "std:mask4Any")))
+(define-pr-op op-mask4All "std:mask4All" (m)
+  :wrap :bool
+  :arg-forms ((require-mask m 4 "std:mask4All")))
+
+(define-pr-op op-vec2f64Splat "std:vec2f64Splat" (x) :wrap :vec2f64)
+(define-pr-op op-vec2f64From2 "std:vec2f64From2" (a b) :wrap :vec2f64)
+(define-pr-op op-vec2f64LaneAt "std:vec2f64LaneAt" (v idx)
+  :check-err t
+  :arg-forms ((require-simd v :vec2f64 "std:vec2f64LaneAt") idx))
+(define-pr-op op-vec2f64WithLane "std:vec2f64WithLane" (v idx val)
+  :check-err t :wrap :vec2f64
+  :arg-forms ((require-simd v :vec2f64 "std:vec2f64WithLane") idx val))
+(define-pr-op op-vec2f64Add "std:vec2f64Add" (a b)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Add")
+              (require-simd b :vec2f64 "std:vec2f64Add")))
+(define-pr-op op-vec2f64Sub "std:vec2f64Sub" (a b)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Sub")
+              (require-simd b :vec2f64 "std:vec2f64Sub")))
+(define-pr-op op-vec2f64Mul "std:vec2f64Mul" (a b)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Mul")
+              (require-simd b :vec2f64 "std:vec2f64Mul")))
+(define-pr-op op-vec2f64Div "std:vec2f64Div" (a b)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Div")
+              (require-simd b :vec2f64 "std:vec2f64Div")))
+(define-pr-op op-vec2f64Sqrt "std:vec2f64Sqrt" (v)
+  :wrap :vec2f64
+  :arg-forms ((require-simd v :vec2f64 "std:vec2f64Sqrt")))
+(define-pr-op op-vec2f64Abs "std:vec2f64Abs" (v)
+  :wrap :vec2f64
+  :arg-forms ((require-simd v :vec2f64 "std:vec2f64Abs")))
+(define-pr-op op-vec2f64Neg "std:vec2f64Neg" (v)
+  :wrap :vec2f64
+  :arg-forms ((require-simd v :vec2f64 "std:vec2f64Neg")))
+(define-pr-op op-vec2f64Min "std:vec2f64Min" (a b)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Min")
+              (require-simd b :vec2f64 "std:vec2f64Min")))
+(define-pr-op op-vec2f64Max "std:vec2f64Max" (a b)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Max")
+              (require-simd b :vec2f64 "std:vec2f64Max")))
+(define-pr-op op-vec2f64Fma "std:vec2f64Fma" (a b c)
+  :wrap :vec2f64
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64Fma")
+              (require-simd b :vec2f64 "std:vec2f64Fma")
+              (require-simd c :vec2f64 "std:vec2f64Fma")))
+(define-pr-op op-vec2f64ReduceAdd "std:vec2f64ReduceAdd" (v)
+  :arg-forms ((require-simd v :vec2f64 "std:vec2f64ReduceAdd")))
+(define-pr-op op-vec2f64CmpEq "std:vec2f64CmpEq" (a b)
+  :wrap :mask2
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64CmpEq")
+              (require-simd b :vec2f64 "std:vec2f64CmpEq")))
+(define-pr-op op-vec2f64CmpLt "std:vec2f64CmpLt" (a b)
+  :wrap :mask2
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64CmpLt")
+              (require-simd b :vec2f64 "std:vec2f64CmpLt")))
+(define-pr-op op-vec2f64CmpLe "std:vec2f64CmpLe" (a b)
+  :wrap :mask2
+  :arg-forms ((require-simd a :vec2f64 "std:vec2f64CmpLe")
+              (require-simd b :vec2f64 "std:vec2f64CmpLe")))
+(define-pr-op op-vec2f64Select "std:vec2f64Select" (m a b)
+  :wrap :vec2f64
+  :arg-forms ((require-mask m 2 "std:vec2f64Select")
+              (require-simd a :vec2f64 "std:vec2f64Select")
+              (require-simd b :vec2f64 "std:vec2f64Select")))
+(define-pr-op op-mask2ToBitmask "std:mask2ToBitmask" (m)
+  :arg-forms ((require-mask m 2 "std:mask2ToBitmask")))
+(define-pr-op op-mask2Any "std:mask2Any" (m)
+  :wrap :bool
+  :arg-forms ((require-mask m 2 "std:mask2Any")))
+(define-pr-op op-mask2All "std:mask2All" (m)
+  :wrap :bool
+  :arg-forms ((require-mask m 2 "std:mask2All")))
+
+(define-pr-op op-vec4i32Splat "std:vec4i32Splat" (x) :wrap :vec4i32)
+(define-pr-op op-vec4i32From4 "std:vec4i32From4" (a b c d) :wrap :vec4i32)
+(define-pr-op op-vec4i32LaneAt "std:vec4i32LaneAt" (v idx)
+  :check-err t
+  :arg-forms ((require-simd v :vec4i32 "std:vec4i32LaneAt") idx))
+(define-pr-op op-vec4i32WithLane "std:vec4i32WithLane" (v idx val)
+  :check-err t :wrap :vec4i32
+  :arg-forms ((require-simd v :vec4i32 "std:vec4i32WithLane") idx val))
+(define-pr-op op-vec4i32Add "std:vec4i32Add" (a b)
+  :wrap :vec4i32
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32Add")
+              (require-simd b :vec4i32 "std:vec4i32Add")))
+(define-pr-op op-vec4i32Sub "std:vec4i32Sub" (a b)
+  :wrap :vec4i32
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32Sub")
+              (require-simd b :vec4i32 "std:vec4i32Sub")))
+(define-pr-op op-vec4i32Mul "std:vec4i32Mul" (a b)
+  :wrap :vec4i32
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32Mul")
+              (require-simd b :vec4i32 "std:vec4i32Mul")))
+(define-pr-op op-vec4i32BitAnd "std:vec4i32BitAnd" (a b)
+  :wrap :vec4i32
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32BitAnd")
+              (require-simd b :vec4i32 "std:vec4i32BitAnd")))
+(define-pr-op op-vec4i32BitOr "std:vec4i32BitOr" (a b)
+  :wrap :vec4i32
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32BitOr")
+              (require-simd b :vec4i32 "std:vec4i32BitOr")))
+(define-pr-op op-vec4i32BitXor "std:vec4i32BitXor" (a b)
+  :wrap :vec4i32
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32BitXor")
+              (require-simd b :vec4i32 "std:vec4i32BitXor")))
+(define-pr-op op-vec4i32CmpEq "std:vec4i32CmpEq" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32CmpEq")
+              (require-simd b :vec4i32 "std:vec4i32CmpEq")))
+(define-pr-op op-vec4i32CmpLt "std:vec4i32CmpLt" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4i32 "std:vec4i32CmpLt")
+              (require-simd b :vec4i32 "std:vec4i32CmpLt")))
+(define-pr-op op-vec4i32Select "std:vec4i32Select" (m a b)
+  :wrap :vec4i32
+  :arg-forms ((require-mask m 4 "std:vec4i32Select")
+              (require-simd a :vec4i32 "std:vec4i32Select")
+              (require-simd b :vec4i32 "std:vec4i32Select")))
+(define-pr-op op-vec4i32ReduceAdd "std:vec4i32ReduceAdd" (v)
+  :arg-forms ((require-simd v :vec4i32 "std:vec4i32ReduceAdd")))
+
+(define-pr-op op-vec4u32Splat "std:vec4u32Splat" (x) :wrap :vec4u32)
+(define-pr-op op-vec4u32From4 "std:vec4u32From4" (a b c d) :wrap :vec4u32)
+(define-pr-op op-vec4u32LaneAt "std:vec4u32LaneAt" (v idx)
+  :check-err t
+  :arg-forms ((require-simd v :vec4u32 "std:vec4u32LaneAt") idx))
+(define-pr-op op-vec4u32WithLane "std:vec4u32WithLane" (v idx val)
+  :check-err t :wrap :vec4u32
+  :arg-forms ((require-simd v :vec4u32 "std:vec4u32WithLane") idx val))
+(define-pr-op op-vec4u32Add "std:vec4u32Add" (a b)
+  :wrap :vec4u32
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32Add")
+              (require-simd b :vec4u32 "std:vec4u32Add")))
+(define-pr-op op-vec4u32Sub "std:vec4u32Sub" (a b)
+  :wrap :vec4u32
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32Sub")
+              (require-simd b :vec4u32 "std:vec4u32Sub")))
+(define-pr-op op-vec4u32Mul "std:vec4u32Mul" (a b)
+  :wrap :vec4u32
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32Mul")
+              (require-simd b :vec4u32 "std:vec4u32Mul")))
+(define-pr-op op-vec4u32BitAnd "std:vec4u32BitAnd" (a b)
+  :wrap :vec4u32
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32BitAnd")
+              (require-simd b :vec4u32 "std:vec4u32BitAnd")))
+(define-pr-op op-vec4u32BitOr "std:vec4u32BitOr" (a b)
+  :wrap :vec4u32
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32BitOr")
+              (require-simd b :vec4u32 "std:vec4u32BitOr")))
+(define-pr-op op-vec4u32BitXor "std:vec4u32BitXor" (a b)
+  :wrap :vec4u32
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32BitXor")
+              (require-simd b :vec4u32 "std:vec4u32BitXor")))
+(define-pr-op op-vec4u32CmpEq "std:vec4u32CmpEq" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32CmpEq")
+              (require-simd b :vec4u32 "std:vec4u32CmpEq")))
+(define-pr-op op-vec4u32CmpLt "std:vec4u32CmpLt" (a b)
+  :wrap :mask4
+  :arg-forms ((require-simd a :vec4u32 "std:vec4u32CmpLt")
+              (require-simd b :vec4u32 "std:vec4u32CmpLt")))
+(define-pr-op op-vec4u32Select "std:vec4u32Select" (m a b)
+  :wrap :vec4u32
+  :arg-forms ((require-mask m 4 "std:vec4u32Select")
+              (require-simd a :vec4u32 "std:vec4u32Select")
+              (require-simd b :vec4u32 "std:vec4u32Select")))
+(define-pr-op op-vec4u32ReduceAdd "std:vec4u32ReduceAdd" (v)
+  :arg-forms ((require-simd v :vec4u32 "std:vec4u32ReduceAdd")))
 
 ;; Effect validation helpers
 

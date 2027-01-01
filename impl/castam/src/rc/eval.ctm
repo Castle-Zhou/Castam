@@ -23,6 +23,7 @@ Strings = import("std:string")
 } = import("rc/ast")
 @{
   HandleKind,
+  SimdVal,
   CirVal,
   EvalError,
   VirtualIoState,
@@ -62,6 +63,7 @@ RcVal = choice {
   RVFin(Int),
   RVFloat(Float),
   RVHandle(HandleKind),
+  RVMask(SimdVal),
   RVRef(ObjId),
   RVResetSlot(Maybe(ObjId))
 }
@@ -81,6 +83,7 @@ HeapPayload = choice {
   HArray(List(RcVal)),
   HMutArray(List(RcVal)),
   HReadSlice(backing: ObjId),
+  HSimd(SimdVal),
   HSeed(Seeds.Seed),
   HSlotToken(expectedSlots: Int, isRecord: Bool)
 }
@@ -335,8 +338,10 @@ payloadChildren =
   <| @HArray(elems) => elems
   <| @HMutArray(elems) => elems
   <| @HReadSlice(backing) => [RVRef(backing)]
-  <| @HBigInt(_) | @HBigNat(_) | @HString(_) | @HSeed(_) | @HSlotToken(_, _) =>
-    []
+  <| @HBigInt(_) | @HBigNat(_) | @HString(_) | @HSimd(_) | @HSeed(_) | @HSlotToken(
+    _,
+    _
+  ) => []
 
 heapAlloc: (Heap, HeapPayload) -> RcValHeap
 heapAlloc = (heap, payload) =>
@@ -756,6 +761,7 @@ mutual {
       @RVFin(n) => Ok(VFin(n)),
       @RVFloat(f) => Ok(VFloat(f)),
       @RVHandle(kind) => Ok(VHandle(kind)),
+      @RVMask(sv) => Ok(VSimd(sv)),
       @RVResetSlot(@Some(id)) =>
         Err(InvalidResetSlot(id, "reset slot materialized during " + op)),
       @RVResetSlot(@None) =>
@@ -766,6 +772,7 @@ mutual {
           @HBigInt(n) => Ok(VInt(n)),
           @HBigNat(n) => Ok(VNat(n)),
           @HString(s) => Ok(VString(s)),
+          @HSimd(sv) => Ok(VSimd(sv)),
           @HSeed(seed) => Ok(VSeed(seed)),
           @HCtor(tag, name, uniqueId, slots) =>
             let @Ok(cirSlots) = rcValsToCirValsAcc(heap, slots, op, [])
@@ -848,6 +855,12 @@ mutual {
         match (backing.val) {
           @RVRef(backingId) => heapAlloc(backing.heap, HReadSlice(backingId)),
           _ => backing
+        },
+      @VSimd(sv) =>
+        match (sv) {
+          @SMask16(_) | @SMask4(_) | @SMask2(_) =>
+            { val = RVMask(sv), heap = heap },
+          _ => heapAlloc(heap, HSimd(sv))
         }
     }
 }
@@ -1862,6 +1875,36 @@ tryEvalPolyArrayOracle = (heap, id, args) =>
             let @Ok(_) = expectRcFin(heap, id, idxVal)
               else! @Err(e) => Err(e) in
             Ok({ val = RVUnit, heap = heap }),
+          _ =>
+            Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
+        }
+      ),
+    "std:vec16u8LoadRead" =>
+      Some(
+        match (args) {
+          @[sliceVal, offVal] =>
+            let @Ok(slice) = expectRcReadSlice(heap, id, sliceVal)
+              else! @Err(e) => Err(e) in
+            let @Ok(off) = expectRcNat(heap, id, offVal)
+              else! @Err(e) => Err(e) in
+            let elemLen = listLenInt(slice.elems) in
+            if off >= 0 && off + 16 <= elemLen then
+              let slice16 = listTakeRcAcc(listDropRc(slice.elems, off), 16, []) in
+              let @Ok(cirElems) = rcValsToCirValsAcc(heap, slice16, id, [])
+                else! @Err(e) => Err(e) in
+              match (evalPureOracle("std:vec16u8FromArray", [VArray(cirElems)])) {
+                @Ok(cirVec) =>
+                  let vecRes = cirValToRcVal(heap, cirVec) in
+                  Ok(
+                    heapAlloc(
+                      vecRes.heap,
+                      HCtor(IntTag(1), Some("Some"), None, [vecRes.val])
+                    )
+                  ),
+                @Err(e) => Err(EvalFailure(e))
+              }
+            else
+              Ok(heapAlloc(heap, HCtor(IntTag(0), Some("None"), None, []))),
           _ =>
             Err(EvalFailure(OracleArityMismatch(id, 2, listLenInt(args))))
         }

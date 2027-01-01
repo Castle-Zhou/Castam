@@ -1630,7 +1630,7 @@ main: () -> Nat = () => n"))))
   (is (null (castam::validate-oracle-inventory)))
   (let* ((env (castam::prelude-oracle-environment))
          (base-ids (mapcar #'car (castam::standard-core-environment))))
-    (is (= 111 (count-if (lambda (entry)
+    (is (= 205 (count-if (lambda (entry)
                           (and (eq (castam::core-definition-kind (cdr entry))
                                    :oracle)
                                (not (member (car entry) base-ids

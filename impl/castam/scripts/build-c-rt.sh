@@ -21,7 +21,7 @@ tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/castam-build-c-rt.XXXXXX")
 trap 'rm -rf "$tmp_dir"' EXIT INT TERM HUP
 
 objs=""
-for src in rc.c bigint.c string.c oracle.c io.c; do
+for src in rc.c bigint.c string.c oracle.c simd.c io.c; do
   obj="$tmp_dir/${src%.c}.o"
   # shellcheck disable=SC2086
   "$cc" $cflags -I"$rt_dir" -c "$rt_dir/$src" -o "$obj"

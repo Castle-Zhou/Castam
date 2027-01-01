@@ -1030,6 +1030,184 @@ static void test_mut_arrays(void) {
   assert(live_after == live_before);
 }
 
+static ctm_val_t simd_view_cb_apply(const ctm_val_t* argv) {
+  ctm_val_t view = argv[0];
+  ctm_val_t loaded = ctm_op_vec16u8LoadRead(view, ctm_make_small_nat(2));
+  assert(ctm_ctor_matches(loaded, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  ctm_val_t v = ctm_ctor_slot(loaded, 0);
+  ctm_val_t pat = ctm_op_vec16u8Splat(ctm_make_small_int(171));
+  ctm_val_t m = ctm_op_vec16u8CmpEq(v, pat);
+  assert(ctm_is_mask(m));
+  assert(ctm_mask_width(m) == 16U);
+  ctm_val_t bm = ctm_op_mask16ToBitmask(m);
+  ctm_val_t oob = ctm_op_vec16u8LoadRead(view, ctm_make_small_nat(5));
+  assert(ctm_ctor_matches(oob, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+  ctm_val_t huge_off = ctm_op_mulNat(ctm_make_small_nat(UINT64_C(1) << 40),
+                                     ctm_make_small_nat(UINT64_C(1) << 40));
+  ctm_val_t huge_oob = ctm_op_vec16u8LoadRead(view, huge_off);
+  assert(ctm_ctor_matches(huge_oob, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+  ctm_dec(huge_oob);
+  ctm_dec(huge_off);
+  ctm_dec(oob);
+  ctm_dec(pat);
+  ctm_dec(loaded);
+  ctm_dec(view);
+  return bm;
+}
+
+static void test_simd(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* Vec16u8 + Mask16 + vec16u8LoadRead via withReadView */
+  ctm_val_t m0 = ctm_op_mutArrayNew(ctm_make_small_nat(20), ctm_make_small_int(0));
+  for (uint32_t i = 0; i < 20U; i++) {
+    int64_t b = (i == 4U || i == 11U || i == 17U) ? 171 : (int64_t)i;
+    m0 = ctm_op_mutArraySet(m0, ctm_make_small_fin(i), ctm_make_small_int(b));
+  }
+  ctm_val_t cb = ctm_alloc_closure(simd_view_cb_apply, 1, 0, NULL);
+  ctm_val_t vr = ctm_op_mutArrayWithReadView(m0, cb);
+  /* Indices 4, 11, 17 relative to offset 2 -> lanes 2, 9, 15 -> bits (1<<2)|(1<<9)|(1<<15) = 33284 */
+  assert(ctm_small_int_val(ctm_proj(vr, 0)) == ((1 << 2) | (1 << 9) | (1 << 15)));
+  ctm_val_t m1 = ctm_proj(vr, 1);
+  ctm_inc(m1, 1);
+  ctm_dec(vr);
+  assert(ctm_op_mutArrayDispose(m1) == CTM_UNIT);
+
+  ctm_val_t v16 = ctm_op_vec16u8Splat(ctm_make_small_int(7));
+  ctm_val_t v16m = ctm_op_vec16u8WithLane(v16, ctm_make_small_fin(3), ctm_make_small_int(255));
+  ctm_val_t m16 = ctm_op_vec16u8CmpLt(v16, v16m);
+  assert(ctm_small_int_val(ctm_op_mask16ToBitmask(m16)) == 8);
+  assert(ctm_op_mask16Any(m16) == CTM_TRUE);
+  assert(ctm_op_mask16All(m16) == CTM_FALSE);
+  ctm_val_t fmt_v16 = ctm_format_value(v16);
+  assert_str_eq(fmt_v16, "#<vec16u8>");
+  ctm_val_t fmt_m16 = ctm_format_value(m16);
+  assert_str_eq(fmt_m16, "#<mask16>");
+  ctm_dec(fmt_m16);
+  ctm_dec(fmt_v16);
+  ctm_dec(v16m);
+  ctm_dec(v16);
+
+  /* Vec4f32: FMA cancellation, NaN/-0.0 min/max, balanced reduceAdd */
+  float eps32 = 1.0f / 8388608.0f;
+  ctm_val_t fa_s = ctm_make_float32(1.0f + eps32);
+  ctm_val_t fb_s = ctm_make_float32(1.0f - eps32);
+  ctm_val_t fc_s = ctm_make_float32(-1.0f);
+  ctm_val_t fa = ctm_op_vec4f32Splat(fa_s);
+  ctm_val_t fb = ctm_op_vec4f32Splat(fb_s);
+  ctm_val_t fc = ctm_op_vec4f32Splat(fc_s);
+  ctm_val_t ffma = ctm_op_vec4f32Fma(fa, fb, fc);
+  ctm_val_t lane0 = ctm_op_vec4f32LaneAt(ffma, ctm_make_small_fin(0));
+  assert(ctm_float32_val(lane0) == -(eps32 * eps32));
+  ctm_dec(lane0);
+  ctm_dec(ffma);
+  ctm_dec(fc);
+  ctm_dec(fb);
+  ctm_dec(fa);
+  ctm_dec(fc_s);
+  ctm_dec(fb_s);
+  ctm_dec(fa_s);
+
+  ctm_val_t f_nan = ctm_make_float32(0.0f / 0.0f);
+  ctm_val_t f_n0 = ctm_make_float32(-0.0f);
+  ctm_val_t f_p0 = ctm_make_float32(0.0f);
+  ctm_val_t f_3 = ctm_make_float32(3.0f);
+  ctm_val_t f_big = ctm_make_float32(16777216.0f);
+  ctm_val_t f_1 = ctm_make_float32(1.0f);
+  ctm_val_t va4 = ctm_op_vec4f32From4(f_nan, f_n0, f_big, f_1);
+  ctm_val_t vb4 = ctm_op_vec4f32From4(f_3, f_p0, f_1, f_1);
+  ctm_val_t vmin = ctm_op_vec4f32Min(va4, vb4);
+  ctm_val_t vmax = ctm_op_vec4f32Max(va4, vb4);
+  ctm_val_t min0 = ctm_op_vec4f32LaneAt(vmin, ctm_make_small_fin(0));
+  ctm_val_t min1 = ctm_op_vec4f32LaneAt(vmin, ctm_make_small_fin(1));
+  ctm_val_t max1 = ctm_op_vec4f32LaneAt(vmax, ctm_make_small_fin(1));
+  assert(ctm_float32_val(min0) == 3.0f);
+  assert(ctm_float32_val(min1) == 0.0f && signbit(ctm_float32_val(min1)));
+  assert(ctm_float32_val(max1) == 0.0f && !signbit(ctm_float32_val(max1)));
+  ctm_val_t red_v = ctm_op_vec4f32From4(f_big, f_1, f_1, f_1);
+  ctm_val_t red_sum = ctm_op_vec4f32ReduceAdd(red_v);
+  assert(ctm_float32_val(red_sum) == 16777218.0f);
+  ctm_dec(red_sum);
+  ctm_dec(red_v);
+  ctm_dec(max1);
+  ctm_dec(min1);
+  ctm_dec(min0);
+  ctm_dec(vmax);
+  ctm_dec(vmin);
+  ctm_dec(vb4);
+  ctm_dec(va4);
+  ctm_dec(f_1);
+  ctm_dec(f_big);
+  ctm_dec(f_3);
+  ctm_dec(f_p0);
+  ctm_dec(f_n0);
+  ctm_dec(f_nan);
+
+  /* Vec2f64: FMA cancellation + Mask2 */
+  double eps64 = 1.0 / 4503599627370496.0;
+  ctm_val_t da = ctm_make_float(1.0 + eps64);
+  ctm_val_t db = ctm_make_float(1.0 - eps64);
+  ctm_val_t dc = ctm_make_float(-1.0);
+  ctm_val_t d2a = ctm_op_vec2f64From2(da, dc);
+  ctm_val_t d2b = ctm_op_vec2f64From2(db, dc);
+  ctm_val_t d2c = ctm_op_vec2f64From2(dc, dc);
+  ctm_val_t d2fma = ctm_op_vec2f64Fma(d2a, d2b, d2c);
+  ctm_val_t d2l0 = ctm_op_vec2f64LaneAt(d2fma, ctm_make_small_fin(0));
+  ctm_val_t d2l1 = ctm_op_vec2f64LaneAt(d2fma, ctm_make_small_fin(1));
+  assert(ctm_float_val(d2l0) == -(eps64 * eps64));
+  assert(ctm_float_val(d2l1) == 0.0);
+  ctm_dec(d2l1);
+  ctm_dec(d2l0);
+  ctm_dec(d2fma);
+  ctm_dec(d2c);
+  ctm_dec(d2b);
+  ctm_dec(d2a);
+  ctm_dec(dc);
+  ctm_dec(db);
+  ctm_dec(da);
+
+  /* Vec4i32 & Vec4u32 wrapping arithmetic */
+  ctm_val_t ivA = ctm_op_vec4i32From4(
+      ctm_make_small_int(2147483647), ctm_make_small_int(-2147483648),
+      ctm_make_small_int(-1), ctm_make_small_int(100000));
+  ctm_val_t ivB = ctm_op_vec4i32From4(
+      ctm_make_small_int(1), ctm_make_small_int(1),
+      ctm_make_small_int(0), ctm_make_small_int(100000));
+  ctm_val_t ivAdd = ctm_op_vec4i32Add(ivA, ivB);
+  ctm_val_t ivSub = ctm_op_vec4i32Sub(ivA, ivB);
+  ctm_val_t ivMul = ctm_op_vec4i32Mul(ivA, ivB);
+  ctm_val_t ivLt = ctm_op_vec4i32CmpLt(ivA, ivB);
+  assert(ctm_small_int_val(ctm_op_vec4i32LaneAt(ivAdd, ctm_make_small_fin(0))) == -2147483648LL);
+  assert(ctm_small_int_val(ctm_op_vec4i32LaneAt(ivSub, ctm_make_small_fin(1))) == 2147483647LL);
+  assert(ctm_small_int_val(ctm_op_vec4i32LaneAt(ivMul, ctm_make_small_fin(3))) == 1410065408LL);
+  assert(ctm_small_int_val(ctm_op_mask4ToBitmask(ivLt)) == 6LL);
+  ctm_dec(ivMul);
+  ctm_dec(ivSub);
+  ctm_dec(ivAdd);
+  ctm_dec(ivB);
+  ctm_dec(ivA);
+
+  ctm_val_t uvA = ctm_op_vec4u32From4(
+      ctm_make_small_int(4294967295LL), ctm_make_small_int(0),
+      ctm_make_small_int(4294967295LL), ctm_make_small_int(100000));
+  ctm_val_t uvB = ctm_op_vec4u32From4(
+      ctm_make_small_int(1), ctm_make_small_int(1),
+      ctm_make_small_int(0), ctm_make_small_int(100000));
+  ctm_val_t uvAdd = ctm_op_vec4u32Add(uvA, uvB);
+  ctm_val_t uvSub = ctm_op_vec4u32Sub(uvA, uvB);
+  ctm_val_t uvLt = ctm_op_vec4u32CmpLt(uvA, uvB);
+  assert(ctm_small_int_val(ctm_op_vec4u32LaneAt(uvAdd, ctm_make_small_fin(0))) == 0LL);
+  assert(ctm_small_int_val(ctm_op_vec4u32LaneAt(uvSub, ctm_make_small_fin(1))) == 4294967295LL);
+  assert(ctm_small_int_val(ctm_op_mask4ToBitmask(uvLt)) == 2LL);
+  ctm_dec(uvSub);
+  ctm_dec(uvAdd);
+  ctm_dec(uvB);
+  ctm_dec(uvA);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 static void test_io_and_release(void) {
   char* fake_argv[] = { "test_rt", "arg1", "arg2" };
   ctm_runtime_init(3, fake_argv);
@@ -1198,6 +1376,7 @@ int main(void) {
   test_closures_trampoline_globals();
   test_arrays();
   test_mut_arrays();
+  test_simd();
   test_io_and_release();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);

@@ -174,6 +174,7 @@ void ctm_free_obj(ctm_obj_t* obj) {
       case CTM_OBJ_BIGNAT:
       case CTM_OBJ_FLOAT:
       case CTM_OBJ_SEED:
+      case CTM_OBJ_SIMD:
       case CTM_OBJ_SLOT_TOKEN:
         break;
       default:

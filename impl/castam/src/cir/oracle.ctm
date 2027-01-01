@@ -6,6 +6,7 @@ Chars = import("std:char")
 Seeds = import("std:seed")
 Maps = import("std:map")
 Sets = import("std:set")
+import("std:simd")
 import("std:bits")
 import impl "std:bits"
 @{ CtorTag } = import("erased/ast")
@@ -112,6 +113,28 @@ impl Eq(HandleKind) = {
   eq = eqHandleKind
 }
 
+SimdVal = choice {
+  SVec16u8(Vec16u8),
+  SMask16(Mask16),
+  SVec4f32(Vec4f32),
+  SMask4(Mask4),
+  SVec2f64(Vec2f64),
+  SMask2(Mask2),
+  SVec4i32(Vec4i32),
+  SVec4u32(Vec4u32)
+}
+
+showSimdVal: SimdVal -> String
+showSimdVal =
+  @SVec16u8(_) => "#<vec16u8>"
+  <| @SMask16(_) => "#<mask16>"
+  <| @SVec4f32(_) => "#<vec4f32>"
+  <| @SMask4(_) => "#<mask4>"
+  <| @SVec2f64(_) => "#<vec2f64>"
+  <| @SMask2(_) => "#<mask2>"
+  <| @SVec4i32(_) => "#<vec4i32>"
+  <| @SVec4u32(_) => "#<vec4u32>"
+
 CirVal <- choice {
   VUnit,
   VBool(Bool),
@@ -133,6 +156,7 @@ CirVal <- choice {
   VArray(List(CirVal)),
   VMutArray(List(CirVal)),
   VReadSlice(List(CirVal)),
+  VSimd(SimdVal),
   VHandle(HandleKind)
 }
 
@@ -166,6 +190,7 @@ showCirVal <-
     "MutArray([" + Strings.join(map(elems, showCirVal), ", ") + "])"
   <| @VReadSlice(elems) =>
     "ReadSlice([" + Strings.join(map(elems, showCirVal), ", ") + "])"
+  <| @VSimd(sv) => showSimdVal(sv)
   <| @VHandle(kind) => "<handle " + show(kind) + ">"
 
 impl Show(CirVal) = {
@@ -469,6 +494,96 @@ fixedBitOracleIds = append(
   ["std:sarInt8", "std:sarInt16", "std:sarInt32", "std:sarInt64"]
 )
 
+simdOracleIds: List(String)
+simdOracleIds = [
+  "std:vec16u8Splat",
+  "std:vec16u8FromArray",
+  "std:vec16u8LoadRead",
+  "std:vec16u8LaneAt",
+  "std:vec16u8WithLane",
+  "std:vec16u8CmpEq",
+  "std:vec16u8CmpLt",
+  "std:vec16u8BitAnd",
+  "std:vec16u8BitOr",
+  "std:vec16u8BitXor",
+  "std:vec16u8Select",
+  "std:mask16ToBitmask",
+  "std:mask16Any",
+  "std:mask16All",
+  "std:vec4f32Splat",
+  "std:vec4f32From4",
+  "std:vec4f32LaneAt",
+  "std:vec4f32WithLane",
+  "std:vec4f32Add",
+  "std:vec4f32Sub",
+  "std:vec4f32Mul",
+  "std:vec4f32Div",
+  "std:vec4f32Sqrt",
+  "std:vec4f32Abs",
+  "std:vec4f32Neg",
+  "std:vec4f32Min",
+  "std:vec4f32Max",
+  "std:vec4f32Fma",
+  "std:vec4f32ReduceAdd",
+  "std:vec4f32CmpEq",
+  "std:vec4f32CmpLt",
+  "std:vec4f32CmpLe",
+  "std:vec4f32Select",
+  "std:mask4ToBitmask",
+  "std:mask4Any",
+  "std:mask4All",
+  "std:vec2f64Splat",
+  "std:vec2f64From2",
+  "std:vec2f64LaneAt",
+  "std:vec2f64WithLane",
+  "std:vec2f64Add",
+  "std:vec2f64Sub",
+  "std:vec2f64Mul",
+  "std:vec2f64Div",
+  "std:vec2f64Sqrt",
+  "std:vec2f64Abs",
+  "std:vec2f64Neg",
+  "std:vec2f64Min",
+  "std:vec2f64Max",
+  "std:vec2f64Fma",
+  "std:vec2f64ReduceAdd",
+  "std:vec2f64CmpEq",
+  "std:vec2f64CmpLt",
+  "std:vec2f64CmpLe",
+  "std:vec2f64Select",
+  "std:mask2ToBitmask",
+  "std:mask2Any",
+  "std:mask2All",
+  "std:vec4i32Splat",
+  "std:vec4i32From4",
+  "std:vec4i32LaneAt",
+  "std:vec4i32WithLane",
+  "std:vec4i32Add",
+  "std:vec4i32Sub",
+  "std:vec4i32Mul",
+  "std:vec4i32BitAnd",
+  "std:vec4i32BitOr",
+  "std:vec4i32BitXor",
+  "std:vec4i32CmpEq",
+  "std:vec4i32CmpLt",
+  "std:vec4i32Select",
+  "std:vec4i32ReduceAdd",
+  "std:vec4u32Splat",
+  "std:vec4u32From4",
+  "std:vec4u32LaneAt",
+  "std:vec4u32WithLane",
+  "std:vec4u32Add",
+  "std:vec4u32Sub",
+  "std:vec4u32Mul",
+  "std:vec4u32BitAnd",
+  "std:vec4u32BitOr",
+  "std:vec4u32BitXor",
+  "std:vec4u32CmpEq",
+  "std:vec4u32CmpLt",
+  "std:vec4u32Select",
+  "std:vec4u32ReduceAdd"
+]
+
 pureOracleIds: List(String)
 pureOracleIds = append(
   [
@@ -651,7 +766,7 @@ pureOracleIds = append(
     "std:isOdd",
     "std:pred"
   ],
-  fixedBitOracleIds
+  append(fixedBitOracleIds, simdOracleIds)
 )
 
 containsString: (List(String), String) -> Bool
@@ -1900,6 +2015,654 @@ evalNatArraySeedOracle = (id, args) =>
     _ => None
   }
 
+expectSimd16u8: (String, CirVal) -> Result(Vec16u8, EvalError)
+expectSimd16u8 = (id, v) =>
+  match (v) {
+    @VSimd(@SVec16u8(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Vec16u8"))
+  }
+
+expectMask16: (String, CirVal) -> Result(Mask16, EvalError)
+expectMask16 = (id, v) =>
+  match (v) {
+    @VSimd(@SMask16(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Mask16"))
+  }
+
+expectSimd4f32: (String, CirVal) -> Result(Vec4f32, EvalError)
+expectSimd4f32 = (id, v) =>
+  match (v) {
+    @VSimd(@SVec4f32(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Vec4f32"))
+  }
+
+expectMask4: (String, CirVal) -> Result(Mask4, EvalError)
+expectMask4 = (id, v) =>
+  match (v) {
+    @VSimd(@SMask4(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Mask4"))
+  }
+
+expectSimd2f64: (String, CirVal) -> Result(Vec2f64, EvalError)
+expectSimd2f64 = (id, v) =>
+  match (v) {
+    @VSimd(@SVec2f64(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Vec2f64"))
+  }
+
+expectMask2: (String, CirVal) -> Result(Mask2, EvalError)
+expectMask2 = (id, v) =>
+  match (v) {
+    @VSimd(@SMask2(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Mask2"))
+  }
+
+expectSimd4i32: (String, CirVal) -> Result(Vec4i32, EvalError)
+expectSimd4i32 = (id, v) =>
+  match (v) {
+    @VSimd(@SVec4i32(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Vec4i32"))
+  }
+
+expectSimd4u32: (String, CirVal) -> Result(Vec4u32, EvalError)
+expectSimd4u32 = (id, v) =>
+  match (v) {
+    @VSimd(@SVec4u32(x)) => Ok(x),
+    _ => Err(OracleTypeError(id, "expected Vec4u32"))
+  }
+
+fillVec16u8FromList: (String, List(CirVal), Int, Vec16u8) ->
+  Result(Vec16u8, EvalError)
+fillVec16u8FromList <- (id, elems, idx, acc) =>
+  if idx == 16 then
+    match (elems) {
+      @[] => Ok(acc),
+      _ => Err(InvalidArgument(id, "expected 16 UInt8 elements"))
+    }
+  else
+    match (elems) {
+      @[] => Err(InvalidArgument(id, "expected 16 UInt8 elements")),
+      @[hd, ...tl] =>
+        let @Ok(n) = expectInt(id, hd) else! @Err(e) => Err(e) in
+        let @Some(fi) = integerToFin(idx, 16 as Nat)
+          else Err(IndexOutOfBounds(id, idx)) in
+        fillVec16u8FromList(
+          id,
+          tl,
+          idx + 1,
+          vec16u8WithLane(acc, fi, cast<Int, UInt8>(n))
+        )
+    }
+
+buildVec16u8FromList: (String, List(CirVal)) -> Result(Vec16u8, EvalError)
+buildVec16u8FromList = (id, elems) =>
+  fillVec16u8FromList(id, elems, 0, vec16u8Splat(cast<Int, UInt8>(0)))
+
+simdU8_1: (String, List(CirVal), Vec16u8 -> Vec16u8) ->
+  Result(CirVal, EvalError)
+simdU8_1 = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd16u8(id, x) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec16u8(f(v))))
+
+simdU8_2: (
+  String,
+  List(CirVal),
+  (Vec16u8, Vec16u8) -> Vec16u8
+) -> Result(CirVal, EvalError)
+simdU8_2 = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd16u8(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd16u8(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec16u8(f(a, b))))
+
+simdU8_cmp: (
+  String,
+  List(CirVal),
+  (Vec16u8, Vec16u8) -> Mask16
+) -> Result(CirVal, EvalError)
+simdU8_cmp = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd16u8(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd16u8(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SMask16(f(a, b))))
+
+simdF32_1: (String, List(CirVal), Vec4f32 -> Vec4f32) ->
+  Result(CirVal, EvalError)
+simdF32_1 = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4f32(id, x) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4f32(f(v))))
+
+simdF32_2: (
+  String,
+  List(CirVal),
+  (Vec4f32, Vec4f32) -> Vec4f32
+) -> Result(CirVal, EvalError)
+simdF32_2 = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4f32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4f32(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4f32(f(a, b))))
+
+simdF32_cmp: (
+  String,
+  List(CirVal),
+  (Vec4f32, Vec4f32) -> Mask4
+) -> Result(CirVal, EvalError)
+simdF32_cmp = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4f32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4f32(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SMask4(f(a, b))))
+
+simdF64_1: (String, List(CirVal), Vec2f64 -> Vec2f64) ->
+  Result(CirVal, EvalError)
+simdF64_1 = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd2f64(id, x) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec2f64(f(v))))
+
+simdF64_2: (
+  String,
+  List(CirVal),
+  (Vec2f64, Vec2f64) -> Vec2f64
+) -> Result(CirVal, EvalError)
+simdF64_2 = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd2f64(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd2f64(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec2f64(f(a, b))))
+
+simdF64_cmp: (
+  String,
+  List(CirVal),
+  (Vec2f64, Vec2f64) -> Mask2
+) -> Result(CirVal, EvalError)
+simdF64_cmp = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd2f64(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd2f64(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SMask2(f(a, b))))
+
+simdI32_2: (
+  String,
+  List(CirVal),
+  (Vec4i32, Vec4i32) -> Vec4i32
+) -> Result(CirVal, EvalError)
+simdI32_2 = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4i32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4i32(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4i32(f(a, b))))
+
+simdI32_cmp: (
+  String,
+  List(CirVal),
+  (Vec4i32, Vec4i32) -> Mask4
+) -> Result(CirVal, EvalError)
+simdI32_cmp = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4i32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4i32(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SMask4(f(a, b))))
+
+simdU32_2: (
+  String,
+  List(CirVal),
+  (Vec4u32, Vec4u32) -> Vec4u32
+) -> Result(CirVal, EvalError)
+simdU32_2 = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4u32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4u32(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4u32(f(a, b))))
+
+simdU32_cmp: (
+  String,
+  List(CirVal),
+  (Vec4u32, Vec4u32) -> Mask4
+) -> Result(CirVal, EvalError)
+simdU32_cmp = (id, args, f) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4u32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4u32(id, p.b) else! @Err(e) => Err(e) in
+  Ok(VSimd(SMask4(f(a, b))))
+
+opVec16u8FromArray: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec16u8FromArray = (id, args) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(elems) = expectArray(id, x) else! @Err(e) => Err(e) in
+  let @Ok(v) = buildVec16u8FromList(id, elems) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec16u8(v)))
+
+opVec16u8LoadRead: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec16u8LoadRead = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(elems) = expectReadSlice(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(off) = expectNat(id, p.b) else! @Err(e) => Err(e) in
+  let n = listLengthInt(elems) in
+  if off >= 0 && off + 16 <= n then
+    let slice16 = listTakeAcc(listDrop(elems, off), 16, []) in
+    let @Ok(v) = buildVec16u8FromList(id, slice16) else! @Err(e) => Err(e) in
+    Ok(maybeToCirVal(Some(VSimd(SVec16u8(v)))))
+  else
+    Ok(maybeToCirVal(None))
+
+opVec16u8LaneAt: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec16u8LaneAt = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd16u8(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 16 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VInt(cast<UInt8, Int>(vec16u8LaneAt(v, fi))))
+
+opVec16u8WithLane: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec16u8WithLane = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd16u8(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(n) = expectInt(id, t.c) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 16 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VSimd(SVec16u8(vec16u8WithLane(v, fi, cast<Int, UInt8>(n)))))
+
+opVec16u8Select: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec16u8Select = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask16(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd16u8(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd16u8(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec16u8(vec16u8Select(m, a, b))))
+
+opMask16: (String, List(CirVal), Mask16 -> CirVal) ->
+  Result(CirVal, EvalError)
+opMask16 = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask16(id, x) else! @Err(e) => Err(e) in
+  Ok(f(m))
+
+opMask4: (String, List(CirVal), Mask4 -> CirVal) ->
+  Result(CirVal, EvalError)
+opMask4 = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask4(id, x) else! @Err(e) => Err(e) in
+  Ok(f(m))
+
+opMask2: (String, List(CirVal), Mask2 -> CirVal) ->
+  Result(CirVal, EvalError)
+opMask2 = (id, args, f) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask2(id, x) else! @Err(e) => Err(e) in
+  Ok(f(m))
+
+evalSimd16u8Oracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalSimd16u8Oracle = (id, args) =>
+  match (id) {
+    "std:vec16u8Splat" =>
+      Some(
+        int1Op(id, args, n => Ok(VSimd(SVec16u8(vec16u8Splat(cast<Int, UInt8>(n))))))
+      ),
+    "std:vec16u8FromArray" => Some(opVec16u8FromArray(id, args)),
+    "std:vec16u8LoadRead" => Some(opVec16u8LoadRead(id, args)),
+    "std:vec16u8LaneAt" => Some(opVec16u8LaneAt(id, args)),
+    "std:vec16u8WithLane" => Some(opVec16u8WithLane(id, args)),
+    "std:vec16u8CmpEq" => Some(simdU8_cmp(id, args, vec16u8CmpEq)),
+    "std:vec16u8CmpLt" => Some(simdU8_cmp(id, args, vec16u8CmpLt)),
+    "std:vec16u8BitAnd" => Some(simdU8_2(id, args, vec16u8BitAnd)),
+    "std:vec16u8BitOr" => Some(simdU8_2(id, args, vec16u8BitOr)),
+    "std:vec16u8BitXor" => Some(simdU8_2(id, args, vec16u8BitXor)),
+    "std:vec16u8Select" => Some(opVec16u8Select(id, args)),
+    "std:mask16ToBitmask" =>
+      Some(opMask16(id, args, m => VInt(cast<UInt32, Int>(mask16ToBitmask(m))))),
+    "std:mask16Any" => Some(opMask16(id, args, m => VBool(mask16Any(m)))),
+    "std:mask16All" => Some(opMask16(id, args, m => VBool(mask16All(m)))),
+    _ => None
+  }
+
+opVec4f32From4: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4f32From4 = (id, args) =>
+  let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectFloat(id, q.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectFloat(id, q.b) else! @Err(e) => Err(e) in
+  let @Ok(c) = expectFloat(id, q.c) else! @Err(e) => Err(e) in
+  let @Ok(d) = expectFloat(id, q.d) else! @Err(e) => Err(e) in
+  Ok(
+    VSimd(
+      SVec4f32(
+        vec4f32From4(
+          cast<Float, Float32>(a),
+          cast<Float, Float32>(b),
+          cast<Float, Float32>(c),
+          cast<Float, Float32>(d)
+        )
+      )
+    )
+  )
+
+opVec4f32LaneAt: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4f32LaneAt = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4f32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 4 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VFloat(cast<Float32, Float>(vec4f32LaneAt(v, fi))))
+
+opVec4f32WithLane: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4f32WithLane = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4f32(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(f) = expectFloat(id, t.c) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 4 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VSimd(SVec4f32(vec4f32WithLane(v, fi, cast<Float, Float32>(f)))))
+
+opVec4f32Fma: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4f32Fma = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4f32(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4f32(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(c) = expectSimd4f32(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4f32(vec4f32Fma(a, b, c))))
+
+opVec4f32ReduceAdd: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4f32ReduceAdd = (id, args) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4f32(id, x) else! @Err(e) => Err(e) in
+  Ok(VFloat(cast<Float32, Float>(vec4f32ReduceAdd(v))))
+
+opVec4f32Select: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4f32Select = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask4(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4f32(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4f32(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4f32(vec4f32Select(m, a, b))))
+
+evalSimd4f32Oracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalSimd4f32Oracle = (id, args) =>
+  match (id) {
+    "std:vec4f32Splat" =>
+      Some(
+        float1Op(
+          id,
+          args,
+          f => Ok(VSimd(SVec4f32(vec4f32Splat(cast<Float, Float32>(f)))))
+        )
+      ),
+    "std:vec4f32From4" => Some(opVec4f32From4(id, args)),
+    "std:vec4f32LaneAt" => Some(opVec4f32LaneAt(id, args)),
+    "std:vec4f32WithLane" => Some(opVec4f32WithLane(id, args)),
+    "std:vec4f32Add" => Some(simdF32_2(id, args, vec4f32Add)),
+    "std:vec4f32Sub" => Some(simdF32_2(id, args, vec4f32Sub)),
+    "std:vec4f32Mul" => Some(simdF32_2(id, args, vec4f32Mul)),
+    "std:vec4f32Div" => Some(simdF32_2(id, args, vec4f32Div)),
+    "std:vec4f32Sqrt" => Some(simdF32_1(id, args, vec4f32Sqrt)),
+    "std:vec4f32Abs" => Some(simdF32_1(id, args, vec4f32Abs)),
+    "std:vec4f32Neg" => Some(simdF32_1(id, args, vec4f32Neg)),
+    "std:vec4f32Min" => Some(simdF32_2(id, args, vec4f32Min)),
+    "std:vec4f32Max" => Some(simdF32_2(id, args, vec4f32Max)),
+    "std:vec4f32Fma" => Some(opVec4f32Fma(id, args)),
+    "std:vec4f32ReduceAdd" => Some(opVec4f32ReduceAdd(id, args)),
+    "std:vec4f32CmpEq" => Some(simdF32_cmp(id, args, vec4f32CmpEq)),
+    "std:vec4f32CmpLt" => Some(simdF32_cmp(id, args, vec4f32CmpLt)),
+    "std:vec4f32CmpLe" => Some(simdF32_cmp(id, args, vec4f32CmpLe)),
+    "std:vec4f32Select" => Some(opVec4f32Select(id, args)),
+    "std:mask4ToBitmask" =>
+      Some(opMask4(id, args, m => VInt(cast<UInt32, Int>(mask4ToBitmask(m))))),
+    "std:mask4Any" => Some(opMask4(id, args, m => VBool(mask4Any(m)))),
+    "std:mask4All" => Some(opMask4(id, args, m => VBool(mask4All(m)))),
+    _ => None
+  }
+
+opVec2f64LaneAt: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec2f64LaneAt = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd2f64(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 2 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VFloat(vec2f64LaneAt(v, fi)))
+
+opVec2f64WithLane: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec2f64WithLane = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd2f64(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(f) = expectFloat(id, t.c) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 2 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VSimd(SVec2f64(vec2f64WithLane(v, fi, f))))
+
+opVec2f64Fma: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec2f64Fma = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd2f64(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd2f64(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(c) = expectSimd2f64(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec2f64(vec2f64Fma(a, b, c))))
+
+opVec2f64ReduceAdd: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec2f64ReduceAdd = (id, args) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd2f64(id, x) else! @Err(e) => Err(e) in
+  Ok(VFloat(vec2f64ReduceAdd(v)))
+
+opVec2f64Select: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec2f64Select = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask2(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd2f64(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd2f64(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec2f64(vec2f64Select(m, a, b))))
+
+evalSimd2f64Oracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalSimd2f64Oracle = (id, args) =>
+  match (id) {
+    "std:vec2f64Splat" =>
+      Some(float1Op(id, args, f => Ok(VSimd(SVec2f64(vec2f64Splat(f)))))),
+    "std:vec2f64From2" =>
+      Some(
+        float2Op(id, args, (a, b) => Ok(VSimd(SVec2f64(vec2f64From2(a, b)))))
+      ),
+    "std:vec2f64LaneAt" => Some(opVec2f64LaneAt(id, args)),
+    "std:vec2f64WithLane" => Some(opVec2f64WithLane(id, args)),
+    "std:vec2f64Add" => Some(simdF64_2(id, args, vec2f64Add)),
+    "std:vec2f64Sub" => Some(simdF64_2(id, args, vec2f64Sub)),
+    "std:vec2f64Mul" => Some(simdF64_2(id, args, vec2f64Mul)),
+    "std:vec2f64Div" => Some(simdF64_2(id, args, vec2f64Div)),
+    "std:vec2f64Sqrt" => Some(simdF64_1(id, args, vec2f64Sqrt)),
+    "std:vec2f64Abs" => Some(simdF64_1(id, args, vec2f64Abs)),
+    "std:vec2f64Neg" => Some(simdF64_1(id, args, vec2f64Neg)),
+    "std:vec2f64Min" => Some(simdF64_2(id, args, vec2f64Min)),
+    "std:vec2f64Max" => Some(simdF64_2(id, args, vec2f64Max)),
+    "std:vec2f64Fma" => Some(opVec2f64Fma(id, args)),
+    "std:vec2f64ReduceAdd" => Some(opVec2f64ReduceAdd(id, args)),
+    "std:vec2f64CmpEq" => Some(simdF64_cmp(id, args, vec2f64CmpEq)),
+    "std:vec2f64CmpLt" => Some(simdF64_cmp(id, args, vec2f64CmpLt)),
+    "std:vec2f64CmpLe" => Some(simdF64_cmp(id, args, vec2f64CmpLe)),
+    "std:vec2f64Select" => Some(opVec2f64Select(id, args)),
+    "std:mask2ToBitmask" =>
+      Some(opMask2(id, args, m => VInt(cast<UInt32, Int>(mask2ToBitmask(m))))),
+    "std:mask2Any" => Some(opMask2(id, args, m => VBool(mask2Any(m)))),
+    "std:mask2All" => Some(opMask2(id, args, m => VBool(mask2All(m)))),
+    _ => None
+  }
+
+opVec4i32From4: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4i32From4 = (id, args) =>
+  let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectInt(id, q.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectInt(id, q.b) else! @Err(e) => Err(e) in
+  let @Ok(c) = expectInt(id, q.c) else! @Err(e) => Err(e) in
+  let @Ok(d) = expectInt(id, q.d) else! @Err(e) => Err(e) in
+  Ok(
+    VSimd(
+      SVec4i32(
+        vec4i32From4(
+          cast<Int, Int32>(a),
+          cast<Int, Int32>(b),
+          cast<Int, Int32>(c),
+          cast<Int, Int32>(d)
+        )
+      )
+    )
+  )
+
+opVec4i32LaneAt: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4i32LaneAt = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4i32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 4 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VInt(cast<Int32, Int>(vec4i32LaneAt(v, fi))))
+
+opVec4i32WithLane: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4i32WithLane = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4i32(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(n) = expectInt(id, t.c) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 4 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VSimd(SVec4i32(vec4i32WithLane(v, fi, cast<Int, Int32>(n)))))
+
+opVec4i32Select: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4i32Select = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask4(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4i32(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4i32(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4i32(vec4i32Select(m, a, b))))
+
+opVec4i32ReduceAdd: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4i32ReduceAdd = (id, args) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4i32(id, x) else! @Err(e) => Err(e) in
+  Ok(VInt(cast<Int32, Int>(vec4i32ReduceAdd(v))))
+
+evalSimd4i32Oracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalSimd4i32Oracle = (id, args) =>
+  match (id) {
+    "std:vec4i32Splat" =>
+      Some(
+        int1Op(id, args, n => Ok(VSimd(SVec4i32(vec4i32Splat(cast<Int, Int32>(n))))))
+      ),
+    "std:vec4i32From4" => Some(opVec4i32From4(id, args)),
+    "std:vec4i32LaneAt" => Some(opVec4i32LaneAt(id, args)),
+    "std:vec4i32WithLane" => Some(opVec4i32WithLane(id, args)),
+    "std:vec4i32Add" => Some(simdI32_2(id, args, vec4i32Add)),
+    "std:vec4i32Sub" => Some(simdI32_2(id, args, vec4i32Sub)),
+    "std:vec4i32Mul" => Some(simdI32_2(id, args, vec4i32Mul)),
+    "std:vec4i32BitAnd" => Some(simdI32_2(id, args, vec4i32BitAnd)),
+    "std:vec4i32BitOr" => Some(simdI32_2(id, args, vec4i32BitOr)),
+    "std:vec4i32BitXor" => Some(simdI32_2(id, args, vec4i32BitXor)),
+    "std:vec4i32CmpEq" => Some(simdI32_cmp(id, args, vec4i32CmpEq)),
+    "std:vec4i32CmpLt" => Some(simdI32_cmp(id, args, vec4i32CmpLt)),
+    "std:vec4i32Select" => Some(opVec4i32Select(id, args)),
+    "std:vec4i32ReduceAdd" => Some(opVec4i32ReduceAdd(id, args)),
+    _ => None
+  }
+
+opVec4u32From4: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4u32From4 = (id, args) =>
+  let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectInt(id, q.a) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectInt(id, q.b) else! @Err(e) => Err(e) in
+  let @Ok(c) = expectInt(id, q.c) else! @Err(e) => Err(e) in
+  let @Ok(d) = expectInt(id, q.d) else! @Err(e) => Err(e) in
+  Ok(
+    VSimd(
+      SVec4u32(
+        vec4u32From4(
+          cast<Int, UInt32>(a),
+          cast<Int, UInt32>(b),
+          cast<Int, UInt32>(c),
+          cast<Int, UInt32>(d)
+        )
+      )
+    )
+  )
+
+opVec4u32LaneAt: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4u32LaneAt = (id, args) =>
+  let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4u32(id, p.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 4 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VInt(cast<UInt32, Int>(vec4u32LaneAt(v, fi))))
+
+opVec4u32WithLane: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4u32WithLane = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4u32(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(n) = expectInt(id, t.c) else! @Err(e) => Err(e) in
+  let @Some(fi) = integerToFin(idx, 4 as Nat)
+    else Err(IndexOutOfBounds(id, idx)) in
+  Ok(VSimd(SVec4u32(vec4u32WithLane(v, fi, cast<Int, UInt32>(n)))))
+
+opVec4u32Select: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4u32Select = (id, args) =>
+  let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+  let @Ok(m) = expectMask4(id, t.a) else! @Err(e) => Err(e) in
+  let @Ok(a) = expectSimd4u32(id, t.b) else! @Err(e) => Err(e) in
+  let @Ok(b) = expectSimd4u32(id, t.c) else! @Err(e) => Err(e) in
+  Ok(VSimd(SVec4u32(vec4u32Select(m, a, b))))
+
+opVec4u32ReduceAdd: (String, List(CirVal)) -> Result(CirVal, EvalError)
+opVec4u32ReduceAdd = (id, args) =>
+  let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
+  let @Ok(v) = expectSimd4u32(id, x) else! @Err(e) => Err(e) in
+  Ok(VInt(cast<UInt32, Int>(vec4u32ReduceAdd(v))))
+
+evalSimd4u32Oracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalSimd4u32Oracle = (id, args) =>
+  match (id) {
+    "std:vec4u32Splat" =>
+      Some(
+        int1Op(id, args, n => Ok(VSimd(SVec4u32(vec4u32Splat(cast<Int, UInt32>(n))))))
+      ),
+    "std:vec4u32From4" => Some(opVec4u32From4(id, args)),
+    "std:vec4u32LaneAt" => Some(opVec4u32LaneAt(id, args)),
+    "std:vec4u32WithLane" => Some(opVec4u32WithLane(id, args)),
+    "std:vec4u32Add" => Some(simdU32_2(id, args, vec4u32Add)),
+    "std:vec4u32Sub" => Some(simdU32_2(id, args, vec4u32Sub)),
+    "std:vec4u32Mul" => Some(simdU32_2(id, args, vec4u32Mul)),
+    "std:vec4u32BitAnd" => Some(simdU32_2(id, args, vec4u32BitAnd)),
+    "std:vec4u32BitOr" => Some(simdU32_2(id, args, vec4u32BitOr)),
+    "std:vec4u32BitXor" => Some(simdU32_2(id, args, vec4u32BitXor)),
+    "std:vec4u32CmpEq" => Some(simdU32_cmp(id, args, vec4u32CmpEq)),
+    "std:vec4u32CmpLt" => Some(simdU32_cmp(id, args, vec4u32CmpLt)),
+    "std:vec4u32Select" => Some(opVec4u32Select(id, args)),
+    "std:vec4u32ReduceAdd" => Some(opVec4u32ReduceAdd(id, args)),
+    _ => None
+  }
+
+evalSimdOracle: (String, List(CirVal)) -> Maybe(Result(CirVal, EvalError))
+evalSimdOracle = (id, args) =>
+  match (evalSimd16u8Oracle(id, args)) {
+    @Some(res) => Some(res),
+    @None =>
+      match (evalSimd4f32Oracle(id, args)) {
+        @Some(res) => Some(res),
+        @None =>
+          match (evalSimd2f64Oracle(id, args)) {
+            @Some(res) => Some(res),
+            @None =>
+              match (evalSimd4i32Oracle(id, args)) {
+                @Some(res) => Some(res),
+                @None => evalSimd4u32Oracle(id, args)
+              }
+          }
+      }
+  }
+
 evalPureOracle: (String, List(CirVal)) -> Result(CirVal, EvalError)
 evalPureOracle = (id, args) =>
   if isConcurrencyOracle(id) then
@@ -1919,7 +2682,11 @@ evalPureOracle = (id, args) =>
                   @None =>
                     match (evalNatArraySeedOracle(id, args)) {
                       @Some(res) => res,
-                      @None => Err(UnknownOracle(id))
+                      @None =>
+                        match (evalSimdOracle(id, args)) {
+                          @Some(res) => res,
+                          @None => Err(UnknownOracle(id))
+                        }
                     }
                 }
             }
@@ -3241,6 +4008,7 @@ evalEffectOracleReal = (id, args, state) =>
 
 export {
   HandleKind,
+  SimdVal,
   CirVal,
   EvalError,
   VirtualIoState,
