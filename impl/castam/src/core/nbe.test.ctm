@@ -1,0 +1,1089 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+M = import("std:map")
+import impl "frontend/span"
+@{
+  equalTypeId,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  listLenInt,
+  makeBinder,
+  makeKey,
+  makeEqualTypeApplication
+} = import("core/ast")
+import impl "core/ast"
+@{ standardCoreEnv } = import("core/builtins")
+@{
+  MetaStatus,
+  SemLevel,
+  SemVal,
+  MetaEntry,
+  EvalCtx,
+  makeEvalCtx,
+  evalCtxRegisterDef,
+  evalCtxInsertMeta,
+  evalCtxSolveMeta,
+  makeSemNeutralVar,
+  makeSemNeutralGlobal
+} = import("core/value")
+import impl "core/value"
+@{
+  LevelOrder,
+  ConvertReason,
+  UnifyStatus,
+  RefineEntry,
+  forceSem,
+  applySem,
+  evalCore,
+  evalLevel,
+  levelEqual,
+  levelLeq,
+  readbackValue,
+  readbackEta,
+  normalizeCore,
+  convertValue,
+  convertType,
+  convertCanonical,
+  typeCompat,
+  substSem,
+  reversibleUnify,
+  refineContext,
+  extractFamilyCaseSchemas,
+  familyCaseBranchPlan,
+  familyCaseUnifyBranch,
+  caseAlternativeIndexValues
+} = import("core/nbe")
+import impl "core/nbe"
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+strTy: CoreTerm = Global("std:String", None)
+
+natTy: CoreTerm = Global("std:Nat", None)
+
+mkBinder: (String, CoreTerm) -> Binder
+mkBinder = (name, ty) =>
+  makeBinder(Some(name), ty, Default, Explicit, NoneRole, None)
+
+mkNatZ: CoreTerm = Constructor(natTy, "Z", Some("std:Nat:ctor:Z"), [], None)
+
+mkNatS: CoreTerm -> CoreTerm
+mkNatS = n => Constructor(natTy, "S", Some("std:Nat:ctor:S"), [n], None)
+
+mkDef: (String, CoreDefKind, CoreTerm, CoreTerm) -> CoreDef
+mkDef = (id, kind, sig, body) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = Some(body),
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = False,
+  runtimeRepresentation = ReprNone,
+  mutualGroupId = None,
+  span = None
+}
+
+mkVectDef: () -> CoreDef
+mkVectDef = () =>
+  let sig = PiGroup(
+    [mkBinder("A", typeZero), mkBinder("n", natTy)],
+    typeZero,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let vnilSpec: ConstructorSpec = {
+    name = "VNil",
+    uniqueId = Some("test:Vect:VNil"),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let vconsSpec: ConstructorSpec = {
+    name = "VCons",
+    uniqueId = Some("test:Vect:VCons"),
+    payloadTypes = [
+      Var(2, None),
+      AppGroup(Global("test:Vect", None), [Var(2, None), Var(0, None)], None)
+    ],
+    payloadMultiplicities = [Default, Default],
+    payloadNames = [Some("head"), Some("tail")],
+    proofBinders = [],
+    span = None
+  } in
+  let body = LamGroup(
+    [mkBinder("A", typeZero), mkBinder("n", natTy)],
+    Case(
+      Var(0, None),
+      natTy,
+      typeZero,
+      None,
+      [
+        {
+          constructorName = "Z",
+          constructorUniqueId = Some("std:Nat:ctor:Z"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Choice(None, [vnilSpec], None)),
+          span = None
+        },
+        {
+          constructorName = "S",
+          constructorUniqueId = Some("std:Nat:ctor:S"),
+          binders = [mkBinder("k", natTy)],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Choice(None, [vconsSpec], None)),
+          span = None
+        }
+      ],
+      None
+    ),
+    None
+  ) in
+  mkDef("test:Vect", DefTypeFamily, sig, body)
+
+mkFinDef: () -> CoreDef
+mkFinDef = () =>
+  let sig = PiGroup(
+    [mkBinder("n", natTy)],
+    typeZero,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let fzSpec: ConstructorSpec = {
+    name = "FZ",
+    uniqueId = Some("test:Fin:FZ"),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let fsSpec: ConstructorSpec = {
+    name = "FS",
+    uniqueId = Some("test:Fin:FS"),
+    payloadTypes = [AppGroup(Global("test:Fin", None), [Var(0, None)], None)],
+    payloadMultiplicities = [Default],
+    payloadNames = [Some("prev")],
+    proofBinders = [],
+    span = None
+  } in
+  let body = LamGroup(
+    [mkBinder("n", natTy)],
+    Case(
+      Var(0, None),
+      natTy,
+      typeZero,
+      None,
+      [
+        {
+          constructorName = "Z",
+          constructorUniqueId = Some("std:Nat:ctor:Z"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Choice(None, [], None)),
+          span = None
+        },
+        {
+          constructorName = "S",
+          constructorUniqueId = Some("std:Nat:ctor:S"),
+          binders = [mkBinder("k", natTy)],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Choice(None, [fzSpec, fsSpec], None)),
+          span = None
+        }
+      ],
+      None
+    ),
+    None
+  ) in
+  mkDef("test:Fin", DefTypeFamily, sig, body)
+
+tests: List(Test) = [
+  suite(
+    "core/nbe",
+    [
+      test(
+        "beta, delta, zeta, and coerce reduction normalize cleanly",
+        () =>
+          let ctx0 = makeEvalCtx(standardCoreEnv()) in
+          let betaTerm = AppGroup(
+            LamGroup(
+              [mkBinder("x", intTy), mkBinder("y", intTy)],
+              Var(1, None),
+              None
+            ),
+            [Literal(IntVal(42), None), Literal(IntVal(99), None)],
+            None
+          ) in
+          let zetaTerm = Let(
+            mkBinder("x", intTy),
+            Literal(IntVal(7), None),
+            Coerce(Var(0, None), intTy, None),
+            None
+          ) in
+          let deltaTerm = AppGroup(
+            Global("std:TypeUniverse", None),
+            [Global("std:Z", None)],
+            None
+          ) in
+          let r1 = match (normalizeCore(ctx0, betaTerm, [], 0)) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 42))"),
+            @Err(e) => fail("beta failed: " + show(e))
+          } in
+          let r2 = match (normalizeCore(ctx0, zetaTerm, [], 0)) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 7))"),
+            @Err(e) => fail("zeta failed: " + show(e))
+          } in
+          let r3 = match (evalCore(ctx0, deltaTerm, [])) {
+            @Ok(r) =>
+              match (r.value) {
+                @SemUniverse(@SemLevelZero, _, _, _) => expectTrue(True),
+                _ => fail("expected SemUniverse(SemLevelZero)")
+              },
+            @Err(e) => fail("delta failed: " + show(e))
+          } in
+          expectAll([r1, r2, r3])
+      ),
+      test(
+        "eta-equality and eta-readback for functions and records",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let fnTyTerm = PiGroup(
+            [mkBinder("x", intTy)],
+            intTy,
+            False,
+            Default,
+            Default,
+            None
+          ) in
+          let recTyTerm = RecordType(
+            [
+              makeKey("a", intTy, Default, None),
+              makeKey("b", strTy, Default, None)
+            ],
+            None
+          ) in
+          let @Ok(@{ fnTy = value, ctx1 = ctx }) = evalCore(ctx, fnTyTerm, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ recTy = value, ctx2 = ctx }) = evalCore(
+            ctx1,
+            recTyTerm,
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let fVar = makeSemNeutralVar(0) in
+          let etaLamTerm = LamGroup(
+            [mkBinder("x", intTy)],
+            AppGroup(Var(1, None), [Var(0, None)], None),
+            None
+          ) in
+          let @Ok(@{ etaLam = value, ctx3 = ctx }) = evalCore(
+            ctx2,
+            etaLamTerm,
+            [fVar]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let rVar = makeSemNeutralVar(0) in
+          let etaRecTerm = RecordValue(
+            [
+              {
+                name = "a",
+                value = Projection(Var(0, None), "a", None),
+                span = None
+              },
+              {
+                name = "b",
+                value = Projection(Var(0, None), "b", None),
+                span = None
+              }
+            ],
+            None
+          ) in
+          let @Ok(@{ etaRec = value, ctx4 = ctx }) = evalCore(
+            ctx3,
+            etaRecTerm,
+            [rVar]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let fnConv = convertValue(ctx4, fnTy, fVar, etaLam, []) in
+          let fnCan = convertCanonical(fnConv.ctx, etaLam, fVar, []) in
+          let recConv = convertValue(fnCan.ctx, recTy, rVar, etaRec, []) in
+          let recCan = convertCanonical(recConv.ctx, etaRec, rVar, []) in
+          let rbFn = match (readbackEta(recCan.ctx, fnTy, fVar, 1)) {
+            @Ok(r) =>
+              expectEq(
+                show(r.value),
+                "(:lam-group ((:binder \"x\" (:global \"std:Int\") :default :explicit nil nil)) (:app-group (:var 1) ((:var 0))))"
+              ),
+            @Err(e) => fail("readbackEta fn failed: " + show(e))
+          } in
+          let rbRec = match (readbackEta(recCan.ctx, recTy, rVar, 1)) {
+            @Ok(r) =>
+              expectEq(
+                show(r.value),
+                "(:record-value ((:entry \"a\" (:projection (:var 0) \"a\")) (:entry \"b\" (:projection (:var 0) \"b\"))))"
+              ),
+            @Err(e) => fail("readbackEta rec failed: " + show(e))
+          } in
+          expectAll([
+            expectTrue(fnConv.ok),
+            expectTrue(fnCan.ok),
+            expectTrue(recConv.ok),
+            expectTrue(recCan.ok),
+            rbFn,
+            rbRec
+          ])
+      ),
+      test(
+        "universe levels, levelMax, omega, and typeCompat cumulativity/totality",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let l0 = SemLevelZero in
+          let l1 = SemLevelSucc(l0) in
+          let l2 = SemLevelSucc(l1) in
+          let lv = SemLevelNeutral(makeSemNeutralVar(0)) in
+          let lw = SemLevelNeutral(makeSemNeutralVar(1)) in
+          let u0 = SemUniverse(l0, None, [], None) in
+          let u1 = SemUniverse(l1, None, [], None) in
+          let totPiTerm = PiGroup(
+            [mkBinder("x", intTy)],
+            intTy,
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let partPiTerm = PiGroup(
+            [mkBinder("x", intTy)],
+            intTy,
+            False,
+            Default,
+            Default,
+            None
+          ) in
+          let @Ok(@{ totPi = value, ctx1 = ctx }) = evalCore(ctx, totPiTerm, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ partPi = value, ctx2 = ctx }) = evalCore(
+            ctx1,
+            partPiTerm,
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          expectAll([
+            expectEq(levelLeq(ctx2, l0, l1).order, LevelYes),
+            expectEq(levelLeq(ctx2, l2, l1).order, LevelNo),
+            expectEq(levelLeq(ctx2, SemLevelMax(l0, l1), l1).order, LevelYes),
+            expectEq(levelLeq(ctx2, lv, SemLevelMax(lv, lw)).order, LevelYes),
+            expectEq(levelLeq(ctx2, lv, SemLevelSucc(lv)).order, LevelYes),
+            expectEq(
+              levelLeq(
+                ctx2,
+                SemLevelSucc(SemLevelMax(lv, lw)),
+                SemLevelMax(SemLevelSucc(lv), SemLevelSucc(lw))
+              ).order,
+              LevelYes
+            ),
+            expectEq(levelLeq(ctx2, lv, SemLevelOmega).order, LevelYes),
+            expectEq(levelLeq(ctx2, SemLevelOmega, lv).order, LevelNo),
+            expectTrue(
+              levelEqual(ctx2, SemLevelOmega, SemLevelSucc(SemLevelOmega)).ok
+            ),
+            expectEq(levelLeq(ctx2, lv, lw).order, LevelUnknown),
+            expectEq(typeCompat(ctx2, u0, u1, []).order, LevelYes),
+            expectEq(typeCompat(ctx2, u1, u0, []).order, LevelNo),
+            expectEq(typeCompat(ctx2, totPi, partPi, []).order, LevelYes),
+            expectEq(
+              typeCompat(ctx2, totPi, partPi, []).reason,
+              ReasonTotalSubsumption
+            ),
+            expectEq(typeCompat(ctx2, partPi, totPi, []).order, LevelNo),
+            expectEq(
+              typeCompat(ctx2, partPi, totPi, []).reason,
+              ReasonTotalDirection
+            )
+          ])
+      ),
+      test(
+        "proof irrelevance for Equal and Acc, plus Rewrite reduction",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let eqTerm = makeEqualTypeApplication(
+            intTy,
+            Literal(IntVal(1), None),
+            Literal(IntVal(1), None),
+            None
+          ) in
+          let @Ok(@{ eqTy = value, ctx1 = ctx }) = evalCore(ctx, eqTerm, [])
+            else! @Err(e) => fail(show(e)) in
+          let erasedEqTy = SemMultiplicityType(Erased, eqTy, None, [], None) in
+          let p1 = makeSemNeutralVar(10) in
+          let p2 = makeSemNeutralVar(11) in
+          let eqIrrel = convertValue(ctx1, eqTy, p1, p2, []) in
+          let erasedEqIrrel = convertValue(
+            eqIrrel.ctx,
+            erasedEqTy,
+            p1,
+            p2,
+            []
+          ) in
+          let accTerm = CoreAcc(
+            [natTy],
+            Global("test:lt", None),
+            [mkNatZ],
+            None
+          ) in
+          let @Ok(@{ accTy = value, ctx2 = ctx }) = evalCore(
+            erasedEqIrrel.ctx,
+            accTerm,
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let accIrrel = convertValue(ctx2, accTy, p1, p2, []) in
+          let fSig = PiGroup(
+            [makeBinder(Some("p"), eqTerm, Erased, Explicit, Proof, None)],
+            intTy,
+            True,
+            Default,
+            Default,
+            None
+          ) in
+          let fDef: CoreDef = {
+            id = "test:usesProof",
+            kind = DefOracle,
+            signature = fSig,
+            body = None,
+            totalP = True,
+            pureP = True,
+            coverageCompleteP = True,
+            valueMultiplicity = Default,
+            unrestrictedP = False,
+            runtimeRepresentation = ReprNone,
+            mutualGroupId = None,
+            span = None
+          } in
+          let ctx3 = evalCtxRegisterDef(accIrrel.ctx, fDef) in
+          let @Ok(@{ app1 = value, ctx4 = ctx }) = applySem(
+            ctx3,
+            makeSemNeutralGlobal("test:usesProof", Some(ctx3.globals)),
+            [p1]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ app2 = value, ctx5 = ctx }) = applySem(
+            ctx4,
+            makeSemNeutralGlobal("test:usesProof", Some(ctx4.globals)),
+            [p2]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let spineIrrel = convertCanonical(ctx5, app1, app2, []) in
+          let rwReduces = Rewrite(
+            LamGroup([mkBinder("x", intTy)], intTy, None),
+            CoreRefl(intTy, Literal(IntVal(1), None), None),
+            Literal(IntVal(55), None),
+            None
+          ) in
+          let rwRes = match (normalizeCore(spineIrrel.ctx, rwReduces, [], 0)) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 55))"),
+            @Err(e) => fail("rewrite failed: " + show(e))
+          } in
+          expectAll([
+            expectTrue(eqIrrel.ok),
+            expectTrue(erasedEqIrrel.ok),
+            expectTrue(accIrrel.ok),
+            expectTrue(spineIrrel.ok),
+            rwRes
+          ])
+      ),
+      test(
+        "SemRecRef supports valid recursion and detects recursive-value-cycle",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let isZeroOrStep = LamGroup(
+            [mkBinder("n", natTy)],
+            Case(
+              Var(0, None),
+              natTy,
+              intTy,
+              None,
+              [
+                {
+                  constructorName = "Z",
+                  constructorUniqueId = Some("std:Nat:ctor:Z"),
+                  binders = [],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(Literal(IntVal(0), None)),
+                  span = None
+                },
+                {
+                  constructorName = "S",
+                  constructorUniqueId = Some("std:Nat:ctor:S"),
+                  binders = [mkBinder("k", natTy)],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(AppGroup(Var(2, None), [Var(0, None)], None)),
+                  span = None
+                }
+              ],
+              None
+            ),
+            None
+          ) in
+          let validRec = AppGroup(
+            Projection(
+              RecGroup(
+                [
+                  {
+                    name = "toZero",
+                    type = PiGroup(
+                      [mkBinder("n", natTy)],
+                      intTy,
+                      True,
+                      Default,
+                      Default,
+                      None
+                    ),
+                    body = isZeroOrStep,
+                    span = None
+                  }
+                ],
+                None
+              ),
+              "toZero",
+              None
+            ),
+            [mkNatS(mkNatS(mkNatZ))],
+            None
+          ) in
+          let validCheck = match (normalizeCore(ctx, validRec, [], 0)) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 0))"),
+            @Err(e) => fail("valid rec failed: " + show(e))
+          } in
+          let selfCycle = RecGroup(
+            [{ name = "loop", type = intTy, body = Var(0, None), span = None }],
+            None
+          ) in
+          let mutualCycle = RecGroup(
+            [
+              { name = "a", type = intTy, body = Var(0, None), span = None },
+              { name = "b", type = intTy, body = Var(1, None), span = None }
+            ],
+            None
+          ) in
+          let selfCheck = match (evalCore(ctx, selfCycle, [])) {
+            @Err(e) => expectEq(e.code, "recursive-value-cycle"),
+            @Ok(_) => fail("expected recursive-value-cycle for self cycle")
+          } in
+          let mutualCheck = match (evalCore(ctx, mutualCycle, [])) {
+            @Err(e) => expectEq(e.code, "recursive-value-cycle"),
+            @Ok(_) => fail("expected recursive-value-cycle for mutual cycle")
+          } in
+          expectAll([validCheck, selfCheck, mutualCheck])
+      ),
+      test(
+        "SemLazy record fields evaluate lazily on projection",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let badField = Projection(Literal(IntVal(1), None), "nope", None) in
+          let recVal = RecordValue(
+            [
+              { name = "ok", value = Literal(IntVal(123), None), span = None },
+              { name = "bad", value = badField, span = None }
+            ],
+            None
+          ) in
+          let term = Let(
+            mkBinder("r", RecordType([], None)),
+            recVal,
+            Projection(Var(0, None), "ok", None),
+            None
+          ) in
+          match (normalizeCore(ctx, term, [], 0)) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 123))"),
+            @Err(e) => fail("lazy record field failed: " + show(e))
+          }
+      ),
+      test(
+        "globalCache caches pure defs, skips meta-containing defs, and forceSem dereferences solved metas",
+        () =>
+          let ctx0 = makeEvalCtx(standardCoreEnv()) in
+          let pureDef = mkDef(
+            "test:pureConst",
+            DefAlias,
+            intTy,
+            Literal(IntVal(10), None)
+          ) in
+          let metaDef = mkDef(
+            "test:metaConst",
+            DefAlias,
+            intTy,
+            Meta(1, None)
+          ) in
+          let dictMetaDef = mkDef(
+            "test:dictMeta",
+            DefAlias,
+            typeZero,
+            PiGroup(
+              [
+                makeBinder(
+                  Some("d"),
+                  intTy,
+                  Default,
+                  Implicit,
+                  Dictionary("std:Eq", [Meta(2, None)]),
+                  None
+                )
+              ],
+              intTy,
+              False,
+              Default,
+              Default,
+              None
+            )
+          ) in
+          let ctx1 = evalCtxRegisterDef(
+            evalCtxRegisterDef(evalCtxRegisterDef(ctx0, pureDef), metaDef),
+            dictMetaDef
+          ) in
+          let @Ok(@{ ctx2 = ctx }) = evalCore(
+            ctx1,
+            Global("test:pureConst", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ ctx3 = ctx }) = evalCore(
+            ctx2,
+            Global("test:metaConst", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ ctx4 = ctx }) = evalCore(
+            ctx3,
+            Global("test:dictMeta", None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let mEntry: MetaEntry = {
+            id = 1,
+            depth = 0,
+            typeCore = Some(intTy),
+            typeSemantic = None,
+            status = MetaUnsolved,
+            solutionCore = None,
+            solutionValue = None,
+            rigidLevels = [],
+            globals = None,
+            span = None,
+            reason = None
+          } in
+          let ctx5 = evalCtxInsertMeta(ctx4, mEntry) in
+          let ctx6 = evalCtxSolveMeta(
+            ctx5,
+            1,
+            Some(Literal(IntVal(77), None)),
+            SemLiteral(IntVal(77), None)
+          ) in
+          let solvedCheck = match (
+            normalizeCore(ctx6, Global("test:metaConst", None), [], 0)
+          ) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 77))"),
+            @Err(e) => fail("solved meta deref failed: " + show(e))
+          } in
+          expectAll([
+            expectTrue(
+              M.member<String, SemVal>(ctx4.globalCache, "test:pureConst")
+            ),
+            expectFalse(
+              M.member<String, SemVal>(ctx4.globalCache, "test:metaConst")
+            ),
+            expectFalse(
+              M.member<String, SemVal>(ctx4.globalCache, "test:dictMeta")
+            ),
+            solvedCheck
+          ])
+      ),
+      test(
+        "WfRec reduces on AccIntro and blocks on neutral evidence",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let accEv = CoreAccIntro(
+            [natTy],
+            Global("test:lt", None),
+            [mkNatZ],
+            LamGroup(
+              [mkBinder("y", natTy), mkBinder("p", intTy)],
+              Var(0, None),
+              None
+            ),
+            None
+          ) in
+          let stepFn = LamGroup(
+            [mkBinder("x", natTy), mkBinder("rec", intTy)],
+            Literal(IntVal(42), None),
+            None
+          ) in
+          let wfTerm = WfRec(accEv, stepFn, [mkNatZ], None) in
+          let blockedTerm = WfRec(Var(0, None), stepFn, [mkNatZ], None) in
+          let redCheck = match (normalizeCore(ctx, wfTerm, [], 0)) {
+            @Ok(r) =>
+              expectEq(show(r.value), "(:literal :integer (:scalar 42))"),
+            @Err(e) => fail("wfRec reduction failed: " + show(e))
+          } in
+          let blkCheck = match (
+            evalCore(ctx, blockedTerm, [makeSemNeutralVar(0)])
+          ) {
+            @Ok(r) =>
+              match (r.value) {
+                @SemBlockedWfRec(_, _, _, _, _) => expectTrue(True),
+                _ => fail("expected SemBlockedWfRec")
+              },
+            @Err(e) => fail("blocked wfRec failed: " + show(e))
+          } in
+          expectAll([redCheck, blkCheck])
+      ),
+      test(
+        "reversibleUnify handles var binding, occurs check, constructor injection, mismatch, and refineContext",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let @Ok(@{ natZVal = value, ctx1 = ctx }) = evalCore(ctx, mkNatZ, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natSZero = value, ctx2 = ctx }) = evalCore(
+            ctx1,
+            mkNatS(mkNatZ),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let v0 = makeSemNeutralVar(0) in
+          let @Ok(@{ natSV0 = value, ctx3 = ctx }) = evalCore(
+            ctx2,
+            mkNatS(Var(0, None)),
+            [v0]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let uBind = reversibleUnify(ctx3, None, v0, natSZero, []) in
+          let uOccurs = reversibleUnify(uBind.ctx, None, v0, natSV0, []) in
+          let uMismatch = reversibleUnify(
+            uOccurs.ctx,
+            None,
+            natZVal,
+            natSZero,
+            []
+          ) in
+          let uInject = reversibleUnify(
+            uMismatch.ctx,
+            None,
+            natSV0,
+            natSZero,
+            []
+          ) in
+          let uLitDiff = reversibleUnify(
+            uInject.ctx,
+            None,
+            SemLiteral(IntVal(1), None),
+            SemLiteral(IntVal(2), None),
+            []
+          ) in
+          let entries: List(RefineEntry) = [
+            { type = natSV0, definition = None },
+            { type = SemLiteral(IntVal(0), None), definition = None }
+          ] in
+          let refRes = refineContext(uLitDiff.ctx, entries, 2, 0, natZVal) in
+          let refinedOk = match (refRes.entries) {
+            @[e1, e0] =>
+              let tyEq = convertCanonical(refRes.ctx, e1.type, natSZero, []) in
+              let defOk = match (e0.definition) {
+                @Some(d) => convertCanonical(tyEq.ctx, d, natZVal, []).ok,
+                @None => False
+              } in
+              tyEq.ok && defOk,
+            _ => False
+          } in
+          expectAll([
+            expectEq(uBind.status, UnifyOk),
+            expectEq(listLenInt(uBind.substs), 1),
+            expectEq(uOccurs.status, UnifyUnresolved),
+            expectEq(uMismatch.status, UnifyImpossible),
+            expectEq(uInject.status, UnifyOk),
+            expectEq(listLenInt(uInject.substs), 1),
+            expectEq(uLitDiff.status, UnifyImpossible),
+            expectTrue(refinedOk)
+          ])
+      ),
+      test(
+        "Vect and Fin indexed family schemas, branch unification, and caseAlternativeIndexValues",
+        () =>
+          let ctx0 = evalCtxRegisterDef(
+            evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), mkVectDef()),
+            mkFinDef()
+          ) in
+          let mVar = makeSemNeutralVar(0) in
+          let @Ok(@{ vectIntN = value, ctx1 = ctx }) = evalCore(
+            ctx0,
+            AppGroup(Global("test:Vect", None), [intTy, Var(0, None)], None),
+            [mVar]
+          )
+            else! @Err(e) => fail("eval Vect(Int, n) failed: " + show(e)) in
+          let vectNeutralCheck = match (vectIntN) {
+            @SemNeutral(_, _, _, _) => expectTrue(True),
+            _ => fail("expected Vect(Int, n) to remain a neutral global app")
+          } in
+          let @Ok(@{ sM = value, ctx2 = ctx }) = evalCore(
+            ctx1,
+            mkNatS(Var(0, None)),
+            [mVar]
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ intSem = value, ctx3 = ctx }) = evalCore(ctx2, intTy, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natZVal = value, ctx4 = ctx }) = evalCore(ctx3, mkNatZ, [])
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natSZ = value, ctx4b = ctx }) = evalCore(
+            ctx4,
+            mkNatS(mkNatZ),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ natSSZ = value, ctx4c = ctx }) = evalCore(
+            ctx4b,
+            mkNatS(mkNatS(mkNatZ)),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let vectInfoRes = extractFamilyCaseSchemas(ctx4c, vectIntN) in
+          let vectChecks = match (vectInfoRes.info) {
+            @None => fail("failed to extract Vect family schemas"),
+            @Some(info) =>
+              let pNil = familyCaseBranchPlan(
+                vectInfoRes.ctx,
+                info,
+                "VNil",
+                Some("test:Vect:VNil"),
+                10
+              ) in
+              let pCons = familyCaseBranchPlan(
+                pNil.ctx,
+                info,
+                "VCons",
+                Some("test:Vect:VCons"),
+                10
+              ) in
+              let nilOnSM = match (pNil.plan) {
+                @Some(pl) =>
+                  expectEq(
+                    familyCaseUnifyBranch(
+                      pCons.ctx,
+                      pl,
+                      [intSem, sM],
+                      10
+                    ).status,
+                    UnifyImpossible
+                  ),
+                @None => fail("missing VNil plan")
+              } in
+              let consOnSM = match (pCons.plan) {
+                @Some(pl) =>
+                  let u = familyCaseUnifyBranch(
+                    pCons.ctx,
+                    pl,
+                    [intSem, sM],
+                    10
+                  ) in
+                  let uConc = familyCaseUnifyBranch(
+                    u.ctx,
+                    pl,
+                    [intSem, natSSZ],
+                    10
+                  ) in
+                  let ctxSubMatch = match (u.contextSubsts) {
+                    @[sub] =>
+                      match (u.indexValues) {
+                        @[idx0] =>
+                          sub.first == 0
+                            && convertCanonical(u.ctx, sub.second, idx0, []).ok,
+                        _ => False
+                      },
+                    _ => False
+                  } in
+                  let concIdxMatch = match (uConc.indexValues) {
+                    @[idx0] => convertCanonical(uConc.ctx, idx0, natSZ, []).ok,
+                    _ => False
+                  } in
+                  expectAll([
+                    expectEq(u.status, UnifyOk),
+                    expectTrue(ctxSubMatch),
+                    expectEq(uConc.status, UnifyOk),
+                    expectTrue(concIdxMatch)
+                  ]),
+                @None => fail("missing VCons plan")
+              } in
+              expectAll([
+                expectEq(listLenInt(info.schemas), 2),
+                nilOnSM,
+                consOnSM
+              ])
+          } in
+          let @Ok(@{ finN = value, ctx5 = ctx }) = evalCore(
+            vectInfoRes.ctx,
+            AppGroup(Global("test:Fin", None), [Var(0, None)], None),
+            [mVar]
+          )
+            else! @Err(e) => fail("eval Fin(n) failed: " + show(e)) in
+          let finInfoRes = extractFamilyCaseSchemas(ctx5, finN) in
+          let finChecks = match (finInfoRes.info) {
+            @None => fail("failed to extract Fin family schemas"),
+            @Some(info) =>
+              let pFz = familyCaseBranchPlan(
+                finInfoRes.ctx,
+                info,
+                "FZ",
+                Some("test:Fin:FZ"),
+                20
+              ) in
+              match (pFz.plan) {
+                @None => fail("missing FZ plan"),
+                @Some(pl) =>
+                  let onZ = familyCaseUnifyBranch(pFz.ctx, pl, [natZVal], 20) in
+                  let onSM = familyCaseUnifyBranch(onZ.ctx, pl, [sM], 20) in
+                  let onSSZ = familyCaseUnifyBranch(
+                    onSM.ctx,
+                    pl,
+                    [natSSZ],
+                    20
+                  ) in
+                  let idxOk = match (onSM.contextSubsts) {
+                    @[sub] =>
+                      match (onSM.indexValues) {
+                        @[idx0] =>
+                          sub.first == 0
+                            && convertCanonical(
+                              onSM.ctx,
+                              sub.second,
+                              idx0,
+                              []
+                            ).ok,
+                        _ => False
+                      },
+                    _ => False
+                  } in
+                  let concOk = match (onSSZ.indexValues) {
+                    @[idx0] => convertCanonical(onSSZ.ctx, idx0, natSZ, []).ok,
+                    _ => False
+                  } in
+                  expectAll([
+                    expectEq(onZ.status, UnifyImpossible),
+                    expectEq(onSM.status, UnifyOk),
+                    expectTrue(idxOk),
+                    expectEq(onSSZ.status, UnifyOk),
+                    expectTrue(concOk)
+                  ])
+              }
+          } in
+          let @Ok(@{ vectOne = value, ctx6 = ctx }) = evalCore(
+            finInfoRes.ctx,
+            AppGroup(Global("test:Vect", None), [intTy, mkNatS(mkNatZ)], None),
+            []
+          )
+            else! @Err(e) => fail(show(e)) in
+          let vconsAlt: CaseAlternative = {
+            constructorName = "VCons",
+            constructorUniqueId = Some("test:Vect:VCons"),
+            binders = [mkBinder("h", intTy), mkBinder("t", intTy)],
+            indexBinders = [mkBinder("k", natTy)],
+            isImpossible = False,
+            body = Some(Var(2, None)),
+            span = None
+          } in
+          let altIdxRes = caseAlternativeIndexValues(
+            ctx6,
+            Some(vectOne),
+            vconsAlt,
+            0
+          ) in
+          let altIdxCheck = match (altIdxRes.values) {
+            @[v] =>
+              expectTrue(convertCanonical(altIdxRes.ctx, v, natZVal, []).ok),
+            _ => fail("expected single index value Z for Vect(Int, S(Z))")
+          } in
+          let vnilValTerm = Constructor(
+            AppGroup(Global("test:Vect", None), [intTy, mkNatZ], None),
+            "VNil",
+            Some("test:Vect:VNil"),
+            [],
+            None
+          ) in
+          let vconsValTerm = Constructor(
+            AppGroup(Global("test:Vect", None), [intTy, mkNatS(mkNatZ)], None),
+            "VCons",
+            Some("test:Vect:VCons"),
+            [Literal(IntVal(42), None), vnilValTerm],
+            None
+          ) in
+          let indexedCaseTerm = Case(
+            vconsValTerm,
+            AppGroup(Global("test:Vect", None), [intTy, mkNatS(mkNatZ)], None),
+            natTy,
+            None,
+            [vconsAlt],
+            None
+          ) in
+          let evalIndexedCase = match (
+            evalCore(altIdxRes.ctx, indexedCaseTerm, [])
+          ) {
+            @Ok(r) =>
+              expectTrue(convertCanonical(r.ctx, r.value, natZVal, []).ok),
+            @Err(e) => fail("indexed case eval failed: " + show(e))
+          } in
+          expectAll([
+            vectNeutralCheck,
+            vectChecks,
+            finChecks,
+            altIdxCheck,
+            evalIndexedCase
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

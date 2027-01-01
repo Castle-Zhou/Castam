@@ -1,0 +1,643 @@
+M = import("std:map")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
+@{
+  Multiplicity,
+  LiteralValue,
+  CoreDefKind,
+  Binder,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listGetInt
+} = import("core/ast")
+
+MetaStatus = choice { MetaUnsolved, MetaSolved }
+
+impl Eq(MetaStatus) = {
+  eq = (a, b) =>
+    match (a) {
+      @MetaUnsolved =>
+        match (b) {
+          @MetaUnsolved => True,
+          _ => False
+        },
+      @MetaSolved =>
+        match (b) {
+          @MetaSolved => True,
+          _ => False
+        }
+    }
+}
+
+mutual {
+  SemLevel <- choice {
+    SemLevelZero,
+    SemLevelSucc(SemLevel),
+    SemLevelMax(SemLevel, SemLevel),
+    SemLevelOmega,
+    SemLevelNeutral(SemVal)
+  }
+
+  SemTypeSource = {
+    globalId: String,
+    groups: List(List(SemVal)),
+    projections: List(String),
+    expandableP: Bool,
+    kind: Maybe(CoreDefKind),
+    span: Maybe(Span)
+  }
+
+  SemNeutralHead <- choice {
+    NeutralVar(level: Int),
+    NeutralGlobal(id: String),
+    NeutralBlocked(value: SemVal)
+  }
+
+  SemSpineFrame <- choice {
+    SpineApp(args: List(SemVal)),
+    SpineProj(key: String)
+  }
+
+  SemRecordEntry = { name: String, value: SemVal, span: Maybe(Span) }
+
+  SemVal <- choice {
+    SemUniverse(
+      level: SemLevel,
+      term: Maybe(CoreTerm),
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemPiGroup(
+      term: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemRecordType(
+      term: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemChoiceType(
+      term: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      nominalId: Maybe(String),
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemNewtypeType(
+      term: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      nominalId: Maybe(String),
+      underlying: SemVal,
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemMultiplicityType(
+      multiplicity: Multiplicity,
+      inner: SemVal,
+      term: Maybe(CoreTerm),
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemConstructor(
+      owner: SemVal,
+      ownerTerm: Maybe(CoreTerm),
+      name: String,
+      uniqueId: Maybe(String),
+      args: List(SemVal),
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemBlockedCase(
+      term: CoreTerm,
+      scrutinee: SemVal,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      span: Maybe(Span)
+    ),
+    SemRecRef(
+      entries: List(RecEntry),
+      index: Int,
+      baseEnv: List(SemVal),
+      globals: GlobalEnv,
+      srcId: Maybe(String),
+      srcDef: Maybe(CoreDef),
+      span: Maybe(Span)
+    ),
+    SemLazy(
+      body: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      name: Maybe(String),
+      srcId: Maybe(String),
+      srcDef: Maybe(CoreDef),
+      span: Maybe(Span)
+    ),
+    SemLamGroup(
+      binders: List(Binder),
+      body: CoreTerm,
+      env: List(SemVal),
+      globals: GlobalEnv,
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemRecordValue(
+      entries: List(SemRecordEntry),
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemLiteral(value: LiteralValue, span: Maybe(Span)),
+    SemNeutral(
+      head: SemNeutralHead,
+      spine: List(SemSpineFrame),
+      globals: Maybe(GlobalEnv),
+      source: List(SemTypeSource)
+    ),
+    SemMeta(
+      id: Int,
+      args: List(SemVal),
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemEqualType(
+      type: SemVal,
+      left: SemVal,
+      right: SemVal,
+      term: Maybe(CoreTerm),
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemRefl(
+      type: SemVal,
+      value: SemVal,
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemBlockedRewrite(
+      motive: SemVal,
+      proofVal: SemVal,
+      value: SemVal,
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemAccType(
+      types: List(SemVal),
+      relation: SemVal,
+      indices: List(SemVal),
+      term: Maybe(CoreTerm),
+      source: List(SemTypeSource),
+      span: Maybe(Span)
+    ),
+    SemAccIntro(
+      types: List(SemVal),
+      relation: SemVal,
+      indices: List(SemVal),
+      below: SemVal,
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemBlockedWfRec(
+      evidence: SemVal,
+      step: SemVal,
+      indices: List(SemVal),
+      term: Maybe(CoreTerm),
+      span: Maybe(Span)
+    ),
+    SemWfRecClosure(
+      below: SemVal,
+      step: SemVal,
+      arity: Int,
+      types: List(SemVal),
+      relation: Maybe(SemVal),
+      indices: List(SemVal),
+      span: Maybe(Span)
+    )
+  }
+}
+
+MetaEntry = {
+  id: Int,
+  depth: Int,
+  typeCore: Maybe(CoreTerm),
+  typeSemantic: Maybe(SemVal),
+  status: MetaStatus,
+  solutionCore: Maybe(CoreTerm),
+  solutionValue: Maybe(SemVal),
+  rigidLevels: List(Int),
+  globals: Maybe(GlobalEnv),
+  span: Maybe(Span),
+  reason: Maybe(String)
+}
+
+SemEnv = List(SemVal)
+
+SemSpine = List(SemSpineFrame)
+
+MetaStore = M.Map(Int, MetaEntry)
+
+GlobalCache = M.Map(String, SemVal)
+
+EvalCtx = {
+  globals: GlobalEnv,
+  metas: MetaStore,
+  globalCache: GlobalCache,
+  activeRecKeys: List(String),
+  metaLevelCounter: Int,
+  synthLevelCounter: Int,
+  metaIdSeq: Int
+}
+
+EvalOut = (A: Type) => Result({ value: A, ctx: EvalCtx }, Diagnostic)
+
+evalErr: (String, String, Maybe(Span)) -> Diagnostic
+evalErr = (code, msg, span) => makeDiag(PhaseKernel, code, msg, span, None)
+
+makeEvalCtx: GlobalEnv -> EvalCtx
+makeEvalCtx = globals => {
+  globals = globals,
+  metas = M.empty<Int, MetaEntry>(),
+  globalCache = M.empty<String, SemVal>(),
+  activeRecKeys = [],
+  metaLevelCounter = 1000000,
+  synthLevelCounter = 100000000,
+  metaIdSeq = 0
+}
+
+evalCtxWithGlobals: (EvalCtx, GlobalEnv) -> EvalCtx
+evalCtxWithGlobals = (ctx, globals) => {
+  ...ctx,
+  globals = globals,
+  globalCache = M.empty<String, SemVal>()
+}
+
+evalCtxRegisterDef: (EvalCtx, CoreDef) -> EvalCtx
+evalCtxRegisterDef = (ctx, def) => {
+  ...ctx,
+  globals = M.insert<String, CoreDef>(ctx.globals, def.id, def),
+  globalCache = M.delete<String, SemVal>(ctx.globalCache, def.id)
+}
+
+evalCtxLookupMeta: (EvalCtx, Int) -> Maybe(MetaEntry)
+evalCtxLookupMeta = (ctx, id) => M.lookup<Int, MetaEntry>(ctx.metas, id)
+
+evalCtxInsertMeta: (EvalCtx, MetaEntry) -> EvalCtx
+evalCtxInsertMeta = (ctx, entry) => {
+  ...ctx,
+  metas = M.insert<Int, MetaEntry>(ctx.metas, entry.id, entry)
+}
+
+evalCtxSolveMeta: (EvalCtx, Int, Maybe(CoreTerm), SemVal) -> EvalCtx
+evalCtxSolveMeta = (ctx, id, solCore, solVal) =>
+  match (M.lookup<Int, MetaEntry>(ctx.metas, id)) {
+    @None => ctx,
+    @Some(entry) =>
+      let updated = {
+        ...entry,
+        status = MetaSolved,
+        solutionCore = solCore,
+        solutionValue = Some(solVal)
+      } in
+      { ...ctx, metas = M.insert<Int, MetaEntry>(ctx.metas, id, updated) }
+  }
+
+metaEntrySolved: MetaEntry -> Bool
+metaEntrySolved = entry => entry.status == MetaSolved
+
+allocateSyntheticLevels: (EvalCtx, Int) -> { base: Int, ctx: EvalCtx }
+allocateSyntheticLevels = (ctx, count) =>
+  let step = if count < 1 then 1 else count in
+  let base = ctx.synthLevelCounter in
+  { base = base, ctx = { ...ctx, synthLevelCounter = base + step } }
+
+allocateMetaLevel: EvalCtx -> { level: Int, ctx: EvalCtx }
+allocateMetaLevel = ctx =>
+  let lvl = ctx.metaLevelCounter in
+  { level = lvl, ctx = { ...ctx, metaLevelCounter = lvl + 1 } }
+
+allocateMetaId: EvalCtx -> { id: Int, ctx: EvalCtx }
+allocateMetaId = ctx =>
+  let nextId = ctx.metaIdSeq + 1 in
+  { id = nextId, ctx = { ...ctx, metaIdSeq = nextId } }
+
+makeSemNeutralVar: Int -> SemVal
+makeSemNeutralVar = level => SemNeutral(NeutralVar(level), [], None, [])
+
+makeSemNeutralGlobal: (String, Maybe(GlobalEnv)) -> SemVal
+makeSemNeutralGlobal = (id, globals) =>
+  SemNeutral(NeutralGlobal(id), [], globals, [])
+
+semEnvLookup: (SemEnv, Int) -> Result(SemVal, Diagnostic)
+semEnvLookup = (env, index) =>
+  match (listGetInt<SemVal>(env, index)) {
+    @Some(v) => Ok(v),
+    @None =>
+      Err(
+        evalErr(
+          "env-index-out-of-range",
+          "semantic environment index " + show(index) + " is out of range",
+          None
+        )
+      )
+  }
+
+semEnvExtend: (SemEnv, List(SemVal)) -> SemEnv
+semEnvExtend <- (env, values) =>
+  match (values) {
+    @[] => env,
+    @[v, ...rest] => semEnvExtend([v, ...env], rest)
+  }
+
+caseBranchEnv: (SemEnv, List(SemVal), List(SemVal)) -> SemEnv
+caseBranchEnv = (baseEnv, indexValues, payloadValues) =>
+  semEnvExtend(semEnvExtend(baseEnv, indexValues), payloadValues)
+
+makeNeutralRange: (Int, Int) -> List(SemVal)
+makeNeutralRange <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralRange(start + 1, count - 1)]
+
+caseBranchFreshValues: (Int, Int, Int) -> {
+  indexValues: List(SemVal),
+  payloadValues: List(SemVal)
+}
+caseBranchFreshValues = (baseLevel, indexCount, payloadCount) => {
+  indexValues = makeNeutralRange(baseLevel, indexCount),
+  payloadValues = makeNeutralRange(baseLevel + indexCount, payloadCount)
+}
+
+semEnvForNeutrals: List(Int) -> List(SemVal)
+semEnvForNeutrals = levels => mapList<Int, SemVal>(levels, makeSemNeutralVar)
+
+unwrapSemMultiplicity: SemVal -> SemVal
+unwrapSemMultiplicity <- val =>
+  match (val) {
+    @SemMultiplicityType(_, inner, _, _, _) => unwrapSemMultiplicity(inner),
+    _ => val
+  }
+
+unwrapSemNewtype: SemVal -> SemVal
+unwrapSemNewtype <- val =>
+  match (val) {
+    @SemNewtypeType(_, _, _, _, underlying, _, _) =>
+      unwrapSemNewtype(underlying),
+    _ => val
+  }
+
+semLevelHasOmega: SemLevel -> Bool
+semLevelHasOmega <- lvl =>
+  match (lvl) {
+    @SemLevelOmega => True,
+    @SemLevelSucc(inner) => semLevelHasOmega(inner),
+    @SemLevelMax(left, right) =>
+      semLevelHasOmega(left) || semLevelHasOmega(right),
+    _ => False
+  }
+
+semTypeSource: SemVal -> List(SemTypeSource)
+semTypeSource =
+  @SemUniverse(_, _, src, _) => src
+  <| @SemPiGroup(_, _, _, src, _) => src
+  <| @SemRecordType(_, _, _, src, _) => src
+  <| @SemChoiceType(_, _, _, _, src, _) => src
+  <| @SemNewtypeType(_, _, _, _, _, src, _) => src
+  <| @SemMultiplicityType(_, _, _, src, _) => src
+  <| @SemEqualType(_, _, _, _, src, _) => src
+  <| @SemAccType(_, _, _, _, src, _) => src
+  <| @SemLamGroup(_, _, _, _, src, _) => src
+  <| @SemNeutral(_, _, _, src) => src
+  <| _ => []
+
+semTypeSourceHead: SemVal -> Maybe(SemTypeSource)
+semTypeSourceHead = val =>
+  match (semTypeSource(val)) {
+    @[] => None,
+    @[first, ..._] => Some(first)
+  }
+
+semTypeHasSource: SemVal -> Bool
+semTypeHasSource = val =>
+  match (semTypeSource(val)) {
+    @[] => False,
+    _ => True
+  }
+
+semTypeCopyWithSource: (SemVal, List(SemTypeSource)) -> SemVal
+semTypeCopyWithSource = (val, src) =>
+  match (val) {
+    @SemUniverse(lvl, term, _, sp) => SemUniverse(lvl, term, src, sp),
+    @SemPiGroup(term, env, g, _, sp) => SemPiGroup(term, env, g, src, sp),
+    @SemRecordType(term, env, g, _, sp) => SemRecordType(term, env, g, src, sp),
+    @SemChoiceType(term, env, g, nid, _, sp) =>
+      SemChoiceType(term, env, g, nid, src, sp),
+    @SemNewtypeType(term, env, g, nid, under, _, sp) =>
+      SemNewtypeType(term, env, g, nid, under, src, sp),
+    @SemMultiplicityType(m, inner, term, _, sp) =>
+      SemMultiplicityType(m, inner, term, src, sp),
+    @SemEqualType(ty, l, r, term, _, sp) =>
+      SemEqualType(ty, l, r, term, src, sp),
+    @SemAccType(tys, rel, idxs, term, _, sp) =>
+      SemAccType(tys, rel, idxs, term, src, sp),
+    @SemLamGroup(bs, body, env, g, _, sp) =>
+      SemLamGroup(bs, body, env, g, src, sp),
+    @SemNeutral(h, spine, g, _) => SemNeutral(h, spine, g, src),
+    _ => val
+  }
+
+semTypeSourceCapable: SemVal -> Bool
+semTypeSourceCapable =
+  @SemUniverse(_, _, _, _) => True
+  <| @SemPiGroup(_, _, _, _, _) => True
+  <| @SemRecordType(_, _, _, _, _) => True
+  <| @SemChoiceType(_, _, _, _, _, _) => True
+  <| @SemNewtypeType(_, _, _, _, _, _, _) => True
+  <| @SemMultiplicityType(_, _, _, _, _) => True
+  <| @SemEqualType(_, _, _, _, _, _) => True
+  <| @SemAccType(_, _, _, _, _, _) => True
+  <| @SemLamGroup(_, _, _, _, _, _) => True
+  <| @SemNeutral(_, _, _, _) => True
+  <| _ => False
+
+semDefResultType: SemVal -> Bool
+semDefResultType =
+  @SemUniverse(_, _, _, _) => True
+  <| @SemPiGroup(_, _, _, _, _) => True
+  <| @SemRecordType(_, _, _, _, _) => True
+  <| @SemChoiceType(_, _, _, _, _, _) => True
+  <| @SemNewtypeType(_, _, _, _, _, _, _) => True
+  <| @SemMultiplicityType(_, _, _, _, _) => True
+  <| @SemEqualType(_, _, _, _, _, _) => True
+  <| @SemAccType(_, _, _, _, _, _) => True
+  <| _ => False
+
+semTypeOrigin: SemVal -> Maybe(SemTypeSource)
+semTypeOrigin = val => lastList<SemTypeSource>(semTypeSource(val))
+
+semTypeSourceAllArgs: List(SemTypeSource) -> List(SemVal)
+semTypeSourceAllArgs = sources =>
+  flatMapList<SemTypeSource, SemVal>(sources, src => concat<SemVal>(src.groups))
+
+semTypeSourceArgs: SemVal -> List(SemVal)
+semTypeSourceArgs = val => semTypeSourceAllArgs(semTypeSource(val))
+
+semTypeOriginArgs: SemVal -> List(SemVal)
+semTypeOriginArgs = val =>
+  match (semTypeOrigin(val)) {
+    @None => [],
+    @Some(origin) => concat<SemVal>(origin.groups)
+  }
+
+semTypeSourceAppendGroup: (List(SemTypeSource), List(SemVal)) ->
+  List(SemTypeSource)
+semTypeSourceAppendGroup = (sources, group) =>
+  mapList<SemTypeSource, SemTypeSource>(
+    sources,
+    src => { ...src, groups = appendList<List(SemVal)>(src.groups, [group]) }
+  )
+
+semTypeAppendSourceArgs: (SemVal, List(SemVal)) -> SemVal
+semTypeAppendSourceArgs = (val, args) =>
+  match (semTypeSource(val)) {
+    @[] => val,
+    sources =>
+      semTypeCopyWithSource(val, semTypeSourceAppendGroup(sources, args))
+  }
+
+semTypeAttachSource: (
+  SemVal,
+  String,
+  List(List(SemVal)),
+  Bool,
+  Maybe(CoreDefKind),
+  List(String),
+  Maybe(Span)
+) -> SemVal
+semTypeAttachSource = (
+  val,
+  globalId,
+  groups,
+  expandableP,
+  kind,
+  projections,
+  span
+) =>
+  if semTypeSourceCapable(val) then
+    let existing = semTypeSource(val) in
+    let src: SemTypeSource = {
+      globalId = globalId,
+      groups = groups,
+      projections = projections,
+      expandableP = expandableP,
+      kind = kind,
+      span = span
+    } in
+    semTypeCopyWithSource(val, [src, ...existing])
+  else
+    val
+
+semTypeSourceMapGroups: (List(SemTypeSource), SemVal -> SemVal) ->
+  List(SemTypeSource)
+semTypeSourceMapGroups = (sources, fn) =>
+  mapList<SemTypeSource, SemTypeSource>(
+    sources,
+    src => {
+      ...src,
+      groups = mapList<List(SemVal), List(SemVal)>(
+        src.groups,
+        grp => mapList<SemVal, SemVal>(grp, fn)
+      )
+    }
+  )
+
+semTypeMapSourceArgs: (SemVal, SemVal -> SemVal) -> SemVal
+semTypeMapSourceArgs = (val, fn) =>
+  match (semTypeSource(val)) {
+    @[] => val,
+    sources => semTypeCopyWithSource(val, semTypeSourceMapGroups(sources, fn))
+  }
+
+semChoiceSourceGlobalId: SemVal -> Maybe(String)
+semChoiceSourceGlobalId = val =>
+  match (semTypeOrigin(val)) {
+    @None => None,
+    @Some(origin) => Some(origin.globalId)
+  }
+
+semChoiceSourceArgs: SemVal -> List(SemVal)
+semChoiceSourceArgs = val => semTypeOriginArgs(val)
+
+semNewtypeSourceGlobalId: SemVal -> Maybe(String)
+semNewtypeSourceGlobalId = val =>
+  match (semTypeOrigin(val)) {
+    @None => None,
+    @Some(origin) => Some(origin.globalId)
+  }
+
+semNewtypeSourceArgs: SemVal -> List(SemVal)
+semNewtypeSourceArgs = val => semTypeOriginArgs(val)
+
+export {
+  MetaStatus,
+  SemLevel,
+  SemTypeSource,
+  SemNeutralHead,
+  SemSpineFrame,
+  SemRecordEntry,
+  SemVal,
+  MetaEntry,
+  SemEnv,
+  SemSpine,
+  MetaStore,
+  GlobalCache,
+  EvalCtx,
+  EvalOut,
+  evalErr,
+  makeEvalCtx,
+  evalCtxWithGlobals,
+  evalCtxRegisterDef,
+  evalCtxLookupMeta,
+  evalCtxInsertMeta,
+  evalCtxSolveMeta,
+  metaEntrySolved,
+  allocateSyntheticLevels,
+  allocateMetaLevel,
+  allocateMetaId,
+  makeSemNeutralVar,
+  makeSemNeutralGlobal,
+  semEnvLookup,
+  semEnvExtend,
+  caseBranchEnv,
+  makeNeutralRange,
+  caseBranchFreshValues,
+  semEnvForNeutrals,
+  unwrapSemMultiplicity,
+  unwrapSemNewtype,
+  semLevelHasOmega,
+  semTypeSource,
+  semTypeSourceHead,
+  semTypeHasSource,
+  semTypeCopyWithSource,
+  semTypeSourceCapable,
+  semDefResultType,
+  semTypeOrigin,
+  semTypeSourceAllArgs,
+  semTypeSourceArgs,
+  semTypeOriginArgs,
+  semTypeSourceAppendGroup,
+  semTypeAppendSourceArgs,
+  semTypeAttachSource,
+  semTypeSourceMapGroups,
+  semTypeMapSourceArgs,
+  semChoiceSourceGlobalId,
+  semChoiceSourceArgs,
+  semNewtypeSourceGlobalId,
+  semNewtypeSourceArgs
+}

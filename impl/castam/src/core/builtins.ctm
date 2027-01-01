@@ -1,0 +1,1503 @@
+M = import("std:map")
+Strings = import("std:string")
+@{
+  boolTypeId,
+  equalTypeId,
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  makeBinder,
+  emptyGlobalEnv
+} = import("core/ast")
+import impl "core/ast"
+
+NumericKind = choice { NumInteger, NumFloat }
+
+NumericTypeDesc = {
+  id: String,
+  name: String,
+  suffix: String,
+  kind: NumericKind,
+  bits: Maybe(Int),
+  signed: Bool,
+  unrestrictedP: Bool,
+  runtimeRepresentation: RuntimeRepr,
+  fromIntOp: Maybe(String),
+  ffiDescriptor: Maybe(String)
+}
+
+BuiltinOpKind = choice {
+  OpEq,
+  OpLt,
+  OpAdd,
+  OpMul,
+  OpNeg,
+  OpDiv,
+  OpMod,
+  OpShow,
+  OpBitAnd,
+  OpBitOr,
+  OpBitXor,
+  OpBitNot,
+  OpShl,
+  OpShr,
+  OpSar,
+  OpRotl,
+  OpRotr,
+  OpPopcount,
+  OpClz,
+  OpCtz,
+  OpIntToFloat,
+  OpFloatToFloat,
+  OpFixedToInt,
+  OpIntToFixed,
+  OpEqString,
+  OpLtString,
+  OpConcatString,
+  OpFormatFloatFixed,
+  OpEqChar,
+  OpLtChar,
+  OpShowChar
+}
+
+BuiltinOpDesc = {
+  id: String,
+  name: String,
+  op: BuiltinOpKind,
+  typeId: Maybe(String),
+  argTypes: List(String),
+  resultType: String
+}
+
+OraclePurity = choice { OraclePure, OracleEffect }
+
+OracleSpecKind = choice {
+  OraclePreludeOpaque,
+  OraclePreludeFunction,
+  OracleNumericOperator
+}
+
+OracleSemanticsDomain = choice {
+  DomNone,
+  DomString,
+  DomFloat,
+  DomSeedPrng,
+  DomIoRandom,
+  DomBits,
+  DomSimd
+}
+
+OracleSpec = {
+  id: String,
+  purity: OraclePurity,
+  totalP: Bool,
+  unrestrictedP: Bool,
+  runtimeHandlerP: Bool,
+  kind: OracleSpecKind,
+  semanticsDomain: OracleSemanticsDomain
+}
+
+impl Eq(NumericKind) = {
+  eq = (a, b) =>
+    match (a) {
+      @NumInteger =>
+        match (b) {
+          @NumInteger => True,
+          _ => False
+        },
+      @NumFloat =>
+        match (b) {
+          @NumFloat => True,
+          _ => False
+        }
+    }
+}
+
+impl Eq(OraclePurity) = {
+  eq = (a, b) =>
+    match (a) {
+      @OraclePure =>
+        match (b) {
+          @OraclePure => True,
+          _ => False
+        },
+      @OracleEffect =>
+        match (b) {
+          @OracleEffect => True,
+          _ => False
+        }
+    }
+}
+
+impl Eq(OracleSpecKind) = {
+  eq = (a, b) =>
+    match (a) {
+      @OraclePreludeOpaque =>
+        match (b) {
+          @OraclePreludeOpaque => True,
+          _ => False
+        },
+      @OraclePreludeFunction =>
+        match (b) {
+          @OraclePreludeFunction => True,
+          _ => False
+        },
+      @OracleNumericOperator =>
+        match (b) {
+          @OracleNumericOperator => True,
+          _ => False
+        }
+    }
+}
+
+impl Eq(OracleSemanticsDomain) = {
+  eq = (a, b) =>
+    match (a) {
+      @DomNone =>
+        match (b) {
+          @DomNone => True,
+          _ => False
+        },
+      @DomString =>
+        match (b) {
+          @DomString => True,
+          _ => False
+        },
+      @DomFloat =>
+        match (b) {
+          @DomFloat => True,
+          _ => False
+        },
+      @DomSeedPrng =>
+        match (b) {
+          @DomSeedPrng => True,
+          _ => False
+        },
+      @DomIoRandom =>
+        match (b) {
+          @DomIoRandom => True,
+          _ => False
+        },
+      @DomBits =>
+        match (b) {
+          @DomBits => True,
+          _ => False
+        },
+      @DomSimd =>
+        match (b) {
+          @DomSimd => True,
+          _ => False
+        }
+    }
+}
+
+isBitwiseOp: BuiltinOpKind -> Bool
+isBitwiseOp = op =>
+  match (op) {
+    @OpBitAnd => True,
+    @OpBitOr => True,
+    @OpBitXor => True,
+    @OpBitNot => True,
+    @OpShl => True,
+    @OpShr => True,
+    @OpSar => True,
+    @OpRotl => True,
+    @OpRotr => True,
+    @OpPopcount => True,
+    @OpClz => True,
+    @OpCtz => True,
+    _ => False
+  }
+
+isDivOrModOp: BuiltinOpKind -> Bool
+isDivOrModOp = op =>
+  match (op) {
+    @OpDiv => True,
+    @OpMod => True,
+    _ => False
+  }
+
+builtinNumericTypes: List(NumericTypeDesc) = [
+  {
+    id = "std:Int",
+    name = "Int",
+    suffix = "Int",
+    kind = NumInteger,
+    bits = None,
+    signed = True,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = None
+  },
+  {
+    id = "std:Float",
+    name = "Float",
+    suffix = "Float",
+    kind = NumFloat,
+    bits = Some(64),
+    signed = False,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = Some("std:floatFromInt"),
+    ffiDescriptor = Some("f64")
+  },
+  {
+    id = "std:Float32",
+    name = "Float32",
+    suffix = "Float32",
+    kind = NumFloat,
+    bits = Some(32),
+    signed = False,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = Some("std:float32FromInt"),
+    ffiDescriptor = Some("f32")
+  },
+  {
+    id = "std:Int8",
+    name = "Int8",
+    suffix = "Int8",
+    kind = NumInteger,
+    bits = Some(8),
+    signed = True,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("i8")
+  },
+  {
+    id = "std:Int16",
+    name = "Int16",
+    suffix = "Int16",
+    kind = NumInteger,
+    bits = Some(16),
+    signed = True,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("i16")
+  },
+  {
+    id = "std:Int32",
+    name = "Int32",
+    suffix = "Int32",
+    kind = NumInteger,
+    bits = Some(32),
+    signed = True,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("i32")
+  },
+  {
+    id = "std:Int64",
+    name = "Int64",
+    suffix = "Int64",
+    kind = NumInteger,
+    bits = Some(64),
+    signed = True,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("i64")
+  },
+  {
+    id = "std:UInt8",
+    name = "UInt8",
+    suffix = "UInt8",
+    kind = NumInteger,
+    bits = Some(8),
+    signed = False,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("u8")
+  },
+  {
+    id = "std:UInt16",
+    name = "UInt16",
+    suffix = "UInt16",
+    kind = NumInteger,
+    bits = Some(16),
+    signed = False,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("u16")
+  },
+  {
+    id = "std:UInt32",
+    name = "UInt32",
+    suffix = "UInt32",
+    kind = NumInteger,
+    bits = Some(32),
+    signed = False,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("u32")
+  },
+  {
+    id = "std:UInt64",
+    name = "UInt64",
+    suffix = "UInt64",
+    kind = NumInteger,
+    bits = Some(64),
+    signed = False,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprValue,
+    fromIntOp = None,
+    ffiDescriptor = Some("u64")
+  }
+]
+
+builtinTypeAliases: List(Pair(String, String)) = [
+  { first = "Float64", second = "std:Float" }
+]
+
+builtinExtraTypeNamePairs: List(Pair(String, String)) = [
+  { first = "String", second = "std:String" },
+  { first = "Char", second = "std:Char" },
+  { first = "Bool", second = boolTypeId },
+  { first = "Nat", second = "std:Nat" },
+  { first = "Void", second = "std:Void" },
+  { first = "Unit", second = "std:Unit" },
+  { first = "IO", second = "std:IO" },
+  { first = "World", second = "std:World" },
+  { first = "TypeUniverse", second = "std:TypeUniverse" },
+  { first = "Equal", second = equalTypeId }
+]
+
+builtinExtraOperatorDescriptors: List(Pair(String, BuiltinOpKind)) = [
+  { first = "std:eqString", second = OpEqString },
+  { first = "std:ltString", second = OpLtString },
+  { first = "std:concatString", second = OpConcatString },
+  { first = "std:formatFloatFixed", second = OpFormatFloatFixed },
+  { first = "std:eqChar", second = OpEqChar },
+  { first = "std:ltChar", second = OpLtChar },
+  { first = "std:showChar", second = OpShowChar }
+]
+
+builtinNumericTypeById: String -> Maybe(NumericTypeDesc)
+builtinNumericTypeById = id =>
+  find<NumericTypeDesc>(builtinNumericTypes, d => d.id == id)
+
+builtinTypeNameAlist: () -> List(Pair(String, String))
+builtinTypeNameAlist = () =>
+  appendList<Pair(String, String)>(
+    mapList<NumericTypeDesc, Pair(String, String)>(
+      builtinNumericTypes,
+      d => { first = d.name, second = d.id }
+    ),
+    builtinTypeAliases
+  )
+
+builtinPrimitiveTypeNameAlist: () -> List(Pair(String, String))
+builtinPrimitiveTypeNameAlist = () =>
+  appendList<Pair(String, String)>(
+    builtinTypeNameAlist(),
+    builtinExtraTypeNamePairs
+  )
+
+builtinReservedNumericNames: () -> List(String)
+builtinReservedNumericNames = () =>
+  mapList<Pair(String, String), String>(builtinTypeNameAlist(), p => p.first)
+
+builtinLiteralTypeId: LiteralValue -> String
+builtinLiteralTypeId =
+  @IntVal(_) => "std:Int"
+  <| @FloatVal(_) => "std:Float"
+  <| @StringVal(_) => "std:String"
+  <| @CharVal(_) => "std:Char"
+
+makeOpDesc: (
+  String,
+  String,
+  BuiltinOpKind,
+  Maybe(String),
+  List(String),
+  String
+) -> BuiltinOpDesc
+makeOpDesc = (id, name, op, typeId, argTypes, resultType) => {
+  id = id,
+  name = name,
+  op = op,
+  typeId = typeId,
+  argTypes = argTypes,
+  resultType = resultType
+}
+
+builtinNumericStandardOps: NumericTypeDesc -> List(BuiltinOpDesc)
+builtinNumericStandardOps = desc =>
+  let tid = desc.id in
+  let sfx = desc.suffix in
+  let base = [
+    makeOpDesc(
+      "std:eq" + sfx,
+      "eq" + sfx,
+      OpEq,
+      Some(tid),
+      [tid, tid],
+      boolTypeId
+    ),
+    makeOpDesc(
+      "std:lt" + sfx,
+      "lt" + sfx,
+      OpLt,
+      Some(tid),
+      [tid, tid],
+      boolTypeId
+    ),
+    makeOpDesc("std:add" + sfx, "add" + sfx, OpAdd, Some(tid), [tid, tid], tid),
+    makeOpDesc("std:mul" + sfx, "mul" + sfx, OpMul, Some(tid), [tid, tid], tid),
+    makeOpDesc("std:neg" + sfx, "neg" + sfx, OpNeg, Some(tid), [tid], tid),
+    makeOpDesc("std:div" + sfx, "div" + sfx, OpDiv, Some(tid), [tid, tid], tid),
+    makeOpDesc(
+      "std:show" + sfx,
+      "show" + sfx,
+      OpShow,
+      Some(tid),
+      [tid],
+      "std:String"
+    )
+  ] in
+  if desc.kind == NumInteger then
+    appendList<BuiltinOpDesc>(
+      base,
+      [
+        makeOpDesc(
+          "std:mod" + sfx,
+          "mod" + sfx,
+          OpMod,
+          Some(tid),
+          [tid, tid],
+          tid
+        )
+      ]
+    )
+  else
+    base
+
+builtinNumericBitwiseOps: NumericTypeDesc -> List(BuiltinOpDesc)
+builtinNumericBitwiseOps = desc =>
+  match (desc.bits) {
+    @None => [],
+    @Some(_) =>
+      if desc.kind == NumInteger then
+        let tid = desc.id in
+        let sfx = desc.suffix in
+        let u32 = "std:UInt32" in
+        let base = [
+          makeOpDesc(
+            "std:bitAnd" + sfx,
+            "bitAnd" + sfx,
+            OpBitAnd,
+            Some(tid),
+            [tid, tid],
+            tid
+          ),
+          makeOpDesc(
+            "std:bitOr" + sfx,
+            "bitOr" + sfx,
+            OpBitOr,
+            Some(tid),
+            [tid, tid],
+            tid
+          ),
+          makeOpDesc(
+            "std:bitXor" + sfx,
+            "bitXor" + sfx,
+            OpBitXor,
+            Some(tid),
+            [tid, tid],
+            tid
+          ),
+          makeOpDesc(
+            "std:bitNot" + sfx,
+            "bitNot" + sfx,
+            OpBitNot,
+            Some(tid),
+            [tid],
+            tid
+          ),
+          makeOpDesc(
+            "std:shl" + sfx,
+            "shl" + sfx,
+            OpShl,
+            Some(tid),
+            [tid, u32],
+            tid
+          ),
+          makeOpDesc(
+            "std:shr" + sfx,
+            "shr" + sfx,
+            OpShr,
+            Some(tid),
+            [tid, u32],
+            tid
+          ),
+          makeOpDesc(
+            "std:rotl" + sfx,
+            "rotl" + sfx,
+            OpRotl,
+            Some(tid),
+            [tid, u32],
+            tid
+          ),
+          makeOpDesc(
+            "std:rotr" + sfx,
+            "rotr" + sfx,
+            OpRotr,
+            Some(tid),
+            [tid, u32],
+            tid
+          ),
+          makeOpDesc(
+            "std:popcount" + sfx,
+            "popcount" + sfx,
+            OpPopcount,
+            Some(tid),
+            [tid],
+            u32
+          ),
+          makeOpDesc(
+            "std:clz" + sfx,
+            "clz" + sfx,
+            OpClz,
+            Some(tid),
+            [tid],
+            u32
+          ),
+          makeOpDesc("std:ctz" + sfx, "ctz" + sfx, OpCtz, Some(tid), [tid], u32)
+        ] in
+        if desc.signed then
+          appendList<BuiltinOpDesc>(
+            base,
+            [
+              makeOpDesc(
+                "std:sar" + sfx,
+                "sar" + sfx,
+                OpSar,
+                Some(tid),
+                [tid, u32],
+                tid
+              )
+            ]
+          )
+        else
+          base
+      else
+        []
+  }
+
+builtinNumericConversionOps: () -> List(BuiltinOpDesc)
+builtinNumericConversionOps = () =>
+  let floatConvs = [
+    makeOpDesc(
+      "std:floatFromInt",
+      "floatFromInt",
+      OpIntToFloat,
+      Some("std:Float"),
+      ["std:Int"],
+      "std:Float"
+    ),
+    makeOpDesc(
+      "std:float32FromInt",
+      "float32FromInt",
+      OpIntToFloat,
+      Some("std:Float32"),
+      ["std:Int"],
+      "std:Float32"
+    ),
+    makeOpDesc(
+      "std:float32ToFloat",
+      "float32ToFloat",
+      OpFloatToFloat,
+      Some("std:Float"),
+      ["std:Float32"],
+      "std:Float"
+    ),
+    makeOpDesc(
+      "std:floatToFloat32",
+      "floatToFloat32",
+      OpFloatToFloat,
+      Some("std:Float32"),
+      ["std:Float"],
+      "std:Float32"
+    )
+  ] in
+  let fixedConvs = flatMapList<NumericTypeDesc, BuiltinOpDesc>(
+    builtinNumericTypes,
+    desc =>
+      match (desc.bits) {
+        @None => [],
+        @Some(_) =>
+          if desc.kind == NumInteger then
+            let lower = Strings.toLower(desc.name) in
+            [
+              makeOpDesc(
+                "std:" + lower + "ToInt",
+                lower + "ToInt",
+                OpFixedToInt,
+                Some(desc.id),
+                [desc.id],
+                "std:Int"
+              ),
+              makeOpDesc(
+                "std:intTo" + desc.name,
+                "intTo" + desc.name,
+                OpIntToFixed,
+                Some(desc.id),
+                ["std:Int"],
+                desc.id
+              )
+            ]
+          else
+            []
+      }
+  ) in
+  appendList<BuiltinOpDesc>(floatConvs, fixedConvs)
+
+builtinCoreOperatorDescriptors: () -> List(BuiltinOpDesc)
+builtinCoreOperatorDescriptors = () =>
+  let stdOps = flatMapList<NumericTypeDesc, BuiltinOpDesc>(
+    builtinNumericTypes,
+    builtinNumericStandardOps
+  ) in
+  let bitOps = flatMapList<NumericTypeDesc, BuiltinOpDesc>(
+    builtinNumericTypes,
+    builtinNumericBitwiseOps
+  ) in
+  appendList<BuiltinOpDesc>(
+    appendList<BuiltinOpDesc>(stdOps, bitOps),
+    builtinNumericConversionOps()
+  )
+
+builtinOperatorNameAlist: () -> List(Pair(String, String))
+builtinOperatorNameAlist = () =>
+  mapList<BuiltinOpDesc, Pair(String, String)>(
+    builtinCoreOperatorDescriptors(),
+    d => { first = d.name, second = d.id }
+  )
+
+builtinOperatorTotalP: BuiltinOpDesc -> Bool
+builtinOperatorTotalP = desc =>
+  if isDivOrModOp(desc.op) then
+    match (desc.typeId) {
+      @None => True,
+      @Some(tid) =>
+        match (builtinNumericTypeById(tid)) {
+          @Some(td) => td.kind != NumInteger,
+          @None => True
+        }
+    }
+  else
+    True
+
+builtinTypeZeroTerm: () -> CoreTerm
+builtinTypeZeroTerm = () => Universe(Global("std:Z", None), None)
+
+makeStdCoreDef: (
+  String,
+  CoreDefKind,
+  CoreTerm,
+  Maybe(CoreTerm),
+  Bool,
+  Bool,
+  Bool,
+  RuntimeRepr
+) -> CoreDef
+makeStdCoreDef = (id, kind, sig, body, totalP, pureP, unrestrictedP, repr) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = body,
+  totalP = totalP,
+  pureP = pureP,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = unrestrictedP,
+  runtimeRepresentation = repr,
+  mutualGroupId = None,
+  span = None
+}
+
+builtinNumericTypeDef: NumericTypeDesc -> CoreDef
+builtinNumericTypeDef = desc =>
+  makeStdCoreDef(
+    desc.id,
+    DefOracle,
+    builtinTypeZeroTerm(),
+    None,
+    True,
+    True,
+    desc.unrestrictedP,
+    desc.runtimeRepresentation
+  )
+
+buildArgBinders: (List(String), Int) -> List(Binder)
+buildArgBinders <- (argTypes, idx) =>
+  match (argTypes) {
+    @[] => [],
+    @[tid, ...rest] =>
+      let bName = if idx == 0 then "x" else "y" in
+      let b = makeBinder(
+        Some(bName),
+        Global(tid, None),
+        Default,
+        Explicit,
+        NoneRole,
+        None
+      ) in
+      [b, ...buildArgBinders(rest, idx + 1)]
+  }
+
+builtinOperatorDef: BuiltinOpDesc -> CoreDef
+builtinOperatorDef = desc =>
+  let sig = PiGroup(
+    buildArgBinders(desc.argTypes, 0),
+    Global(desc.resultType, None),
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  makeStdCoreDef(
+    desc.id,
+    DefOracle,
+    sig,
+    None,
+    builtinOperatorTotalP(desc),
+    True,
+    False,
+    ReprNone
+  )
+
+builtinEqualTypeDef: () -> CoreDef
+builtinEqualTypeDef = () =>
+  let typeZero = builtinTypeZeroTerm() in
+  let sig = PiGroup(
+    [makeBinder(Some("A"), typeZero, Erased, Implicit, NoneRole, None)],
+    PiGroup(
+      [
+        makeBinder(Some("x"), Var(0, None), Default, Explicit, NoneRole, None),
+        makeBinder(Some("y"), Var(1, None), Default, Explicit, NoneRole, None)
+      ],
+      typeZero,
+      False,
+      Default,
+      Default,
+      None
+    ),
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  makeStdCoreDef(equalTypeId, DefOracle, sig, None, True, True, False, ReprNone)
+
+builtinCoreDefs: () -> List(CoreDef)
+builtinCoreDefs = () =>
+  let numDefs = mapList<NumericTypeDesc, CoreDef>(
+    builtinNumericTypes,
+    builtinNumericTypeDef
+  ) in
+  let opDefs = mapList<BuiltinOpDesc, CoreDef>(
+    builtinCoreOperatorDescriptors(),
+    builtinOperatorDef
+  ) in
+  [builtinEqualTypeDef(), ...appendList<CoreDef>(numDefs, opDefs)]
+
+preludeOpaqueOracleNames: List(String) = [
+  "Reader",
+  "Writer",
+  "Array",
+  "MutArray",
+  "ReadSlice",
+  "MutSlice",
+  "Seed",
+  "Actor",
+  "Join",
+  "Sender",
+  "Receiver",
+  "AtomicBool",
+  "AtomicU64",
+  "Positive",
+  "Vec16u8",
+  "Mask16",
+  "Vec4f32",
+  "Mask4",
+  "Vec2f64",
+  "Mask2",
+  "Vec4i32",
+  "Vec4u32"
+]
+
+preludeUnrestrictedOpaqueOracleNames: List(String) = [
+  "Actor",
+  "ReadSlice",
+  "AtomicBool",
+  "AtomicU64",
+  "Vec16u8",
+  "Mask16",
+  "Vec4f32",
+  "Mask4",
+  "Vec2f64",
+  "Mask2",
+  "Vec4i32",
+  "Vec4u32"
+]
+
+preludeSimdOracleNames: List(String) = [
+  "vec16u8Splat",
+  "vec16u8FromArray",
+  "vec16u8LoadRead",
+  "vec16u8LaneAt",
+  "vec16u8WithLane",
+  "vec16u8CmpEq",
+  "vec16u8CmpLt",
+  "vec16u8BitAnd",
+  "vec16u8BitOr",
+  "vec16u8BitXor",
+  "vec16u8Select",
+  "mask16ToBitmask",
+  "mask16Any",
+  "mask16All",
+  "vec4f32Splat",
+  "vec4f32From4",
+  "vec4f32LaneAt",
+  "vec4f32WithLane",
+  "vec4f32Add",
+  "vec4f32Sub",
+  "vec4f32Mul",
+  "vec4f32Div",
+  "vec4f32Sqrt",
+  "vec4f32Abs",
+  "vec4f32Neg",
+  "vec4f32Min",
+  "vec4f32Max",
+  "vec4f32Fma",
+  "vec4f32ReduceAdd",
+  "vec4f32CmpEq",
+  "vec4f32CmpLt",
+  "vec4f32CmpLe",
+  "vec4f32Select",
+  "mask4ToBitmask",
+  "mask4Any",
+  "mask4All",
+  "vec2f64Splat",
+  "vec2f64From2",
+  "vec2f64LaneAt",
+  "vec2f64WithLane",
+  "vec2f64Add",
+  "vec2f64Sub",
+  "vec2f64Mul",
+  "vec2f64Div",
+  "vec2f64Sqrt",
+  "vec2f64Abs",
+  "vec2f64Neg",
+  "vec2f64Min",
+  "vec2f64Max",
+  "vec2f64Fma",
+  "vec2f64ReduceAdd",
+  "vec2f64CmpEq",
+  "vec2f64CmpLt",
+  "vec2f64CmpLe",
+  "vec2f64Select",
+  "mask2ToBitmask",
+  "mask2Any",
+  "mask2All",
+  "vec4i32Splat",
+  "vec4i32From4",
+  "vec4i32LaneAt",
+  "vec4i32WithLane",
+  "vec4i32Add",
+  "vec4i32Sub",
+  "vec4i32Mul",
+  "vec4i32BitAnd",
+  "vec4i32BitOr",
+  "vec4i32BitXor",
+  "vec4i32CmpEq",
+  "vec4i32CmpLt",
+  "vec4i32Select",
+  "vec4i32ReduceAdd",
+  "vec4u32Splat",
+  "vec4u32From4",
+  "vec4u32LaneAt",
+  "vec4u32WithLane",
+  "vec4u32Add",
+  "vec4u32Sub",
+  "vec4u32Mul",
+  "vec4u32BitAnd",
+  "vec4u32BitOr",
+  "vec4u32BitXor",
+  "vec4u32CmpEq",
+  "vec4u32CmpLt",
+  "vec4u32Select",
+  "vec4u32ReduceAdd"
+]
+
+preludeEffectOracleQualifiedNames: List(String) = [
+  "osPrint",
+  "osReadLine",
+  "osRandomInt",
+  "osStart",
+  "osExit",
+  "osExitWithCode",
+  "osExitFailure",
+  "osStdin",
+  "osStdout",
+  "osStderr",
+  "osOpenRead",
+  "osOpenWrite",
+  "osOpenAppend",
+  "osReadFile",
+  "osWriteFile",
+  "osAppendFile",
+  "osExists",
+  "osListDir",
+  "osGetEnv",
+  "osCurrentTimeMillis",
+  "osPrintErr",
+  "osPrintLine",
+  "osPrintLineErr",
+  "readerReadLine",
+  "readerReadAll",
+  "readerReadAllLines",
+  "readerClose",
+  "writerWriteString",
+  "writerWriteLine",
+  "writerFlush",
+  "writerClose",
+  "spawn",
+  "actorSend",
+  "actorStop",
+  "actorJoin",
+  "channel",
+  "channelSend",
+  "channelRecv",
+  "atomicBoolNew",
+  "atomicBoolLoad",
+  "atomicBoolStore",
+  "atomicBoolCompareExchange",
+  "atomicU64New",
+  "atomicU64Load",
+  "atomicU64Store",
+  "atomicU64FetchAdd",
+  "atomicU64FetchSub",
+  "atomicU64CompareExchange",
+  "mutArrayWithReadViewIO",
+  "parJoin",
+  "parSplit",
+  "parForBlocks"
+]
+
+preludePureFunctionOracleNames: List(String) = appendList<String>(
+  [
+    "eqString",
+    "ltString",
+    "concatString",
+    "formatFloatFixed",
+    "eqChar",
+    "ltChar",
+    "showChar",
+    "intParse",
+    "floatParse",
+    "floatFloor",
+    "floatCeil",
+    "floatRound",
+    "floatToBits",
+    "bitsToFloat",
+    "seedFromInt",
+    "seedNext",
+    "arrayFromVect",
+    "arrayToVect",
+    "arrayAt",
+    "arrayModify",
+    "arraySlice",
+    "uint64ToFin",
+    "natToFin",
+    "prefetchArray",
+    "mutArrayNew",
+    "mutArrayThaw",
+    "mutArrayFreeze",
+    "mutArrayDispose",
+    "mutArrayGet",
+    "mutArraySet",
+    "mutArraySwap",
+    "mutArrayCopyFromArray",
+    "mutArrayCopyFromSlice",
+    "readSliceAt",
+    "mutArrayWithReadView",
+    "prefetchRead",
+    "mutSliceGet",
+    "mutSliceSet",
+    "mutSliceSwap",
+    "stringLength",
+    "stringCharAt",
+    "stringToChars",
+    "stringFromChars",
+    "stringSubstring",
+    "stringLines",
+    "stringWords",
+    "stringSplit",
+    "stringJoin",
+    "stringTrim",
+    "stringStartsWith",
+    "stringEndsWith",
+    "stringToUpper",
+    "stringToLower",
+    "stringContains",
+    "charIsDigit",
+    "charIsAlpha",
+    "charIsSpace",
+    "charToUpper",
+    "charToLower",
+    "charToInt",
+    "charFromInt",
+    "decPositive",
+    "intMeasure",
+    "intMeasureStep"
+  ],
+  preludeSimdOracleNames
+)
+
+stringInList: (String, List(String)) -> Bool
+stringInList = (needle, xs) => any<String>(xs, s => s == needle)
+
+preludeStringOracleNames: List(String) = [
+  "stringLength",
+  "stringCharAt",
+  "stringToChars",
+  "stringFromChars",
+  "stringSubstring",
+  "stringLines",
+  "stringWords",
+  "stringSplit",
+  "stringJoin",
+  "stringTrim",
+  "stringStartsWith",
+  "stringEndsWith",
+  "stringToUpper",
+  "stringToLower",
+  "stringContains"
+]
+
+preludeFloatOracleNames: List(String) = [
+  "floatParse",
+  "floatFloor",
+  "floatCeil",
+  "floatRound",
+  "floatToBits",
+  "bitsToFloat",
+  "formatFloatFixed"
+]
+
+preludeSeedOracleNames: List(String) = ["seedFromInt", "seedNext"]
+
+preludeOracleSemanticsDomain: String -> OracleSemanticsDomain
+preludeOracleSemanticsDomain = name =>
+  if stringInList(name, preludeStringOracleNames) then
+    DomString
+  else if stringInList(name, preludeFloatOracleNames) then
+    DomFloat
+  else if stringInList(name, preludeSeedOracleNames) then
+    DomSeedPrng
+  else if stringInList(name, preludeSimdOracleNames) then
+    DomSimd
+  else if name == "osRandomInt" then
+    DomIoRandom
+  else
+    DomNone
+
+buildBuiltinOracleSpecs: () -> List(OracleSpec)
+buildBuiltinOracleSpecs = () =>
+  let opaqueSpecs = mapList<String, OracleSpec>(
+    preludeOpaqueOracleNames,
+    name => {
+      id = "std:" + name,
+      purity = OraclePure,
+      totalP = True,
+      unrestrictedP = stringInList(name, preludeUnrestrictedOpaqueOracleNames),
+      runtimeHandlerP = False,
+      kind = OraclePreludeOpaque,
+      semanticsDomain = DomNone
+    }
+  ) in
+  let effectSpecs = mapList<String, OracleSpec>(
+    preludeEffectOracleQualifiedNames,
+    name => {
+      id = "std:" + name,
+      purity = OracleEffect,
+      totalP = False,
+      unrestrictedP = False,
+      runtimeHandlerP = True,
+      kind = OraclePreludeFunction,
+      semanticsDomain = preludeOracleSemanticsDomain(name)
+    }
+  ) in
+  let pureSpecs = mapList<String, OracleSpec>(
+    preludePureFunctionOracleNames,
+    name => {
+      id = "std:" + name,
+      purity = OraclePure,
+      totalP = True,
+      unrestrictedP = False,
+      runtimeHandlerP = True,
+      kind = OraclePreludeFunction,
+      semanticsDomain = preludeOracleSemanticsDomain(name)
+    }
+  ) in
+  let numericSpecs = mapList<BuiltinOpDesc, OracleSpec>(
+    builtinCoreOperatorDescriptors(),
+    desc =>
+      let dom = match (desc.typeId) {
+        @Some(tid) =>
+          match (builtinNumericTypeById(tid)) {
+            @Some(td) =>
+              if td.kind == NumFloat then
+                DomFloat
+              else if isBitwiseOp(desc.op) then
+                DomBits
+              else
+                DomNone,
+            @None => if isBitwiseOp(desc.op) then DomBits else DomNone
+          },
+        @None => if isBitwiseOp(desc.op) then DomBits else DomNone
+      } in
+      {
+        id = desc.id,
+        purity = OraclePure,
+        totalP = builtinOperatorTotalP(desc),
+        unrestrictedP = False,
+        runtimeHandlerP = True,
+        kind = OracleNumericOperator,
+        semanticsDomain = dom
+      }
+  ) in
+  appendList<OracleSpec>(
+    appendList<OracleSpec>(
+      appendList<OracleSpec>(opaqueSpecs, effectSpecs),
+      pureSpecs
+    ),
+    numericSpecs
+  )
+
+builtinOracleSpecs: List(OracleSpec) = buildBuiltinOracleSpecs()
+
+builtinOracleSpecMap: M.Map(String, OracleSpec) = foldl<
+  OracleSpec,
+  M.Map(String, OracleSpec)
+>(
+  builtinOracleSpecs,
+  M.empty<String, OracleSpec>(),
+  (acc, spec) => M.insert<String, OracleSpec>(acc, spec.id, spec)
+)
+
+lookupBuiltinOracleSpec: String -> Maybe(OracleSpec)
+lookupBuiltinOracleSpec = id =>
+  M.lookup<String, OracleSpec>(builtinOracleSpecMap, id)
+
+countRuntimeBinders: List(Binder) -> Int
+countRuntimeBinders <- binders =>
+  match (binders) {
+    @[] => 0,
+    @[b, ...rest] =>
+      let here = if b.multiplicity == Erased then 0 else 1 in
+      here + countRuntimeBinders(rest)
+  }
+
+coreSignatureRuntimeBinderCount: CoreTerm -> Int
+coreSignatureRuntimeBinderCount <- term =>
+  match (term) {
+    @PiGroup(binders, result, _, _, _, _) =>
+      countRuntimeBinders(binders) + coreSignatureRuntimeBinderCount(result),
+    _ => 0
+  }
+
+standardCoreEnv: () -> GlobalEnv
+standardCoreEnv = () =>
+  let typeZero = builtinTypeZeroTerm() in
+  let nat = Global("std:Nat", None) in
+  let boolTerm = Global(boolTypeId, None) in
+  let sType = PiGroup(
+    [makeBinder(Some("n"), nat, Default, Explicit, NoneRole, None)],
+    nat,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let maxType = PiGroup(
+    [
+      makeBinder(Some("a"), nat, Default, Explicit, NoneRole, None),
+      makeBinder(Some("b"), nat, Default, Explicit, NoneRole, None)
+    ],
+    nat,
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let tuBinder = makeBinder(Some("i"), nat, Erased, Explicit, NoneRole, None) in
+  let typeUniverseType = PiGroup(
+    [tuBinder],
+    Universe(AppGroup(Global("std:S", None), [Var(0, None)], None), None),
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let typeUniverseBody = LamGroup(
+    [tuBinder],
+    Universe(Var(0, None), None),
+    None
+  ) in
+  let worldType = PiGroup(
+    [makeBinder(Some("M"), typeZero, Erased, Explicit, NoneRole, None)],
+    PiGroup(
+      [makeBinder(Some("s"), Var(0, None), Erased, Explicit, NoneRole, None)],
+      typeZero,
+      False,
+      Default,
+      Default,
+      None
+    ),
+    False,
+    Default,
+    Default,
+    None
+  ) in
+  let emptyRecord = RecordType([], None) in
+  let trueSpec: ConstructorSpec = {
+    name = trueCtorName,
+    uniqueId = Some(trueCtorUid),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let falseSpec: ConstructorSpec = {
+    name = falseCtorName,
+    uniqueId = Some(falseCtorUid),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let boolChoice = Choice(Some(boolTypeId), [trueSpec, falseSpec], None) in
+  let trueValue = Constructor(
+    boolTerm,
+    trueCtorName,
+    Some(trueCtorUid),
+    [],
+    None
+  ) in
+  let falseValue = Constructor(
+    boolTerm,
+    falseCtorName,
+    Some(falseCtorUid),
+    [],
+    None
+  ) in
+  let natZSpec: ConstructorSpec = {
+    name = "Z",
+    uniqueId = Some("std:Nat:ctor:Z"),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let natSSpec: ConstructorSpec = {
+    name = "S",
+    uniqueId = Some("std:Nat:ctor:S"),
+    payloadTypes = [nat],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let natChoice = Choice(Some("std:Nat"), [natZSpec, natSSpec], None) in
+  let baseDefs = [
+    makeStdCoreDef(
+      "std:Nat",
+      DefInductive,
+      typeZero,
+      Some(natChoice),
+      True,
+      True,
+      False,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      "std:String",
+      DefOracle,
+      typeZero,
+      None,
+      True,
+      True,
+      True,
+      ReprValue
+    ),
+    makeStdCoreDef(
+      "std:Char",
+      DefOracle,
+      typeZero,
+      None,
+      True,
+      True,
+      True,
+      ReprValue
+    ),
+    makeStdCoreDef(
+      boolTypeId,
+      DefNominal,
+      typeZero,
+      Some(boolChoice),
+      True,
+      True,
+      False,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      "std:Unit",
+      DefAlias,
+      typeZero,
+      Some(emptyRecord),
+      True,
+      True,
+      True,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      "std:IO",
+      DefOracle,
+      typeZero,
+      None,
+      True,
+      True,
+      False,
+      ReprIoWitness
+    ),
+    makeStdCoreDef(
+      "std:World",
+      DefOracle,
+      worldType,
+      None,
+      True,
+      True,
+      False,
+      ReprOpaqueHandle
+    ),
+    makeStdCoreDef("std:Z", DefOracle, nat, None, True, True, False, ReprNone),
+    makeStdCoreDef(
+      "std:S",
+      DefOracle,
+      sType,
+      None,
+      True,
+      True,
+      False,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      "std:levelMax",
+      DefOracle,
+      maxType,
+      None,
+      True,
+      True,
+      False,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      "std:TypeUniverse",
+      DefFunction,
+      typeUniverseType,
+      Some(typeUniverseBody),
+      True,
+      True,
+      False,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      trueCtorUid,
+      DefAlias,
+      boolTerm,
+      Some(trueValue),
+      True,
+      True,
+      False,
+      ReprNone
+    ),
+    makeStdCoreDef(
+      falseCtorUid,
+      DefAlias,
+      boolTerm,
+      Some(falseValue),
+      True,
+      True,
+      False,
+      ReprNone
+    )
+  ] in
+  let allDefs = appendList<CoreDef>(baseDefs, builtinCoreDefs()) in
+  foldl<CoreDef, GlobalEnv>(
+    allDefs,
+    emptyGlobalEnv(),
+    (env, def) => M.insert<String, CoreDef>(env, def.id, def)
+  )
+
+export {
+  NumericKind,
+  NumericTypeDesc,
+  BuiltinOpKind,
+  BuiltinOpDesc,
+  OraclePurity,
+  OracleSpecKind,
+  OracleSemanticsDomain,
+  OracleSpec,
+  isBitwiseOp,
+  isDivOrModOp,
+  builtinNumericTypes,
+  builtinTypeAliases,
+  builtinExtraTypeNamePairs,
+  builtinExtraOperatorDescriptors,
+  builtinNumericTypeById,
+  builtinTypeNameAlist,
+  builtinPrimitiveTypeNameAlist,
+  builtinReservedNumericNames,
+  builtinLiteralTypeId,
+  builtinCoreOperatorDescriptors,
+  builtinOperatorNameAlist,
+  builtinOperatorTotalP,
+  builtinTypeZeroTerm,
+  builtinCoreDefs,
+  preludeOpaqueOracleNames,
+  preludeUnrestrictedOpaqueOracleNames,
+  preludeSimdOracleNames,
+  preludeEffectOracleQualifiedNames,
+  preludePureFunctionOracleNames,
+  preludeOracleSemanticsDomain,
+  builtinOracleSpecs,
+  builtinOracleSpecMap,
+  lookupBuiltinOracleSpec,
+  coreSignatureRuntimeBinderCount,
+  standardCoreEnv
+}

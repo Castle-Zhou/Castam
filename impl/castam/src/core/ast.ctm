@@ -1,28 +1,67 @@
+M = import("std:map")
+@{ toBits } = import("std:float")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
 import("utils/sexpr")
 import impl "utils/sexpr"
-@{ toBits } = import("std:float")
+
+boolTypeId: String = "std:Bool"
+
+equalTypeId: String = "std:Equal"
+
+trueCtorName: String = "True"
+
+falseCtorName: String = "False"
+
+trueCtorUid: String = "std:True"
+
+falseCtorUid: String = "std:False"
+
+reflCtorName: String = "Refl"
+
+reflCtorUid: String = "std:Refl"
+
+accIntroCtorName: String = "AccIntro"
+
+accIntroCtorUid: String = "std:AccIntro"
+
+Multiplicity = choice {
+  Default,
+  Affine,
+  Linear,
+  Erased
+}
+
+Visibility = choice { Explicit, Implicit }
+
+LiteralValue = choice {
+  IntVal(Int),
+  FloatVal(Float),
+  StringVal(String),
+  CharVal(Char)
+}
+
+CoreDefKind = choice {
+  DefAlias,
+  DefFunction,
+  DefRecursiveFunction,
+  DefInductive,
+  DefTypeFamily,
+  DefNominal,
+  DefOracle
+}
+
+RuntimeRepr = choice {
+  ReprNone,
+  ReprValue,
+  ReprIoWitness,
+  ReprOpaqueHandle
+}
 
 mutual {
-  Multiplicity = choice {
-    Default,
-    Affine,
-    Linear,
-    Erased
-  }
-
-  Visibility = choice { Explicit, Implicit }
-
-  BinderRole = choice {
+  BinderRole <- choice {
     NoneRole,
     Dictionary(interfaceId: String, args: List(CoreTerm)),
     Proof
-  }
-
-  LiteralValue = choice {
-    IntVal(Int),
-    FloatVal(Float),
-    StringVal(String),
-    CharVal(Char)
   }
 
   Binder = {
@@ -30,19 +69,27 @@ mutual {
     type: CoreTerm,
     multiplicity: Multiplicity,
     visibility: Visibility,
-    role: BinderRole
+    role: BinderRole,
+    span: Maybe(Span)
   }
 
-  Key = { name: String, type: CoreTerm, multiplicity: Multiplicity }
+  Key = {
+    name: String,
+    type: CoreTerm,
+    multiplicity: Multiplicity,
+    span: Maybe(Span)
+  }
 
-  RecordEntry = { name: String, value: CoreTerm }
+  RecordEntry = { name: String, value: CoreTerm, span: Maybe(Span) }
 
   ConstructorSpec = {
     name: String,
     uniqueId: Maybe(String),
     payloadTypes: List(CoreTerm),
     payloadMultiplicities: List(Multiplicity),
-    proofBinders: List(Binder)
+    payloadNames: List(Maybe(String)),
+    proofBinders: List(Binder),
+    span: Maybe(Span)
   }
 
   CaseAlternative = {
@@ -51,43 +98,1092 @@ mutual {
     binders: List(Binder),
     indexBinders: List(Binder),
     isImpossible: Bool,
-    body: Maybe(CoreTerm)
+    body: Maybe(CoreTerm),
+    span: Maybe(Span)
   }
 
+  RecEntry = { name: String, type: CoreTerm, body: CoreTerm, span: Maybe(Span) }
+
   CoreTerm <- choice {
-    Var(index: Nat),
-    Global(id: String),
-    Universe(level: CoreTerm),
+    Var(index: Int, span: Maybe(Span)),
+    Global(id: String, span: Maybe(Span)),
+    Universe(level: CoreTerm, span: Maybe(Span)),
     PiGroup(
       binders: List(Binder),
       result: CoreTerm,
       isTotal: Bool,
       resultMultiplicity: Multiplicity,
-      multiplicity: Multiplicity
+      multiplicity: Multiplicity,
+      span: Maybe(Span)
     ),
-    LamGroup(params: List(Binder), body: CoreTerm),
-    AppGroup(function: CoreTerm, args: List(CoreTerm)),
-    RecordType(keys: List(Key)),
-    RecordValue(entries: List(RecordEntry)),
-    Projection(expr: CoreTerm, key: String),
-    Let(binder: Binder, value: CoreTerm, body: CoreTerm),
-    Literal(value: LiteralValue),
-    Choice(nominalId: Maybe(String), constructors: List(ConstructorSpec)),
+    LamGroup(params: List(Binder), body: CoreTerm, span: Maybe(Span)),
+    AppGroup(function: CoreTerm, args: List(CoreTerm), span: Maybe(Span)),
+    RecordType(keys: List(Key), span: Maybe(Span)),
+    RecordValue(entries: List(RecordEntry), span: Maybe(Span)),
+    Projection(expr: CoreTerm, key: String, span: Maybe(Span)),
+    Let(binder: Binder, value: CoreTerm, body: CoreTerm, span: Maybe(Span)),
+    Literal(value: LiteralValue, span: Maybe(Span)),
+    Choice(
+      nominalId: Maybe(String),
+      constructors: List(ConstructorSpec),
+      span: Maybe(Span)
+    ),
     Constructor(
       owner: CoreTerm,
       name: String,
       uniqueId: Maybe(String),
-      payloads: List(CoreTerm)
+      payloads: List(CoreTerm),
+      span: Maybe(Span)
     ),
     Case(
       expr: CoreTerm,
       type: CoreTerm,
       resultType: CoreTerm,
       motive: Maybe(CoreTerm),
-      branches: List(CaseAlternative)
-    )
+      branches: List(CaseAlternative),
+      span: Maybe(Span)
+    ),
+    RecGroup(entries: List(RecEntry), span: Maybe(Span)),
+    Meta(id: Int, span: Maybe(Span)),
+    CoreRefl(type: CoreTerm, value: CoreTerm, span: Maybe(Span)),
+    Rewrite(
+      motive: CoreTerm,
+      proofTerm: CoreTerm,
+      value: CoreTerm,
+      span: Maybe(Span)
+    ),
+    CoreAcc(
+      types: List(CoreTerm),
+      relation: CoreTerm,
+      indices: List(CoreTerm),
+      span: Maybe(Span)
+    ),
+    CoreAccIntro(
+      types: List(CoreTerm),
+      relation: CoreTerm,
+      indices: List(CoreTerm),
+      below: CoreTerm,
+      span: Maybe(Span)
+    ),
+    WfRec(
+      evidence: CoreTerm,
+      step: CoreTerm,
+      indices: List(CoreTerm),
+      span: Maybe(Span)
+    ),
+    Newtype(nominalId: Maybe(String), underlying: CoreTerm, span: Maybe(Span)),
+    Coerce(term: CoreTerm, type: CoreTerm, span: Maybe(Span)),
+    MultiplicityType(kind: Multiplicity, type: CoreTerm, span: Maybe(Span))
   }
 }
+
+CoreDef = {
+  id: String,
+  kind: CoreDefKind,
+  signature: CoreTerm,
+  body: Maybe(CoreTerm),
+  totalP: Bool,
+  pureP: Bool,
+  coverageCompleteP: Bool,
+  valueMultiplicity: Multiplicity,
+  unrestrictedP: Bool,
+  runtimeRepresentation: RuntimeRepr,
+  mutualGroupId: Maybe(String),
+  span: Maybe(Span)
+}
+
+GlobalEnv = M.Map(String, CoreDef)
+
+CheckedProgram = {
+  definitions: List(CoreDef),
+  globalEnv: GlobalEnv,
+  runtimeDefinitions: List(CoreDef),
+  oracles: List(CoreDef)
+}
+
+impl Eq(Multiplicity) = {
+  eq = (a, b) =>
+    match (a) {
+      @Default =>
+        match (b) {
+          @Default => True,
+          _ => False
+        },
+      @Affine =>
+        match (b) {
+          @Affine => True,
+          _ => False
+        },
+      @Linear =>
+        match (b) {
+          @Linear => True,
+          _ => False
+        },
+      @Erased =>
+        match (b) {
+          @Erased => True,
+          _ => False
+        }
+    }
+}
+
+impl Eq(Visibility) = {
+  eq = (a, b) =>
+    match (a) {
+      @Explicit =>
+        match (b) {
+          @Explicit => True,
+          _ => False
+        },
+      @Implicit =>
+        match (b) {
+          @Implicit => True,
+          _ => False
+        }
+    }
+}
+
+impl Eq(LiteralValue) = {
+  eq = (a, b) =>
+    match (a) {
+      @IntVal(x) =>
+        match (b) {
+          @IntVal(y) => x == y,
+          _ => False
+        },
+      @FloatVal(x) =>
+        match (b) {
+          @FloatVal(y) => x == y,
+          _ => False
+        },
+      @StringVal(x) =>
+        match (b) {
+          @StringVal(y) => x == y,
+          _ => False
+        },
+      @CharVal(x) =>
+        match (b) {
+          @CharVal(y) => x == y,
+          _ => False
+        }
+    }
+}
+
+impl Eq(CoreDefKind) = {
+  eq = (a, b) =>
+    match (a) {
+      @DefAlias =>
+        match (b) {
+          @DefAlias => True,
+          _ => False
+        },
+      @DefFunction =>
+        match (b) {
+          @DefFunction => True,
+          _ => False
+        },
+      @DefRecursiveFunction =>
+        match (b) {
+          @DefRecursiveFunction => True,
+          _ => False
+        },
+      @DefInductive =>
+        match (b) {
+          @DefInductive => True,
+          _ => False
+        },
+      @DefTypeFamily =>
+        match (b) {
+          @DefTypeFamily => True,
+          _ => False
+        },
+      @DefNominal =>
+        match (b) {
+          @DefNominal => True,
+          _ => False
+        },
+      @DefOracle =>
+        match (b) {
+          @DefOracle => True,
+          _ => False
+        }
+    }
+}
+
+impl Eq(RuntimeRepr) = {
+  eq = (a, b) =>
+    match (a) {
+      @ReprNone =>
+        match (b) {
+          @ReprNone => True,
+          _ => False
+        },
+      @ReprValue =>
+        match (b) {
+          @ReprValue => True,
+          _ => False
+        },
+      @ReprIoWitness =>
+        match (b) {
+          @ReprIoWitness => True,
+          _ => False
+        },
+      @ReprOpaqueHandle =>
+        match (b) {
+          @ReprOpaqueHandle => True,
+          _ => False
+        }
+    }
+}
+
+binderRoleSameKind: (BinderRole, BinderRole) -> Bool
+binderRoleSameKind = (left, right) =>
+  match (left) {
+    @NoneRole =>
+      match (right) {
+        @NoneRole => True,
+        _ => False
+      },
+    @Proof =>
+      match (right) {
+        @Proof => True,
+        _ => False
+      },
+    @Dictionary(_, _) =>
+      match (right) {
+        @Dictionary(_, _) => True,
+        _ => False
+      }
+  }
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = <A: Type>(xs) => natToInt(lengthList<A>(xs))
+
+listGetInt: <A: Type>(List(A), Int) -> Maybe(A)
+listGetInt <- <A: Type>(xs, index) =>
+  if index < 0 then
+    None
+  else
+    match (xs) {
+      @[] => None,
+      @[head, ...rest] =>
+        if index == 0 then Some(head) else listGetInt<A>(rest, index - 1)
+    }
+
+makeBinder: (
+  Maybe(String),
+  CoreTerm,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  Maybe(Span)
+) -> Binder
+makeBinder = (name, ty, mult, vis, role, span) => {
+  name = name,
+  type = ty,
+  multiplicity = mult,
+  visibility = vis,
+  role = role,
+  span = span
+}
+
+makeKey: (String, CoreTerm, Multiplicity, Maybe(Span)) -> Key
+makeKey = (name, ty, mult, span) => {
+  name = name,
+  type = ty,
+  multiplicity = mult,
+  span = span
+}
+
+makeEqualTypeApplication: (CoreTerm, CoreTerm, CoreTerm, Maybe(Span)) ->
+  CoreTerm
+makeEqualTypeApplication = (typeCore, leftCore, rightCore, span) =>
+  AppGroup(
+    AppGroup(Global(equalTypeId, span), [typeCore], span),
+    [leftCore, rightCore],
+    span
+  )
+
+isCoreEqualApplication: CoreTerm -> Bool
+isCoreEqualApplication = term =>
+  match (term) {
+    @AppGroup(outer, args, _) =>
+      if listLenInt<CoreTerm>(args) == 2 then
+        match (outer) {
+          @AppGroup(head, outerArgs, _) =>
+            if listLenInt<CoreTerm>(outerArgs) == 1 then
+              match (head) {
+                @Global(id, _) => id == equalTypeId,
+                _ => False
+              }
+            else
+              False,
+          _ => False
+        }
+      else
+        False,
+    _ => False
+  }
+
+coreTermSpan: CoreTerm -> Maybe(Span)
+coreTermSpan =
+  @Var(_, sp) => sp
+  <| @Global(_, sp) => sp
+  <| @Universe(_, sp) => sp
+  <| @PiGroup(_, _, _, _, _, sp) => sp
+  <| @LamGroup(_, _, sp) => sp
+  <| @AppGroup(_, _, sp) => sp
+  <| @RecordType(_, sp) => sp
+  <| @RecordValue(_, sp) => sp
+  <| @Projection(_, _, sp) => sp
+  <| @Let(_, _, _, sp) => sp
+  <| @Literal(_, sp) => sp
+  <| @Choice(_, _, sp) => sp
+  <| @Constructor(_, _, _, _, sp) => sp
+  <| @Case(_, _, _, _, _, sp) => sp
+  <| @RecGroup(_, sp) => sp
+  <| @Meta(_, sp) => sp
+  <| @CoreRefl(_, _, sp) => sp
+  <| @Rewrite(_, _, _, sp) => sp
+  <| @CoreAcc(_, _, _, sp) => sp
+  <| @CoreAccIntro(_, _, _, _, sp) => sp
+  <| @WfRec(_, _, _, sp) => sp
+  <| @Newtype(_, _, sp) => sp
+  <| @Coerce(_, _, sp) => sp
+  <| @MultiplicityType(_, _, sp) => sp
+
+coreConstructorPayloadMultiplicity: (ConstructorSpec, Int) -> Multiplicity
+coreConstructorPayloadMultiplicity = (spec, index) =>
+  match (listGetInt<Multiplicity>(spec.payloadMultiplicities, index)) {
+    @Some(m) => m,
+    @None => Default
+  }
+
+multiplicityCompatible: (Multiplicity, Multiplicity) -> Bool
+multiplicityCompatible = (actual, required) =>
+  match (actual) {
+    @Default => True,
+    @Affine =>
+      match (required) {
+        @Default => False,
+        _ => True
+      },
+    @Linear =>
+      match (required) {
+        @Linear => True,
+        _ => False
+      },
+    @Erased =>
+      match (required) {
+        @Erased => True,
+        _ => False
+      }
+  }
+
+emptyGlobalEnv: () -> GlobalEnv
+emptyGlobalEnv = () => M.empty<String, CoreDef>()
+
+lookupCoreDef: (GlobalEnv, String) -> Maybe(CoreDef)
+lookupCoreDef = (env, id) => M.lookup<String, CoreDef>(env, id)
+
+registerCoreDef: (GlobalEnv, CoreDef) -> Result(GlobalEnv, Diagnostic)
+registerCoreDef = (env, def) =>
+  if M.member<String, CoreDef>(env, def.id) then
+    Err(
+      makeDiag(
+        PhaseKernel,
+        "duplicate-definition",
+        "duplicate global definition: " + def.id,
+        def.span,
+        None
+      )
+    )
+  else
+    Ok(M.insert<String, CoreDef>(env, def.id, def))
+
+WalkVarFn = (Int, Maybe(Span), Int) -> CoreTerm
+
+WalkMetaFn = (Int, Maybe(Span), Int) -> CoreTerm
+
+mutual {
+  coreWalkList: (List(CoreTerm), WalkVarFn, Int, Maybe(WalkMetaFn)) ->
+    List(CoreTerm)
+  coreWalkList <- (terms, onVar, depth, onMeta) =>
+    match (terms) {
+      @[] => [],
+      @[t, ...rest] => [
+        coreWalk(t, onVar, depth, onMeta),
+        ...coreWalkList(rest, onVar, depth, onMeta)
+      ]
+    }
+
+  coreWalkRole: (BinderRole, WalkVarFn, Int, Maybe(WalkMetaFn)) -> BinderRole
+  coreWalkRole <- (role, onVar, depth, onMeta) =>
+    match (role) {
+      @NoneRole => NoneRole,
+      @Proof => Proof,
+      @Dictionary(ifaceId, args) =>
+        Dictionary(ifaceId, coreWalkList(args, onVar, depth, onMeta))
+    }
+
+  coreWalkBinders: (List(Binder), WalkVarFn, Int, Maybe(WalkMetaFn)) -> {
+    binders: List(Binder),
+    depth: Int
+  }
+  coreWalkBinders <- (binders, onVar, depth, onMeta) =>
+    match (binders) {
+      @[] => { binders = [], depth = depth },
+      @[b, ...rest] =>
+        let newBinder = {
+          ...b,
+          type = coreWalk(b.type, onVar, depth, onMeta),
+          role = coreWalkRole(b.role, onVar, depth, onMeta)
+        } in
+        let tail = coreWalkBinders(rest, onVar, depth + 1, onMeta) in
+        { binders = [newBinder, ...tail.binders], depth = tail.depth }
+    }
+
+  coreWalkKeys: (List(Key), WalkVarFn, Int, Maybe(WalkMetaFn)) -> {
+    keys: List(Key),
+    depth: Int
+  }
+  coreWalkKeys <- (keys, onVar, depth, onMeta) =>
+    match (keys) {
+      @[] => { keys = [], depth = depth },
+      @[k, ...rest] =>
+        let newKey = { ...k, type = coreWalk(k.type, onVar, depth, onMeta) } in
+        let tail = coreWalkKeys(rest, onVar, depth + 1, onMeta) in
+        { keys = [newKey, ...tail.keys], depth = tail.depth }
+    }
+
+  coreWalkRecordEntries: (
+    List(RecordEntry),
+    WalkVarFn,
+    Int,
+    Maybe(WalkMetaFn)
+  ) -> List(RecordEntry)
+  coreWalkRecordEntries <- (entries, onVar, depth, onMeta) =>
+    match (entries) {
+      @[] => [],
+      @[e, ...rest] => [
+        { ...e, value = coreWalk(e.value, onVar, depth, onMeta) },
+        ...coreWalkRecordEntries(rest, onVar, depth, onMeta)
+      ]
+    }
+
+  coreWalkCtorSpecs: (
+    List(ConstructorSpec),
+    WalkVarFn,
+    Int,
+    Maybe(WalkMetaFn)
+  ) -> List(ConstructorSpec)
+  coreWalkCtorSpecs <- (specs, onVar, depth, onMeta) =>
+    match (specs) {
+      @[] => [],
+      @[spec, ...rest] =>
+        let payloadTypes = coreWalkList(
+          spec.payloadTypes,
+          onVar,
+          depth,
+          onMeta
+        ) in
+        let proofBinders: List(Binder) = match (spec.proofBinders) {
+          @[] => [],
+          bs =>
+            coreWalkBinders(
+              bs,
+              onVar,
+              depth + listLenInt<CoreTerm>(payloadTypes),
+              onMeta
+            ).binders
+        } in
+        let updated = {
+          ...spec,
+          payloadTypes = payloadTypes,
+          proofBinders = proofBinders
+        } in
+        [updated, ...coreWalkCtorSpecs(rest, onVar, depth, onMeta)]
+    }
+
+  coreWalkBranches: (
+    List(CaseAlternative),
+    WalkVarFn,
+    Int,
+    Maybe(WalkMetaFn)
+  ) -> List(CaseAlternative)
+  coreWalkBranches <- (branches, onVar, depth, onMeta) =>
+    match (branches) {
+      @[] => [],
+      @[alt, ...rest] =>
+        let idxRes = coreWalkBinders(alt.indexBinders, onVar, depth, onMeta) in
+        let bRes = coreWalkBinders(alt.binders, onVar, idxRes.depth, onMeta) in
+        let newBody = match (alt.body) {
+          @None => None,
+          @Some(bodyTerm) => Some(coreWalk(bodyTerm, onVar, bRes.depth, onMeta))
+        } in
+        let updated = {
+          ...alt,
+          indexBinders = idxRes.binders,
+          binders = bRes.binders,
+          body = newBody
+        } in
+        [updated, ...coreWalkBranches(rest, onVar, depth, onMeta)]
+    }
+
+  coreWalkRecEntries: (
+    List(RecEntry),
+    WalkVarFn,
+    Int,
+    Int,
+    Maybe(WalkMetaFn)
+  ) -> List(RecEntry)
+  coreWalkRecEntries <- (entries, onVar, depth, innerDepth, onMeta) =>
+    match (entries) {
+      @[] => [],
+      @[entry, ...rest] =>
+        let updated = {
+          ...entry,
+          type = coreWalk(entry.type, onVar, depth, onMeta),
+          body = coreWalk(entry.body, onVar, innerDepth, onMeta)
+        } in
+        [updated, ...coreWalkRecEntries(rest, onVar, depth, innerDepth, onMeta)]
+    }
+
+  coreWalk: (CoreTerm, WalkVarFn, Int, Maybe(WalkMetaFn)) -> CoreTerm
+  coreWalk <- (term, onVar, depth, onMeta) =>
+    match (term) {
+      @Var(index, span) => onVar(index, span, depth),
+      @Global(_, _) => term,
+      @Universe(level, span) =>
+        Universe(coreWalk(level, onVar, depth, onMeta), span),
+      @PiGroup(binders, result, isTotal, resultMult, mult, span) =>
+        let res = coreWalkBinders(binders, onVar, depth, onMeta) in
+        PiGroup(
+          res.binders,
+          coreWalk(result, onVar, res.depth, onMeta),
+          isTotal,
+          resultMult,
+          mult,
+          span
+        ),
+      @LamGroup(params, body, span) =>
+        let res = coreWalkBinders(params, onVar, depth, onMeta) in
+        LamGroup(res.binders, coreWalk(body, onVar, res.depth, onMeta), span),
+      @AppGroup(fnTerm, args, span) =>
+        AppGroup(
+          coreWalk(fnTerm, onVar, depth, onMeta),
+          coreWalkList(args, onVar, depth, onMeta),
+          span
+        ),
+      @RecordType(keys, span) =>
+        let res = coreWalkKeys(keys, onVar, depth, onMeta) in
+        RecordType(res.keys, span),
+      @RecordValue(entries, span) =>
+        RecordValue(coreWalkRecordEntries(entries, onVar, depth, onMeta), span),
+      @Projection(expr, key, span) =>
+        Projection(coreWalk(expr, onVar, depth, onMeta), key, span),
+      @Let(binder, value, body, span) =>
+        let newBinder = {
+          ...binder,
+          type = coreWalk(binder.type, onVar, depth, onMeta),
+          role = coreWalkRole(binder.role, onVar, depth, onMeta)
+        } in
+        Let(
+          newBinder,
+          coreWalk(value, onVar, depth, onMeta),
+          coreWalk(body, onVar, depth + 1, onMeta),
+          span
+        ),
+      @Literal(_, _) => term,
+      @Choice(nominalId, ctors, span) =>
+        Choice(nominalId, coreWalkCtorSpecs(ctors, onVar, depth, onMeta), span),
+      @Constructor(owner, name, uid, payloads, span) =>
+        Constructor(
+          coreWalk(owner, onVar, depth, onMeta),
+          name,
+          uid,
+          coreWalkList(payloads, onVar, depth, onMeta),
+          span
+        ),
+      @Case(expr, scrType, resType, motive, branches, span) =>
+        let newMotive = match (motive) {
+          @None => None,
+          @Some(m) => Some(coreWalk(m, onVar, depth, onMeta))
+        } in
+        Case(
+          coreWalk(expr, onVar, depth, onMeta),
+          coreWalk(scrType, onVar, depth, onMeta),
+          coreWalk(resType, onVar, depth, onMeta),
+          newMotive,
+          coreWalkBranches(branches, onVar, depth, onMeta),
+          span
+        ),
+      @RecGroup(entries, span) =>
+        let innerDepth = depth + listLenInt<RecEntry>(entries) in
+        RecGroup(
+          coreWalkRecEntries(entries, onVar, depth, innerDepth, onMeta),
+          span
+        ),
+      @Meta(id, span) =>
+        match (onMeta) {
+          @None => term,
+          @Some(f) => f(id, span, depth)
+        },
+      @CoreRefl(ty, val, span) =>
+        CoreRefl(
+          coreWalk(ty, onVar, depth, onMeta),
+          coreWalk(val, onVar, depth, onMeta),
+          span
+        ),
+      @Rewrite(motive, pf, val, span) =>
+        Rewrite(
+          coreWalk(motive, onVar, depth, onMeta),
+          coreWalk(pf, onVar, depth, onMeta),
+          coreWalk(val, onVar, depth, onMeta),
+          span
+        ),
+      @CoreAcc(types, rel, indices, span) =>
+        CoreAcc(
+          coreWalkList(types, onVar, depth, onMeta),
+          coreWalk(rel, onVar, depth, onMeta),
+          coreWalkList(indices, onVar, depth, onMeta),
+          span
+        ),
+      @CoreAccIntro(types, rel, indices, below, span) =>
+        CoreAccIntro(
+          coreWalkList(types, onVar, depth, onMeta),
+          coreWalk(rel, onVar, depth, onMeta),
+          coreWalkList(indices, onVar, depth, onMeta),
+          coreWalk(below, onVar, depth, onMeta),
+          span
+        ),
+      @WfRec(ev, step, indices, span) =>
+        WfRec(
+          coreWalk(ev, onVar, depth, onMeta),
+          coreWalk(step, onVar, depth, onMeta),
+          coreWalkList(indices, onVar, depth, onMeta),
+          span
+        ),
+      @Newtype(nominalId, underlying, span) =>
+        Newtype(nominalId, coreWalk(underlying, onVar, depth, onMeta), span),
+      @Coerce(inner, ty, span) =>
+        Coerce(
+          coreWalk(inner, onVar, depth, onMeta),
+          coreWalk(ty, onVar, depth, onMeta),
+          span
+        ),
+      @MultiplicityType(kind, ty, span) =>
+        MultiplicityType(kind, coreWalk(ty, onVar, depth, onMeta), span)
+    }
+}
+
+mutual {
+  coreVisitList: <A: Type>(
+    List(CoreTerm),
+    A,
+    Int,
+    Bool,
+    (A, CoreTerm, Int) -> A
+  ) -> A
+  coreVisitList <- <A: Type>(terms, acc, depth, visitRoleData, visitor) =>
+    match (terms) {
+      @[] => acc,
+      @[t, ...rest] =>
+        let acc1 = coreVisit<A>(t, acc, depth, visitRoleData, visitor) in
+        coreVisitList<A>(rest, acc1, depth, visitRoleData, visitor)
+    }
+
+  coreVisitRole: <A: Type>(BinderRole, A, Int, Bool, (A, CoreTerm, Int) -> A) ->
+    A
+  coreVisitRole <- <A: Type>(role, acc, depth, visitRoleData, visitor) =>
+    if visitRoleData then
+      match (role) {
+        @Dictionary(_, args) =>
+          coreVisitList<A>(args, acc, depth, visitRoleData, visitor),
+        _ => acc
+      }
+    else
+      acc
+
+  coreVisitBinders: <A: Type>(
+    List(Binder),
+    A,
+    Int,
+    Bool,
+    (A, CoreTerm, Int) -> A
+  ) -> { acc: A, depth: Int }
+  coreVisitBinders <- <A: Type>(binders, acc, depth, visitRoleData, visitor) =>
+    match (binders) {
+      @[] => { acc = acc, depth = depth },
+      @[b, ...rest] =>
+        let acc1 = coreVisit<A>(b.type, acc, depth, visitRoleData, visitor) in
+        let acc2 = coreVisitRole<A>(
+          b.role,
+          acc1,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        coreVisitBinders<A>(rest, acc2, depth + 1, visitRoleData, visitor)
+    }
+
+  coreVisitKeys: <A: Type>(List(Key), A, Int, Bool, (A, CoreTerm, Int) -> A) ->
+    A
+  coreVisitKeys <- <A: Type>(keys, acc, depth, visitRoleData, visitor) =>
+    match (keys) {
+      @[] => acc,
+      @[k, ...rest] =>
+        let acc1 = coreVisit<A>(k.type, acc, depth, visitRoleData, visitor) in
+        coreVisitKeys<A>(rest, acc1, depth + 1, visitRoleData, visitor)
+    }
+
+  coreVisitRecordEntries: <A: Type>(
+    List(RecordEntry),
+    A,
+    Int,
+    Bool,
+    (A, CoreTerm, Int) -> A
+  ) -> A
+  coreVisitRecordEntries <- <A: Type>(
+    entries,
+    acc,
+    depth,
+    visitRoleData,
+    visitor
+  ) =>
+    match (entries) {
+      @[] => acc,
+      @[e, ...rest] =>
+        let acc1 = coreVisit<A>(e.value, acc, depth, visitRoleData, visitor) in
+        coreVisitRecordEntries<A>(rest, acc1, depth, visitRoleData, visitor)
+    }
+
+  coreVisitCtorSpecs: <A: Type>(
+    List(ConstructorSpec),
+    A,
+    Int,
+    Bool,
+    (A, CoreTerm, Int) -> A
+  ) -> A
+  coreVisitCtorSpecs <- <A: Type>(specs, acc, depth, visitRoleData, visitor) =>
+    match (specs) {
+      @[] => acc,
+      @[spec, ...rest] =>
+        let acc1 = coreVisitList<A>(
+          spec.payloadTypes,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let proofDepth = depth + listLenInt<CoreTerm>(spec.payloadTypes) in
+        let acc2 = coreVisitBinders<A>(
+          spec.proofBinders,
+          acc1,
+          proofDepth,
+          visitRoleData,
+          visitor
+        ).acc in
+        coreVisitCtorSpecs<A>(rest, acc2, depth, visitRoleData, visitor)
+    }
+
+  coreVisitBranches: <A: Type>(
+    List(CaseAlternative),
+    A,
+    Int,
+    Bool,
+    (A, CoreTerm, Int) -> A
+  ) -> A
+  coreVisitBranches <- <A: Type>(
+    branches,
+    acc,
+    depth,
+    visitRoleData,
+    visitor
+  ) =>
+    match (branches) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let idxRes = coreVisitBinders<A>(
+          alt.indexBinders,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let bRes = coreVisitBinders<A>(
+          alt.binders,
+          idxRes.acc,
+          idxRes.depth,
+          visitRoleData,
+          visitor
+        ) in
+        let acc1 = match (alt.body) {
+          @None => bRes.acc,
+          @Some(bodyTerm) =>
+            coreVisit<A>(bodyTerm, bRes.acc, bRes.depth, visitRoleData, visitor)
+        } in
+        coreVisitBranches<A>(rest, acc1, depth, visitRoleData, visitor)
+    }
+
+  coreVisitRecEntries: <A: Type>(
+    List(RecEntry),
+    A,
+    Int,
+    Int,
+    Bool,
+    (A, CoreTerm, Int) -> A
+  ) -> A
+  coreVisitRecEntries <- <A: Type>(
+    entries,
+    acc,
+    depth,
+    innerDepth,
+    visitRoleData,
+    visitor
+  ) =>
+    match (entries) {
+      @[] => acc,
+      @[entry, ...rest] =>
+        let acc1 = coreVisit<A>(
+          entry.type,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let acc2 = coreVisit<A>(
+          entry.body,
+          acc1,
+          innerDepth,
+          visitRoleData,
+          visitor
+        ) in
+        coreVisitRecEntries<A>(
+          rest,
+          acc2,
+          depth,
+          innerDepth,
+          visitRoleData,
+          visitor
+        )
+    }
+
+  coreVisit: <A: Type>(CoreTerm, A, Int, Bool, (A, CoreTerm, Int) -> A) -> A
+  coreVisit <- <A: Type>(term, acc0, depth, visitRoleData, visitor) =>
+    let acc = visitor(acc0, term, depth) in
+    match (term) {
+      @Var(_, _) => acc,
+      @Global(_, _) => acc,
+      @Literal(_, _) => acc,
+      @Meta(_, _) => acc,
+      @Universe(level, _) =>
+        coreVisit<A>(level, acc, depth, visitRoleData, visitor),
+      @PiGroup(binders, result, _, _, _, _) =>
+        let res = coreVisitBinders<A>(
+          binders,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        coreVisit<A>(result, res.acc, res.depth, visitRoleData, visitor),
+      @LamGroup(params, body, _) =>
+        let res = coreVisitBinders<A>(
+          params,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        coreVisit<A>(body, res.acc, res.depth, visitRoleData, visitor),
+      @AppGroup(fnTerm, args, _) =>
+        let acc1 = coreVisit<A>(fnTerm, acc, depth, visitRoleData, visitor) in
+        coreVisitList<A>(args, acc1, depth, visitRoleData, visitor),
+      @RecordType(keys, _) =>
+        coreVisitKeys<A>(keys, acc, depth, visitRoleData, visitor),
+      @RecordValue(entries, _) =>
+        coreVisitRecordEntries<A>(entries, acc, depth, visitRoleData, visitor),
+      @Projection(expr, _, _) =>
+        coreVisit<A>(expr, acc, depth, visitRoleData, visitor),
+      @Let(binder, value, body, _) =>
+        let acc1 = coreVisit<A>(
+          binder.type,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let acc2 = coreVisitRole<A>(
+          binder.role,
+          acc1,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let acc3 = coreVisit<A>(value, acc2, depth, visitRoleData, visitor) in
+        coreVisit<A>(body, acc3, depth + 1, visitRoleData, visitor),
+      @Choice(_, ctors, _) =>
+        coreVisitCtorSpecs<A>(ctors, acc, depth, visitRoleData, visitor),
+      @Constructor(owner, _, _, payloads, _) =>
+        let acc1 = coreVisit<A>(owner, acc, depth, visitRoleData, visitor) in
+        coreVisitList<A>(payloads, acc1, depth, visitRoleData, visitor),
+      @Case(expr, scrType, resType, motive, branches, _) =>
+        let acc1 = coreVisit<A>(expr, acc, depth, visitRoleData, visitor) in
+        let acc2 = coreVisit<A>(scrType, acc1, depth, visitRoleData, visitor) in
+        let acc3 = coreVisit<A>(resType, acc2, depth, visitRoleData, visitor) in
+        let acc4 = match (motive) {
+          @None => acc3,
+          @Some(m) => coreVisit<A>(m, acc3, depth, visitRoleData, visitor)
+        } in
+        coreVisitBranches<A>(branches, acc4, depth, visitRoleData, visitor),
+      @RecGroup(entries, _) =>
+        let innerDepth = depth + listLenInt<RecEntry>(entries) in
+        coreVisitRecEntries<A>(
+          entries,
+          acc,
+          depth,
+          innerDepth,
+          visitRoleData,
+          visitor
+        ),
+      @CoreRefl(ty, val, _) =>
+        let acc1 = coreVisit<A>(ty, acc, depth, visitRoleData, visitor) in
+        coreVisit<A>(val, acc1, depth, visitRoleData, visitor),
+      @Rewrite(motive, pf, val, _) =>
+        let acc1 = coreVisit<A>(motive, acc, depth, visitRoleData, visitor) in
+        let acc2 = coreVisit<A>(pf, acc1, depth, visitRoleData, visitor) in
+        coreVisit<A>(val, acc2, depth, visitRoleData, visitor),
+      @CoreAcc(types, rel, indices, _) =>
+        let acc1 = coreVisitList<A>(
+          types,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let acc2 = coreVisit<A>(rel, acc1, depth, visitRoleData, visitor) in
+        coreVisitList<A>(indices, acc2, depth, visitRoleData, visitor),
+      @CoreAccIntro(types, rel, indices, below, _) =>
+        let acc1 = coreVisitList<A>(
+          types,
+          acc,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        let acc2 = coreVisit<A>(rel, acc1, depth, visitRoleData, visitor) in
+        let acc3 = coreVisitList<A>(
+          indices,
+          acc2,
+          depth,
+          visitRoleData,
+          visitor
+        ) in
+        coreVisit<A>(below, acc3, depth, visitRoleData, visitor),
+      @WfRec(ev, step, indices, _) =>
+        let acc1 = coreVisit<A>(ev, acc, depth, visitRoleData, visitor) in
+        let acc2 = coreVisit<A>(step, acc1, depth, visitRoleData, visitor) in
+        coreVisitList<A>(indices, acc2, depth, visitRoleData, visitor),
+      @Newtype(_, underlying, _) =>
+        coreVisit<A>(underlying, acc, depth, visitRoleData, visitor),
+      @Coerce(inner, ty, _) =>
+        let acc1 = coreVisit<A>(inner, acc, depth, visitRoleData, visitor) in
+        coreVisit<A>(ty, acc1, depth, visitRoleData, visitor),
+      @MultiplicityType(_, ty, _) =>
+        coreVisit<A>(ty, acc, depth, visitRoleData, visitor)
+    }
+}
+
+coreShift: (CoreTerm, Int, Int) -> CoreTerm
+coreShift = (term, delta, cutoff) =>
+  coreWalk(
+    term,
+    (index, span, depth) =>
+      if index >= cutoff + depth then
+        Var(index + delta, span)
+      else
+        Var(index, span),
+    0,
+    None
+  )
+
+coreShiftChecked: (CoreTerm, Int, Int) -> Result(CoreTerm, Diagnostic)
+coreShiftChecked = (term, delta, cutoff) =>
+  let hasNegative = coreVisit<Bool>(
+    term,
+    False,
+    0,
+    True,
+    (bad, node, depth) =>
+      if bad then
+        True
+      else
+        match (node) {
+          @Var(index, _) =>
+            if index >= cutoff + depth then index + delta < 0 else False,
+          _ => False
+        }
+  ) in
+  if hasNegative then
+    Err(
+      makeDiag(
+        PhaseKernel,
+        "negative-debruijn",
+        "de Bruijn shift produced a negative index",
+        coreTermSpan(term),
+        None
+      )
+    )
+  else
+    Ok(coreShift(term, delta, cutoff))
+
+coreSubstMany: (CoreTerm, List(CoreTerm)) -> CoreTerm
+coreSubstMany = (term, replacements) =>
+  let count = listLenInt<CoreTerm>(replacements) in
+  coreWalk(
+    term,
+    (index, span, depth) =>
+      let relative = index - depth in
+      if relative < 0 then
+        Var(index, span)
+      else if relative < count then
+        match (listGetInt<CoreTerm>(replacements, relative)) {
+          @Some(rep) => coreShift(rep, depth, 0),
+          @None => Var(index, span)
+        }
+      else
+        Var(index - count, span),
+    0,
+    None
+  )
+
+coreInstantiateGroup: (CoreTerm, List(CoreTerm)) -> CoreTerm
+coreInstantiateGroup = (body, args) =>
+  coreSubstMany(body, reverse<CoreTerm>(args))
+
+coreTermHasMeta: CoreTerm -> Bool
+coreTermHasMeta = term =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    True,
+    (found, node, _) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Meta(_, _) => True,
+          _ => False
+        }
+  )
+
+binderRoleTagToSexpr: BinderRole -> Sexpr
+binderRoleTagToSexpr =
+  @NoneRole => Sym("nil")
+  <| @Proof => Sym(":proof")
+  <| @Dictionary(_, _) => Sym(":dictionary")
 
 mutual {
   impl ToSexpr(Multiplicity) = {
@@ -102,12 +1198,19 @@ mutual {
     toSexpr = @Explicit => Sym(":explicit") <| @Implicit => Sym(":implicit")
   }
 
+  binderRoleDataToSexpr: BinderRole -> Sexpr
+  binderRoleDataToSexpr <-
+    @NoneRole => Sym("nil")
+    <| @Proof => Sym("nil")
+    <| @Dictionary(interfaceId, args) =>
+      SList([Sym(":role-data"), toSexpr(interfaceId), toSexpr(args)])
+
   impl ToSexpr(BinderRole) = {
     toSexpr =
       @NoneRole => Sym("nil")
+      <| @Proof => Sym(":proof")
       <| @Dictionary(interfaceId, args) =>
         SList([Sym(":role-data"), toSexpr(interfaceId), toSexpr(args)])
-      <| @Proof => Sym(":proof")
   }
 
   impl ToSexpr(LiteralValue) = {
@@ -146,7 +1249,8 @@ mutual {
         toSexpr(binder.type),
         toSexpr(binder.multiplicity),
         toSexpr(binder.visibility),
-        toSexpr(binder.role)
+        binderRoleTagToSexpr(binder.role),
+        binderRoleDataToSexpr(binder.role)
       ])
   }
 
@@ -167,14 +1271,17 @@ mutual {
 
   impl ToSexpr(ConstructorSpec) = {
     toSexpr = spec =>
-      SList([
+      let base = [
         Sym(":constructor-spec"),
         toSexpr(spec.name),
         toSexpr(spec.uniqueId),
         toSexpr(spec.payloadTypes),
-        toSexpr(spec.payloadMultiplicities),
-        toSexpr(spec.proofBinders)
-      ])
+        toSexpr(spec.payloadMultiplicities)
+      ] in
+      match (spec.proofBinders) {
+        @[] => SList(base),
+        bs => SList(appendList<Sexpr>(base, [toSexpr(bs)]))
+      }
   }
 
   impl ToSexpr(CaseAlternative) = {
@@ -190,12 +1297,29 @@ mutual {
       ])
   }
 
+  impl ToSexpr(RecEntry) = {
+    toSexpr = entry =>
+      SList([
+        Sym(":rec-entry"),
+        toSexpr(entry.name),
+        toSexpr(entry.type),
+        toSexpr(entry.body)
+      ])
+  }
+
   impl ToSexpr(CoreTerm) = {
     toSexpr =
-      @Var(index) => SList([Sym(":var"), toSexpr(index)])
-      <| @Global(id) => SList([Sym(":global"), toSexpr(id)])
-      <| @Universe(level) => SList([Sym(":universe"), toSexpr(level)])
-      <| @PiGroup(binders, result, isTotal, resultMultiplicity, multiplicity) =>
+      @Var(index, _) => SList([Sym(":var"), toSexpr(index)])
+      <| @Global(id, _) => SList([Sym(":global"), toSexpr(id)])
+      <| @Universe(level, _) => SList([Sym(":universe"), toSexpr(level)])
+      <| @PiGroup(
+        binders,
+        result,
+        isTotal,
+        resultMultiplicity,
+        multiplicity,
+        _
+      ) =>
         SList([
           Sym(":pi-group"),
           toSexpr(binders),
@@ -204,21 +1328,21 @@ mutual {
           toSexpr(resultMultiplicity),
           toSexpr(multiplicity)
         ])
-      <| @LamGroup(params, body) =>
+      <| @LamGroup(params, body, _) =>
         SList([Sym(":lam-group"), toSexpr(params), toSexpr(body)])
-      <| @AppGroup(function, args) =>
+      <| @AppGroup(function, args, _) =>
         SList([Sym(":app-group"), toSexpr(function), toSexpr(args)])
-      <| @RecordType(keys) => SList([Sym(":record-type"), toSexpr(keys)])
-      <| @RecordValue(entries) =>
+      <| @RecordType(keys, _) => SList([Sym(":record-type"), toSexpr(keys)])
+      <| @RecordValue(entries, _) =>
         SList([Sym(":record-value"), toSexpr(entries)])
-      <| @Projection(expr, key) =>
+      <| @Projection(expr, key, _) =>
         SList([Sym(":projection"), toSexpr(expr), toSexpr(key)])
-      <| @Let(binder, value, body) =>
+      <| @Let(binder, value, body, _) =>
         SList([Sym(":let"), toSexpr(binder), toSexpr(value), toSexpr(body)])
-      <| @Literal(value) => toSexpr(value)
-      <| @Choice(nominalId, constructors) =>
+      <| @Literal(value, _) => toSexpr(value)
+      <| @Choice(nominalId, constructors, _) =>
         SList([Sym(":choice"), toSexpr(nominalId), toSexpr(constructors)])
-      <| @Constructor(owner, name, uniqueId, payloads) =>
+      <| @Constructor(owner, name, uniqueId, payloads, _) =>
         SList([
           Sym(":constructor"),
           toSexpr(owner),
@@ -226,15 +1350,49 @@ mutual {
           toSexpr(uniqueId),
           toSexpr(payloads)
         ])
-      <| @Case(expr, type, resultType, motive, branches) =>
+      <| @Case(expr, scrType, resultType, motive, branches, _) =>
         SList([
           Sym(":case"),
           toSexpr(expr),
-          toSexpr(type),
+          toSexpr(scrType),
           toSexpr(resultType),
           toSexpr(motive),
           toSexpr(branches)
         ])
+      <| @RecGroup(entries, _) => SList([Sym(":rec-group"), toSexpr(entries)])
+      <| @Meta(id, _) => SList([Sym(":meta-id"), toSexpr(id)])
+      <| @CoreRefl(ty, value, _) =>
+        SList([Sym(":refl"), toSexpr(ty), toSexpr(value)])
+      <| @Rewrite(motive, pf, value, _) =>
+        SList([Sym(":rewrite"), toSexpr(motive), toSexpr(pf), toSexpr(value)])
+      <| @CoreAcc(types, relation, indices, _) =>
+        SList([
+          Sym(":acc"),
+          toSexpr(types),
+          toSexpr(relation),
+          toSexpr(indices)
+        ])
+      <| @CoreAccIntro(types, relation, indices, below, _) =>
+        SList([
+          Sym(":acc-intro"),
+          toSexpr(types),
+          toSexpr(relation),
+          toSexpr(indices),
+          toSexpr(below)
+        ])
+      <| @WfRec(evidence, step, indices, _) =>
+        SList([
+          Sym(":wf-rec"),
+          toSexpr(evidence),
+          toSexpr(step),
+          toSexpr(indices)
+        ])
+      <| @Newtype(nominalId, underlying, _) =>
+        SList([Sym(":newtype"), toSexpr(nominalId), toSexpr(underlying)])
+      <| @Coerce(term, ty, _) =>
+        SList([Sym(":coerce"), toSexpr(term), toSexpr(ty)])
+      <| @MultiplicityType(kind, ty, _) =>
+        SList([Sym(":multiplicity"), toSexpr(kind), toSexpr(ty)])
   }
 }
 
@@ -274,19 +1432,59 @@ impl Show(CaseAlternative) = {
   show = x => show(toSexpr(x))
 }
 
+impl Show(RecEntry) = {
+  show = x => show(toSexpr(x))
+}
+
 impl Show(CoreTerm) = {
   show = x => show(toSexpr(x))
 }
 
 export {
+  boolTypeId,
+  equalTypeId,
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  reflCtorName,
+  reflCtorUid,
+  accIntroCtorName,
+  accIntroCtorUid,
   Multiplicity,
   Visibility,
   BinderRole,
   LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
   Binder,
   Key,
   RecordEntry,
   ConstructorSpec,
   CaseAlternative,
-  CoreTerm
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  binderRoleSameKind,
+  listLenInt,
+  listGetInt,
+  makeBinder,
+  makeKey,
+  makeEqualTypeApplication,
+  isCoreEqualApplication,
+  coreTermSpan,
+  coreConstructorPayloadMultiplicity,
+  multiplicityCompatible,
+  emptyGlobalEnv,
+  lookupCoreDef,
+  registerCoreDef,
+  coreWalk,
+  coreVisit,
+  coreShift,
+  coreShiftChecked,
+  coreSubstMany,
+  coreInstantiateGroup,
+  coreTermHasMeta
 }

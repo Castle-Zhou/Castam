@@ -1,0 +1,540 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+M = import("std:map")
+@{ Span, makeSpan } = import("frontend/span")
+import impl "frontend/span"
+import("utils/sexpr")
+import impl "utils/sexpr"
+@{
+  boolTypeId,
+  equalTypeId,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  listLenInt,
+  makeBinder,
+  makeKey,
+  makeEqualTypeApplication,
+  isCoreEqualApplication,
+  coreTermSpan,
+  coreConstructorPayloadMultiplicity,
+  multiplicityCompatible,
+  emptyGlobalEnv,
+  lookupCoreDef,
+  registerCoreDef,
+  coreWalk,
+  coreVisit,
+  coreShift,
+  coreShiftChecked,
+  coreSubstMany,
+  coreInstantiateGroup,
+  coreTermHasMeta
+} = import("core/ast")
+import impl "core/ast"
+@{
+  NumericKind,
+  OraclePurity,
+  OracleSpecKind,
+  OracleSemanticsDomain,
+  builtinNumericTypes,
+  builtinTypeAliases,
+  builtinNumericTypeById,
+  builtinCoreOperatorDescriptors,
+  builtinOperatorTotalP,
+  preludeUnrestrictedOpaqueOracleNames,
+  lookupBuiltinOracleSpec,
+  coreSignatureRuntimeBinderCount,
+  standardCoreEnv
+} = import("core/builtins")
+import impl "core/builtins"
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+simpleBinder: (String, CoreTerm) -> Binder
+simpleBinder = (name, ty) =>
+  makeBinder(Some(name), ty, Default, Explicit, NoneRole, None)
+
+tests: List(Test) = [
+  suite(
+    "core/ast",
+    [
+      test(
+        "all 24 CoreTerm variants serialize to canonical S-expressions",
+        () =>
+          let sp = Some(makeSpan(1, 1, 1, 5)) in
+          let b = makeBinder(
+            Some("x"),
+            intTy,
+            Default,
+            Explicit,
+            NoneRole,
+            sp
+          ) in
+          let k = makeKey("a", intTy, Default, sp) in
+          let re: RecordEntry = { name = "a", value = Var(0, sp), span = sp } in
+          let spec: ConstructorSpec = {
+            name = "Pair",
+            uniqueId = Some("test:Pair"),
+            payloadTypes = [intTy, intTy],
+            payloadMultiplicities = [Default, Affine],
+            payloadNames = [Some("fst"), Some("snd")],
+            proofBinders = [],
+            span = sp
+          } in
+          let alt: CaseAlternative = {
+            constructorName = "Pair",
+            constructorUniqueId = Some("test:Pair"),
+            binders = [b],
+            indexBinders = [],
+            isImpossible = False,
+            body = Some(Var(0, sp)),
+            span = sp
+          } in
+          let recEntry: RecEntry = {
+            name = "f",
+            type = intTy,
+            body = Var(0, sp),
+            span = sp
+          } in
+          let terms = [
+            { tag = "(:var 0)", term = Var(0, sp) },
+            { tag = "(:global \"std:Int\")", term = Global("std:Int", sp) },
+            {
+              tag = "(:universe (:global \"std:Z\"))",
+              term = Universe(Global("std:Z", sp), sp)
+            },
+            {
+              tag = "(:pi-group ((:binder \"x\" (:global \"std:Int\") :default :explicit nil nil)) (:global \"std:Int\") t :default :default)",
+              term = PiGroup([b], intTy, True, Default, Default, sp)
+            },
+            {
+              tag = "(:lam-group ((:binder \"x\" (:global \"std:Int\") :default :explicit nil nil)) (:var 0))",
+              term = LamGroup([b], Var(0, sp), sp)
+            },
+            {
+              tag = "(:app-group (:global \"f\") ((:var 0)))",
+              term = AppGroup(Global("f", sp), [Var(0, sp)], sp)
+            },
+            {
+              tag = "(:record-type ((:field \"a\" (:global \"std:Int\") :default)))",
+              term = RecordType([k], sp)
+            },
+            {
+              tag = "(:record-value ((:entry \"a\" (:var 0))))",
+              term = RecordValue([re], sp)
+            },
+            {
+              tag = "(:projection (:var 0) \"a\")",
+              term = Projection(Var(0, sp), "a", sp)
+            },
+            {
+              tag = "(:let (:binder \"x\" (:global \"std:Int\") :default :explicit nil nil) (:literal :integer (:scalar 1)) (:var 0))",
+              term = Let(b, Literal(IntVal(1), sp), Var(0, sp), sp)
+            },
+            {
+              tag = "(:literal :string (:scalar \"hi\"))",
+              term = Literal(StringVal("hi"), sp)
+            },
+            {
+              tag = "(:choice \"test:P\" ((:constructor-spec \"Pair\" \"test:Pair\" ((:global \"std:Int\") (:global \"std:Int\")) (:default :affine))))",
+              term = Choice(Some("test:P"), [spec], sp)
+            },
+            {
+              tag = "(:constructor (:global \"test:P\") \"Pair\" \"test:Pair\" ((:var 0)))",
+              term = Constructor(
+                Global("test:P", sp),
+                "Pair",
+                Some("test:Pair"),
+                [Var(0, sp)],
+                sp
+              )
+            },
+            {
+              tag = "(:case (:var 0) (:global \"test:P\") (:global \"std:Int\") nil ((:alternative \"Pair\" \"test:Pair\" ((:binder \"x\" (:global \"std:Int\") :default :explicit nil nil)) nil (:var 0) ())))",
+              term = Case(
+                Var(0, sp),
+                Global("test:P", sp),
+                intTy,
+                None,
+                [alt],
+                sp
+              )
+            },
+            {
+              tag = "(:rec-group ((:rec-entry \"f\" (:global \"std:Int\") (:var 0))))",
+              term = RecGroup([recEntry], sp)
+            },
+            { tag = "(:meta-id 7)", term = Meta(7, sp) },
+            {
+              tag = "(:refl (:global \"std:Int\") (:literal :integer (:scalar 3)))",
+              term = CoreRefl(intTy, Literal(IntVal(3), sp), sp)
+            },
+            {
+              tag = "(:rewrite (:var 0) (:var 1) (:var 2))",
+              term = Rewrite(Var(0, sp), Var(1, sp), Var(2, sp), sp)
+            },
+            {
+              tag = "(:acc ((:global \"std:Nat\")) (:global \"lt\") ((:var 0)))",
+              term = CoreAcc(
+                [Global("std:Nat", sp)],
+                Global("lt", sp),
+                [Var(0, sp)],
+                sp
+              )
+            },
+            {
+              tag = "(:acc-intro ((:global \"std:Nat\")) (:global \"lt\") ((:var 0)) (:var 1))",
+              term = CoreAccIntro(
+                [Global("std:Nat", sp)],
+                Global("lt", sp),
+                [Var(0, sp)],
+                Var(1, sp),
+                sp
+              )
+            },
+            {
+              tag = "(:wf-rec (:var 0) (:var 1) ((:var 2)))",
+              term = WfRec(Var(0, sp), Var(1, sp), [Var(2, sp)], sp)
+            },
+            {
+              tag = "(:newtype \"test:Age\" (:global \"std:Int\"))",
+              term = Newtype(Some("test:Age"), intTy, sp)
+            },
+            {
+              tag = "(:coerce (:var 0) (:global \"test:Age\"))",
+              term = Coerce(Var(0, sp), Global("test:Age", sp), sp)
+            },
+            {
+              tag = "(:multiplicity :linear (:global \"std:Int\"))",
+              term = MultiplicityType(Linear, intTy, sp)
+            }
+          ] in
+          expectAll([
+            expectEq(listLenInt(terms), 24),
+            expectAll(map(terms, item => expectEq(show(item.term), item.tag))),
+            expectTrue(isSome(coreTermSpan(Var(0, sp)))),
+            expectEq(coreConstructorPayloadMultiplicity(spec, 1), Affine),
+            expectEq(coreConstructorPayloadMultiplicity(spec, 9), Default)
+          ])
+      ),
+      test(
+        "Binder 7-tuple ToSexpr covers NoneRole, Proof, and Dictionary",
+        () =>
+          let bNone = makeBinder(
+            Some("x"),
+            intTy,
+            Default,
+            Explicit,
+            NoneRole,
+            None
+          ) in
+          let bProof = makeBinder(None, intTy, Erased, Implicit, Proof, None) in
+          let bDict = makeBinder(
+            Some("d"),
+            intTy,
+            Default,
+            Implicit,
+            Dictionary("std:Eq", [Var(0, None)]),
+            None
+          ) in
+          expectAll([
+            expectEq(
+              show(bNone),
+              "(:binder \"x\" (:global \"std:Int\") :default :explicit nil nil)"
+            ),
+            expectEq(
+              show(bProof),
+              "(:binder nil (:global \"std:Int\") :erased :implicit :proof nil)"
+            ),
+            expectEq(
+              show(bDict),
+              "(:binder \"d\" (:global \"std:Int\") :default :implicit :dictionary (:role-data \"std:Eq\" ((:var 0))))"
+            )
+          ])
+      ),
+      test(
+        "ConstructorSpec includes proofBinders as 6th element only when non-empty",
+        () =>
+          let pf = makeBinder(
+            Some("p"),
+            intTy,
+            Erased,
+            Explicit,
+            Proof,
+            None
+          ) in
+          let specWithProof: ConstructorSpec = {
+            name = "Pos",
+            uniqueId = Some("test:Pos"),
+            payloadTypes = [intTy],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("n")],
+            proofBinders = [pf],
+            span = None
+          } in
+          expectEq(
+            show(specWithProof),
+            "(:constructor-spec \"Pos\" \"test:Pos\" ((:global \"std:Int\")) (:default) ((:binder \"p\" (:global \"std:Int\") :erased :explicit :proof nil)))"
+          )
+      ),
+      test(
+        "coreShift, coreSubstMany, and coreTermHasMeta descend into BinderRole.Dictionary.args",
+        () =>
+          let dictBinder = makeBinder(
+            Some("eqD"),
+            AppGroup(Global("std:Eq", None), [Var(0, None)], None),
+            Default,
+            Implicit,
+            Dictionary("std:Eq", [Var(0, None), Var(2, None)]),
+            None
+          ) in
+          let fnTerm = LamGroup(
+            [simpleBinder("a", typeZero), dictBinder],
+            Var(1, None),
+            None
+          ) in
+          let shifted = coreShift(fnTerm, 3, 0) in
+          let substTerm = coreSubstMany(fnTerm, [Global("std:String", None)]) in
+          let dictWithMeta = makeBinder(
+            Some("eqD"),
+            intTy,
+            Default,
+            Implicit,
+            Dictionary("std:Eq", [Meta(42, None)]),
+            None
+          ) in
+          let termWithMetaInDict = PiGroup(
+            [dictWithMeta],
+            intTy,
+            False,
+            Default,
+            Default,
+            None
+          ) in
+          let negShift = coreShiftChecked(Var(0, None), -1, 0) in
+          let negCheck = match (negShift) {
+            @Err(d) => expectEq(d.code, "negative-debruijn"),
+            @Ok(_) => fail("expected negative-debruijn error")
+          } in
+          expectAll([
+            expectEq(
+              show(shifted),
+              "(:lam-group ((:binder \"a\" (:universe (:global \"std:Z\")) :default :explicit nil nil) (:binder \"eqD\" (:app-group (:global \"std:Eq\") ((:var 0))) :default :implicit :dictionary (:role-data \"std:Eq\" ((:var 0) (:var 5))))) (:var 1))"
+            ),
+            expectEq(
+              show(substTerm),
+              "(:lam-group ((:binder \"a\" (:universe (:global \"std:Z\")) :default :explicit nil nil) (:binder \"eqD\" (:app-group (:global \"std:Eq\") ((:var 0))) :default :implicit :dictionary (:role-data \"std:Eq\" ((:var 0) (:var 1))))) (:var 1))"
+            ),
+            expectTrue(coreTermHasMeta(termWithMetaInDict)),
+            expectFalse(coreTermHasMeta(fnTerm)),
+            negCheck
+          ])
+      ),
+      test(
+        "coreSubstMany substitutes free vars inside Dictionary.args and RecGroup bodies",
+        () =>
+          let dictBinder = makeBinder(
+            Some("d"),
+            Var(0, None),
+            Default,
+            Implicit,
+            Dictionary("std:Ord", [Var(0, None)]),
+            None
+          ) in
+          let term = PiGroup(
+            [dictBinder],
+            Var(0, None),
+            False,
+            Default,
+            Default,
+            None
+          ) in
+          let res = coreSubstMany(term, [intTy]) in
+          let recTerm = RecGroup(
+            [
+              {
+                name = "self",
+                type = Var(0, None),
+                body = Var(1, None),
+                span = None
+              }
+            ],
+            None
+          ) in
+          let recRes = coreSubstMany(recTerm, [Global("std:Nat", None)]) in
+          expectAll([
+            expectEq(
+              show(res),
+              "(:pi-group ((:binder \"d\" (:global \"std:Int\") :default :implicit :dictionary (:role-data \"std:Ord\" ((:global \"std:Int\"))))) (:var 0) nil :default :default)"
+            ),
+            expectEq(
+              show(recRes),
+              "(:rec-group ((:rec-entry \"self\" (:global \"std:Nat\") (:global \"std:Nat\"))))"
+            )
+          ])
+      ),
+      test(
+        "coreInstantiateGroup, Equal helper, multiplicityCompatible, and registerCoreDef",
+        () =>
+          let eqTerm = makeEqualTypeApplication(
+            intTy,
+            Literal(IntVal(1), None),
+            Literal(IntVal(1), None),
+            None
+          ) in
+          let inst = coreInstantiateGroup(
+            AppGroup(Var(1, None), [Var(0, None)], None),
+            [Global("f", None), Literal(IntVal(9), None)]
+          ) in
+          let def1: CoreDef = {
+            id = "test:x",
+            kind = DefAlias,
+            signature = intTy,
+            body = Some(Literal(IntVal(1), None)),
+            totalP = True,
+            pureP = True,
+            coverageCompleteP = True,
+            valueMultiplicity = Default,
+            unrestrictedP = True,
+            runtimeRepresentation = ReprValue,
+            mutualGroupId = None,
+            span = None
+          } in
+          let envCheck = match (registerCoreDef(emptyGlobalEnv(), def1)) {
+            @Err(e) => fail("unexpected register error: " + show(e)),
+            @Ok(env1) =>
+              match (registerCoreDef(env1, def1)) {
+                @Err(e) =>
+                  expectAll([
+                    expectEq(e.code, "duplicate-definition"),
+                    expectTrue(isSome(lookupCoreDef(env1, "test:x")))
+                  ]),
+                @Ok(_) => fail("expected duplicate-definition error")
+              }
+          } in
+          expectAll([
+            expectTrue(isCoreEqualApplication(eqTerm)),
+            expectFalse(isCoreEqualApplication(intTy)),
+            expectEq(
+              show(inst),
+              "(:app-group (:global \"f\") ((:literal :integer (:scalar 9))))"
+            ),
+            expectTrue(multiplicityCompatible(Default, Linear)),
+            expectTrue(multiplicityCompatible(Affine, Erased)),
+            expectFalse(multiplicityCompatible(Affine, Default)),
+            expectTrue(multiplicityCompatible(Linear, Linear)),
+            expectFalse(multiplicityCompatible(Linear, Affine)),
+            envCheck
+          ])
+      ),
+      test(
+        "builtins cover 11 numeric types, 12 unrestricted opaque oracles, and standardCoreEnv",
+        () =>
+          let env = standardCoreEnv() in
+          let unrestrictedNames = [
+            "Actor",
+            "ReadSlice",
+            "AtomicBool",
+            "AtomicU64",
+            "Vec16u8",
+            "Mask16",
+            "Vec4f32",
+            "Mask4",
+            "Vec2f64",
+            "Mask2",
+            "Vec4i32",
+            "Vec4u32"
+          ] in
+          let all12Unrestricted = all<String>(
+            unrestrictedNames,
+            n =>
+              match (lookupBuiltinOracleSpec("std:" + n)) {
+                @Some(sp) => sp.unrestrictedP && sp.kind == OraclePreludeOpaque,
+                @None => False
+              }
+          ) in
+          let mutArrayRestricted = match (
+            lookupBuiltinOracleSpec("std:MutArray")
+          ) {
+            @Some(sp) => !sp.unrestrictedP,
+            @None => False
+          } in
+          let printSpecOk = match (lookupBuiltinOracleSpec("std:osPrint")) {
+            @Some(sp) => sp.purity == OracleEffect && !sp.totalP,
+            @None => False
+          } in
+          let simdSpecOk = match (lookupBuiltinOracleSpec("std:vec4f32Add")) {
+            @Some(sp) =>
+              sp.purity == OraclePure
+                && sp.totalP
+                && sp.semanticsDomain == DomSimd,
+            @None => False
+          } in
+          let divIntNonTotal = match (lookupBuiltinOracleSpec("std:divInt")) {
+            @Some(sp) => !sp.totalP,
+            @None => False
+          } in
+          let divFloatTotal = match (lookupBuiltinOracleSpec("std:divFloat")) {
+            @Some(sp) => sp.totalP && sp.semanticsDomain == DomFloat,
+            @None => False
+          } in
+          let equalRuntimeCount = match (lookupCoreDef(env, equalTypeId)) {
+            @Some(d) => coreSignatureRuntimeBinderCount(d.signature),
+            @None => -1
+          } in
+          let tuRuntimeCount = match (lookupCoreDef(env, "std:TypeUniverse")) {
+            @Some(d) => coreSignatureRuntimeBinderCount(d.signature),
+            @None => -1
+          } in
+          let addIntRuntimeCount = match (lookupCoreDef(env, "std:addInt")) {
+            @Some(d) => coreSignatureRuntimeBinderCount(d.signature),
+            @None => -1
+          } in
+          expectAll([
+            expectEq(listLenInt(builtinNumericTypes), 11),
+            expectEq(listLenInt(preludeUnrestrictedOpaqueOracleNames), 12),
+            expectTrue(all12Unrestricted),
+            expectTrue(mutArrayRestricted),
+            expectTrue(printSpecOk),
+            expectTrue(simdSpecOk),
+            expectTrue(divIntNonTotal),
+            expectTrue(divFloatTotal),
+            expectTrue(isSome(builtinNumericTypeById("std:UInt64"))),
+            expectTrue(isSome(lookupCoreDef(env, "std:Nat"))),
+            expectTrue(isSome(lookupCoreDef(env, boolTypeId))),
+            expectTrue(isSome(lookupCoreDef(env, "std:World"))),
+            expectTrue(isSome(lookupCoreDef(env, "std:sarInt32"))),
+            expectTrue(isSome(lookupCoreDef(env, "std:uint8ToInt"))),
+            expectTrue(isSome(lookupCoreDef(env, "std:intToUInt8"))),
+            expectEq(equalRuntimeCount, 2),
+            expectEq(tuRuntimeCount, 0),
+            expectEq(addIntRuntimeCount, 2)
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }
