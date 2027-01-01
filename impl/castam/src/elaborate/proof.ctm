@@ -1,6 +1,6 @@
 M = import("std:map")
 Strings = import("std:string")
-@{ Span, Diagnostic } = import("frontend/span")
+@{ Span, DiagPhase, Diagnostic } = import("frontend/span")
 @{
   ProofClauseKind,
   ProofClause,
@@ -36,6 +36,8 @@ import impl "core/ast"
 @{
   SemVal,
   EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   makeSemNeutralVar,
   unwrapSemMultiplicity
 } = import("core/value")
@@ -1507,57 +1509,72 @@ instantiateAccClauseImplicitsLoop <- (state, ctx, curCore, curTy, span) =>
 unifyAccProofDomainsLoop: (
   ElabState,
   ElabCtx,
-  SemVal,
+  List(Binder),
+  List(SemVal),
+  GlobalEnv,
   List(SemVal),
   Int,
-  List(SemVal),
   String,
   Span
 ) -> ElabResult(Unit)
 unifyAccProofDomainsLoop <- (
   state,
   outerCtx,
-  curTy,
+  piBinders,
+  curEnv,
+  piGlobals,
   expDoms,
   i,
-  wfProbes,
   targetName,
   span
 ) =>
   match (expDoms) {
     @[] => Ok({ value = {}, state = state }),
     @[expDom, ...rest] =>
-      let @Ok(wfDom) = instantiatePiDomain(state.evalCtx, curTy, wfProbes)
-        else! @Err(e) => Err(e) in
-      let u = unifyElabTypesCompatible(
-        stateWithEvalCtx(state, wfDom.ctx),
-        wfDom.value,
-        expDom,
-        outerCtx,
-        outerCtx.depth,
-        Some(span)
-      ) in
-      if !u.ok then
-        elabFail<Unit>(
-          u.state,
-          "type-mismatch",
-          "acc proof domain does not match parameter "
-            + show(i + 1)
-            + " of "
-            + targetName,
-          Some(span)
-        )
-      else
-        unifyAccProofDomainsLoop(
-          u.state,
-          outerCtx,
-          curTy,
-          rest,
-          i + 1,
-          appendList<SemVal>(wfProbes, [makeSemNeutralVar(outerCtx.depth + i)]),
-          targetName,
-          span
-        )
+      match (piBinders) {
+        @[] =>
+          elabFail<Unit>(
+            state,
+            "pi-domain-out-of-range",
+            "no remaining PiGroup binder domain to instantiate",
+            Some(span)
+          ),
+        @[binder, ...restB] =>
+          let innerCtx = enterCapturedGlobals(state.evalCtx, piGlobals) in
+          let @Ok(wfDom) = evalCore(innerCtx, binder.type, curEnv)
+            else! @Err(e) => Err(e) in
+          let ctxRestored = exitCapturedGlobals(state.evalCtx, wfDom.ctx) in
+          let u = unifyElabTypesCompatible(
+            stateWithEvalCtx(state, ctxRestored),
+            wfDom.value,
+            expDom,
+            outerCtx,
+            outerCtx.depth,
+            Some(span)
+          ) in
+          if !u.ok then
+            elabFail<Unit>(
+              u.state,
+              "type-mismatch",
+              "acc proof domain does not match parameter "
+                + show(i + 1)
+                + " of "
+                + targetName,
+              Some(span)
+            )
+          else
+            unifyAccProofDomainsLoop(
+              u.state,
+              outerCtx,
+              restB,
+              [makeSemNeutralVar(outerCtx.depth + i), ...curEnv],
+              piGlobals,
+              rest,
+              i + 1,
+              targetName,
+              span
+            )
+      }
   }
 
 checkAccProofIndicesLoop: (
@@ -1672,8 +1689,11 @@ elaborateWfTerminationClause = (
           )
             else! @Err(e) => Err(e) in
           match (instRes.value.type) {
-            @SemPiGroup(_, _, _, _, _) =>
-              let wfBinders = semPiBindersPf(instRes.value.type) in
+            @SemPiGroup(wfPiTerm, wfPiEnv, wfPiGlobals, _, _) =>
+              let wfBinders: List(Binder) = match (wfPiTerm) {
+                @PiGroup(bs, _, _, _, _, _) => bs,
+                _ => []
+              } in
               if listLenInt<Binder>(wfBinders) != arity then
                 elabFail<{ wfCore: CoreTerm, relation: SemVal }>(
                   instRes.state,
@@ -1690,10 +1710,11 @@ elaborateWfTerminationClause = (
                 let @Ok(uOk) = unifyAccProofDomainsLoop(
                   instRes.state,
                   outerCtx,
-                  instRes.value.type,
+                  wfBinders,
+                  wfPiEnv,
+                  wfPiGlobals,
                   explicitDomains,
                   0,
-                  [],
                   targetName,
                   exprSpan(valSurf)
                 )
@@ -2063,7 +2084,9 @@ renameImplicitGroupsFromSurface <- (groups, sps) =>
 
 collectExplicitDomainsLoop: (
   EvalCtx,
-  SemVal,
+  List(Binder),
+  List(SemVal),
+  GlobalEnv,
   Int,
   Int,
   Int,
@@ -2073,21 +2096,51 @@ collectExplicitDomainsLoop: (
     { domains: List(SemVal), probes: List(SemVal), ctx: EvalCtx },
     Diagnostic
   )
-collectExplicitDomainsLoop <- (ctx, piSem, i, arity, depth, probes, revDoms) =>
+collectExplicitDomainsLoop <- (
+  ctx,
+  piBinders,
+  curEnv,
+  piGlobals,
+  i,
+  arity,
+  depth,
+  revProbes,
+  revDoms
+) =>
   if i >= arity then
-    Ok({ domains = reverse<SemVal>(revDoms), probes = probes, ctx = ctx })
+    Ok({
+      domains = reverse<SemVal>(revDoms),
+      probes = reverse<SemVal>(revProbes),
+      ctx = ctx
+    })
   else
-    let @Ok(dom) = instantiatePiDomain(ctx, piSem, probes)
-      else! @Err(e) => Err(e) in
-    collectExplicitDomainsLoop(
-      dom.ctx,
-      piSem,
-      i + 1,
-      arity,
-      depth,
-      appendList<SemVal>(probes, [makeSemNeutralVar(depth + i)]),
-      [dom.value, ...revDoms]
-    )
+    match (piBinders) {
+      @[] =>
+        Err({
+          phase = PhaseElab,
+          code = "pi-domain-out-of-range",
+          message = "no remaining PiGroup binder domain to instantiate",
+          span = None,
+          path = None
+        }),
+      @[binder, ...restB] =>
+        let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+        let @Ok(dom) = evalCore(innerCtx, binder.type, curEnv)
+          else! @Err(e) => Err(e) in
+        let ctxRestored = exitCapturedGlobals(ctx, dom.ctx) in
+        let nv = makeSemNeutralVar(depth + i) in
+        collectExplicitDomainsLoop(
+          ctxRestored,
+          restB,
+          [nv, ...curEnv],
+          piGlobals,
+          i + 1,
+          arity,
+          depth,
+          [nv, ...revProbes],
+          [dom.value, ...revDoms]
+        )
+    }
 
 buildWfNamedBindersLoop: (
   EvalCtx,
@@ -2479,15 +2532,34 @@ elaborateToplevelWfTerminationPair = (
                         else! @Err(e) => Err(e) in
                       let @Ok(expPiSem) = forceSem(expPiEv.ctx, expPiEv.value)
                         else! @Err(e) => Err(e) in
-                      let @Ok(expDomRes) = collectExplicitDomainsLoop(
-                        expPiSem.ctx,
-                        expPiSem.value,
-                        0,
-                        arity,
-                        depth,
-                        [],
-                        []
-                      )
+                      let @Ok(expDomRes) = match (expPiSem.value) {
+                        @SemPiGroup(
+                          @PiGroup(expBs, _, _, _, _, _),
+                          expPiEnv,
+                          expPiGlobals,
+                          _,
+                          _
+                        ) =>
+                          collectExplicitDomainsLoop(
+                            expPiSem.ctx,
+                            expBs,
+                            expPiEnv,
+                            expPiGlobals,
+                            0,
+                            arity,
+                            depth,
+                            [],
+                            []
+                          ),
+                        _ =>
+                          Err({
+                            phase = PhaseElab,
+                            code = "not-a-pi-group",
+                            message = "expected SemPiGroup in collectExplicitDomainsLoop",
+                            span = None,
+                            path = None
+                          })
+                      }
                         else! @Err(e) => Err(e) in
                       let @Ok(termRes) = elaborateWfTerminationClause(
                         hooks,

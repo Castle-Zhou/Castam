@@ -981,7 +981,7 @@ testFinalizeInstanceInfoForEnvZonksSolvedMetas = () =>
   )
     else! @Err(e) => fail(e.message) in
   let headZonkedToInt = match (fin.value.headArgs) {
-    @[@SemNeutral(@NeutralGlobal("std:Int"), @[], _, _)] => True,
+    @[@SemNeutral(_, @NeutralGlobal("std:Int"), @[], _, _)] => True,
     _ => False
   } in
   expectAll([expectTrue(solved.ok), expectTrue(headZonkedToInt)])
@@ -1056,6 +1056,76 @@ testMergeModuleInterfaceSyncsUniqueConstructorsAndRejectsConflicts = () =>
     expectEq<String>(conflictCode, "duplicate-constructor")
   ])
 
+testConstructorCheckDoesNotForceSolvedMeta: () -> TestResult
+testConstructorCheckDoesNotForceSolvedMeta = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let hooks = mkMiniHooks() in
+  let ctx = emptyKernelContext() in
+  let @Ok(chRes) = elaborateChoiceType(
+    hooks,
+    st0,
+    ctx,
+    [
+      {
+        name = "MkBox",
+        payloadTypes = [],
+        payloadNames = [],
+        payloadNameSpans = [],
+        proofTypes = [],
+        unique = False,
+        span = sp0
+      }
+    ],
+    Some("test:Box"),
+    Some(sp0)
+  )
+    else! @Err(e) => fail(e.message) in
+  let @Ok(chEv) = evalCore(chRes.state.evalCtx, chRes.value, [])
+    else! @Err(e) => fail(e.message) in
+  let @Ok(t0Ev) = evalCore(chEv.ctx, typeZero, [])
+    else! @Err(e) => fail(e.message) in
+  let st1 = stateWithEvalCtx(chRes.state, t0Ev.ctx) in
+  let @Ok(fm) = freshMeta(st1, t0Ev.value, ctx, None, Some("match-result"))
+    else! @Err(e) => fail(e.message) in
+  let solved = solveMeta(
+    fm.state,
+    fm.id,
+    chEv.value,
+    ctx,
+    0,
+    Some(sp0),
+    Some(chRes.value)
+  ) in
+  let @Ok(metaChk) = elaborateConstructorCheck(
+    hooks,
+    solved.state,
+    ctx,
+    EVar("MkBox", sp0),
+    fm.value
+  )
+    else! @Err(e) => fail(e.message) in
+  let @Ok(directChk) = elaborateConstructorCheck(
+    hooks,
+    metaChk.state,
+    ctx,
+    EVar("MkBox", sp0),
+    chEv.value
+  )
+    else! @Err(e) => fail(e.message) in
+  let metaNotMatched = match (metaChk.value) {
+    @None => True,
+    @Some(_) => False
+  } in
+  let directMatched = match (directChk.value) {
+    @Some(@Constructor(_, "MkBox", _, @[], _)) => True,
+    _ => False
+  } in
+  expectAll([
+    expectTrue(solved.ok),
+    expectTrue(metaNotMatched),
+    expectTrue(directMatched)
+  ])
+
 tests: List(Test) = [
   suite(
     "elaborate/interface",
@@ -1087,6 +1157,10 @@ tests: List(Test) = [
       test(
         "mergeModuleInterfaceIntoState syncs constructors map and rejects conflicting unique constructors",
         testMergeModuleInterfaceSyncsUniqueConstructorsAndRejectsConflicts
+      ),
+      test(
+        "elaborateConstructorCheck does not force solved SemMeta expected types",
+        testConstructorCheckDoesNotForceSolvedMeta
       )
     ]
   )

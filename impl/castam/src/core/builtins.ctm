@@ -19,7 +19,8 @@ Strings = import("std:string")
   CoreDef,
   GlobalEnv,
   makeBinder,
-  emptyGlobalEnv
+  emptyGlobalEnv,
+  setGlobalDef
 } = import("core/ast")
 import impl "core/ast"
 
@@ -1461,7 +1462,7 @@ standardCoreEnv = () =>
   foldl<CoreDef, GlobalEnv>(
     allDefs,
     emptyGlobalEnv(),
-    (env, def) => M.insert<String, CoreDef>(env, def.id, def)
+    (env, def) => setGlobalDef(env, def)
   )
 
 export {

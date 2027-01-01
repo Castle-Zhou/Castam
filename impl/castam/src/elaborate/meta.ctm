@@ -16,6 +16,7 @@ import impl "frontend/span"
   GlobalEnv,
   listLenInt,
   listGetInt,
+  sameSourcedGlobalDef,
   coreTermSpan,
   coreWalk,
   coreVisit,
@@ -25,6 +26,7 @@ import impl "core/ast"
 @{
   MetaStatus,
   SemLevel,
+  SemTypeSource,
   SemNeutralHead,
   SemSpineFrame,
   SemRecordEntry,
@@ -502,7 +504,7 @@ mutual {
               seenMetas,
               fuel - 1
             ),
-          @SemNeutral(head, spine, _, _) =>
+          @SemNeutral(_, head, spine, _, _) =>
             let headRes: { found: Bool, ctx: EvalCtx } = match (head) {
               @NeutralBlocked(inner) =>
                 semContainsMetaLoop(ctx2, inner, targetId, seenMetas, fuel - 1),
@@ -750,7 +752,7 @@ mutual {
     else
       let ctx2 = srcRes.ctx in
       match (val) {
-        @SemNeutral(head, spine, _, _) =>
+        @SemNeutral(_, head, spine, _, _) =>
           let hRes: { hasMeta: Bool, ctx: EvalCtx } = match (head) {
             @NeutralBlocked(inner) =>
               semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
@@ -1000,11 +1002,12 @@ mutual {
 
   semOutOfScopePiLoop: (
     EvalCtx,
-    SemVal,
-    Int,
-    Int,
-    Int,
+    List(Binder),
+    CoreTerm,
     List(SemVal),
+    GlobalEnv,
+    Int,
+    Int,
     Int,
     List(Int),
     List(Int),
@@ -1012,66 +1015,72 @@ mutual {
   ) -> { outOfScope: Bool, ctx: EvalCtx }
   semOutOfScopePiLoop <- (
     ctx,
-    piVal,
+    piBinders,
+    resTerm,
+    curEnv,
+    piGlobals,
     idx,
-    count,
     base,
-    priorVals,
     limit,
     piAllowed,
     forbiddenRigid,
     fuel
   ) =>
-    if idx >= count then
-      match (instantiatePiResult(ctx, piVal, priorVals)) {
-        @Err(_) => { outOfScope = True, ctx = ctx },
-        @Ok(res) =>
-          semOutOfScopeLoop(
-            res.ctx,
-            res.value,
-            limit,
-            piAllowed,
-            forbiddenRigid,
-            fuel
-          )
-      }
-    else
-      match (instantiatePiDomain(ctx, piVal, priorVals)) {
-        @Err(_) => { outOfScope = True, ctx = ctx },
-        @Ok(dom) =>
-          let r = semOutOfScopeLoop(
-            dom.ctx,
-            dom.value,
-            limit,
-            piAllowed,
-            forbiddenRigid,
-            fuel
-          ) in
-          if r.outOfScope then
-            r
-          else
-            let lvl = base + idx in
-            semOutOfScopePiLoop(
-              r.ctx,
-              piVal,
-              idx + 1,
-              count,
-              base,
-              appendList<SemVal>(priorVals, [makeSemNeutralVar(lvl)]),
+    match (piBinders) {
+      @[] =>
+        let innerRes = enterCapturedGlobals(ctx, piGlobals) in
+        match (evalCore(innerRes, resTerm, curEnv)) {
+          @Err(_) => { outOfScope = True, ctx = ctx },
+          @Ok(res) =>
+            semOutOfScopeLoop(
+              exitCapturedGlobals(ctx, res.ctx),
+              res.value,
               limit,
-              [lvl, ...piAllowed],
+              piAllowed,
               forbiddenRigid,
               fuel
             )
-      }
+        },
+      @[b, ...restB] =>
+        let innerDom = enterCapturedGlobals(ctx, piGlobals) in
+        match (evalCore(innerDom, b.type, curEnv)) {
+          @Err(_) => { outOfScope = True, ctx = ctx },
+          @Ok(dom) =>
+            let r = semOutOfScopeLoop(
+              exitCapturedGlobals(ctx, dom.ctx),
+              dom.value,
+              limit,
+              piAllowed,
+              forbiddenRigid,
+              fuel
+            ) in
+            if r.outOfScope then
+              r
+            else
+              let lvl = base + idx in
+              semOutOfScopePiLoop(
+                r.ctx,
+                restB,
+                resTerm,
+                [makeSemNeutralVar(lvl), ...curEnv],
+                piGlobals,
+                idx + 1,
+                base,
+                limit,
+                [lvl, ...piAllowed],
+                forbiddenRigid,
+                fuel
+              )
+        }
+    }
 
   semOutOfScopeRecLoop: (
     EvalCtx,
-    SemVal,
-    Int,
-    Int,
-    Int,
+    List(Key),
     List(SemVal),
+    GlobalEnv,
+    Int,
+    Int,
     Int,
     List(Int),
     List(Int),
@@ -1079,47 +1088,49 @@ mutual {
   ) -> { outOfScope: Bool, ctx: EvalCtx }
   semOutOfScopeRecLoop <- (
     ctx,
-    recVal,
+    fields,
+    curEnv,
+    recGlobals,
     idx,
-    count,
     base,
-    priorVals,
     limit,
     recAllowed,
     forbiddenRigid,
     fuel
   ) =>
-    if idx >= count then
-      { outOfScope = False, ctx = ctx }
-    else
-      match (instantiateRecordFieldType(ctx, recVal, idx, priorVals)) {
-        @Err(_) => { outOfScope = True, ctx = ctx },
-        @Ok(ft) =>
-          let r = semOutOfScopeLoop(
-            ft.ctx,
-            ft.value,
-            limit,
-            recAllowed,
-            forbiddenRigid,
-            fuel
-          ) in
-          if r.outOfScope then
-            r
-          else
-            let lvl = base + idx in
-            semOutOfScopeRecLoop(
-              r.ctx,
-              recVal,
-              idx + 1,
-              count,
-              base,
-              appendList<SemVal>(priorVals, [makeSemNeutralVar(lvl)]),
+    match (fields) {
+      @[] => { outOfScope = False, ctx = ctx },
+      @[field, ...restF] =>
+        let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+        match (evalCore(innerCtx, field.type, curEnv)) {
+          @Err(_) => { outOfScope = True, ctx = ctx },
+          @Ok(ft) =>
+            let r = semOutOfScopeLoop(
+              exitCapturedGlobals(ctx, ft.ctx),
+              ft.value,
               limit,
-              [lvl, ...recAllowed],
+              recAllowed,
               forbiddenRigid,
               fuel
-            )
-      }
+            ) in
+            if r.outOfScope then
+              r
+            else
+              let lvl = base + idx in
+              semOutOfScopeRecLoop(
+                r.ctx,
+                restF,
+                [makeSemNeutralVar(lvl), ...curEnv],
+                recGlobals,
+                idx + 1,
+                base,
+                limit,
+                [lvl, ...recAllowed],
+                forbiddenRigid,
+                fuel
+              )
+        }
+    }
 
   semOutOfScopeLamBinders: (
     EvalCtx,
@@ -1503,7 +1514,7 @@ mutual {
               forbiddenRigid,
               fuel - 1
             ),
-        @SemNeutral(head, spine, _, _) =>
+        @SemNeutral(_, head, spine, _, _) =>
           let headBadRes: { outOfScope: Bool, ctx: EvalCtx } = match (head) {
             @NeutralVar(lvl) =>
               let forbidden = (lvl >= limit || intMember(lvl, forbiddenRigid))
@@ -1567,11 +1578,11 @@ mutual {
     else
       let ctx2 = srcRes.ctx in
       match (val) {
-        @SemPiGroup(piTerm, _, _, src, _) =>
+        @SemPiGroup(piTerm, piEnv, piGlobals, src, _) =>
           match (src) {
             @[] =>
               match (piTerm) {
-                @PiGroup(bs, _, _, _, _, _) =>
+                @PiGroup(bs, resTerm, _, _, _, _) =>
                   let count = listLenInt<Binder>(bs) in
                   let alloc = if count > 0 then
                     allocateSyntheticLevels(ctx2, count)
@@ -1579,11 +1590,12 @@ mutual {
                     { base = 0, ctx = ctx2 } in
                   semOutOfScopePiLoop(
                     alloc.ctx,
-                    val,
+                    bs,
+                    resTerm,
+                    piEnv,
+                    piGlobals,
                     0,
-                    count,
                     alloc.base,
-                    [],
                     limit,
                     localAllowed,
                     forbiddenRigid,
@@ -1593,7 +1605,7 @@ mutual {
               },
             _ => { outOfScope = False, ctx = ctx2 }
           },
-        @SemRecordType(recTerm, _, _, src, _) =>
+        @SemRecordType(recTerm, recEnv, recGlobals, src, _) =>
           match (src) {
             @[] =>
               match (recTerm) {
@@ -1605,11 +1617,11 @@ mutual {
                     { base = 0, ctx = ctx2 } in
                   semOutOfScopeRecLoop(
                     alloc.ctx,
-                    val,
+                    ks,
+                    recEnv,
+                    recGlobals,
                     0,
-                    count,
                     alloc.base,
-                    [],
                     limit,
                     localAllowed,
                     forbiddenRigid,
@@ -1920,7 +1932,7 @@ mutual {
     let ctx1 = forcedRes.ctx in
     let step: { value: SemVal, ctx: EvalCtx } = match (val) {
       @SemMeta(_, _, _, _) => { value = val, ctx = ctx1 },
-      @SemNeutral(head, spine, gEnv, src) =>
+      @SemNeutral(_, head, spine, gEnv, src) =>
         match (head) {
           @NeutralVar(lvl) =>
             match (spine) {
@@ -1935,11 +1947,14 @@ mutual {
                 },
               _ =>
                 let sp = substPatSpine(ctx1, spine, levelMap, bindings) in
-                { value = SemNeutral(head, sp.spine, gEnv, src), ctx = sp.ctx }
+                {
+                  value = SemNeutral(0, head, sp.spine, gEnv, src),
+                  ctx = sp.ctx
+                }
             },
           _ =>
             let sp = substPatSpine(ctx1, spine, levelMap, bindings) in
-            { value = SemNeutral(head, sp.spine, gEnv, src), ctx = sp.ctx }
+            { value = SemNeutral(0, head, sp.spine, gEnv, src), ctx = sp.ctx }
         },
       @SemPiGroup(t, env, g, src, sp) =>
         let r = substPatList(ctx1, env, levelMap, bindings) in
@@ -2014,7 +2029,7 @@ elaborateNormalizeValue = (ctx, val) =>
     @Err(_) => { val = val, ctx = ctx }
   } in
   match (forcedRes.val) {
-    @SemNeutral(_, _, _, _) =>
+    @SemNeutral(_, _, _, _, _) =>
       let unf = unfoldNeutralGlobalApplication(forcedRes.ctx, forcedRes.val) in
       match (unf.unfolded) {
         @Some(@SemBlockedCase(_, _, _, _, _)) => {
@@ -2046,7 +2061,7 @@ neutralGlobalApplicationArguments: SemVal ->
   Maybe({ id: String, args: List(SemVal) })
 neutralGlobalApplicationArguments = val =>
   match (val) {
-    @SemNeutral(@NeutralGlobal(id), spine, _, _) =>
+    @SemNeutral(_, @NeutralGlobal(id), spine, _, _) =>
       match (collectSpineAppArgs(spine)) {
         @Some(args) => Some({ id = id, args = args }),
         @None => None
@@ -2132,7 +2147,7 @@ extractMillerLevelsLoop <- (ctx, args, revAcc) =>
         @Err(_) => { val = arg, ctx = ctx }
       } in
       match (forcedRes.val) {
-        @SemNeutral(@NeutralVar(lvl), @[], _, _) =>
+        @SemNeutral(_, @NeutralVar(lvl), @[], _, _) =>
           if intMember(lvl, revAcc) then
             { ok = False, levels = [], ctx = forcedRes.ctx }
           else
@@ -3322,14 +3337,184 @@ unifyMetaValues <- (
     else
       { ok = False, reason = "higher-order-unification", state = state }
 
-unifyPiLoop: (
+eqStringListMeta: (List(String), List(String)) -> Bool
+eqStringListMeta <- (xs, ys) =>
+  match (xs) {
+    @[] =>
+      match (ys) {
+        @[] => True,
+        _ => False
+      },
+    @[x, ...xr] =>
+      match (ys) {
+        @[] => False,
+        @[y, ...yr] => x == y && eqStringListMeta(xr, yr)
+      }
+  }
+
+eqGroupAritiesMeta: (List(List(SemVal)), List(List(SemVal))) -> Bool
+eqGroupAritiesMeta <- (xs, ys) =>
+  match (xs) {
+    @[] =>
+      match (ys) {
+        @[] => True,
+        _ => False
+      },
+    @[x, ...xr] =>
+      match (ys) {
+        @[] => False,
+        @[y, ...yr] =>
+          listLenInt<SemVal>(x) == listLenInt<SemVal>(y)
+            && eqGroupAritiesMeta(xr, yr)
+      }
+  }
+
+flattenSemGroupsMeta: List(List(SemVal)) -> List(SemVal)
+flattenSemGroupsMeta <- groups =>
+  match (groups) {
+    @[] => [],
+    @[g, ...rest] => appendList<SemVal>(g, flattenSemGroupsMeta(rest))
+  }
+
+sameTypeSourceMatchMeta: (SemTypeSource, SemTypeSource, GlobalEnv, GlobalEnv) ->
+  Bool
+sameTypeSourceMatchMeta = (ls, rs, lGlobals, rGlobals) =>
+  ls.globalId == rs.globalId
+    && eqStringListMeta(ls.projections, rs.projections)
+    && eqGroupAritiesMeta(ls.groups, rs.groups)
+    && sameSourcedGlobalDef(lGlobals, rGlobals, ls.globalId)
+
+findMatchingSourceInRightMeta: (
+  SemTypeSource,
+  List(SemTypeSource),
+  GlobalEnv,
+  GlobalEnv
+) -> Maybe(SemTypeSource)
+findMatchingSourceInRightMeta <- (ls, rSources, lGlobals, rGlobals) =>
+  match (rSources) {
+    @[] => None,
+    @[rs, ...rest] =>
+      if sameTypeSourceMatchMeta(ls, rs, lGlobals, rGlobals) then
+        Some(rs)
+      else
+        findMatchingSourceInRightMeta(ls, rest, lGlobals, rGlobals)
+  }
+
+findMatchingSourcePairMeta: (
+  List(SemTypeSource),
+  List(SemTypeSource),
+  GlobalEnv,
+  GlobalEnv
+) -> Maybe({ left: SemTypeSource, right: SemTypeSource })
+findMatchingSourcePairMeta <- (lSources, rSources, lGlobals, rGlobals) =>
+  match (lSources) {
+    @[] => None,
+    @[ls, ...lRest] =>
+      match (findMatchingSourceInRightMeta(ls, rSources, lGlobals, rGlobals)) {
+        @Some(rs) => Some({ left = ls, right = rs }),
+        @None => findMatchingSourcePairMeta(lRest, rSources, lGlobals, rGlobals)
+      }
+  }
+
+tryUnifyBySameTypeSource: (
   UnifyValuesFn,
   ElabState,
   SemVal,
+  GlobalEnv,
   SemVal,
+  GlobalEnv,
+  ElabCtx,
   Int,
-  Int,
-  List(SemVal),
+  Maybe(Span),
+  String
+) -> Maybe(UnifyOut)
+tryUnifyBySameTypeSource = (
+  unifyFn,
+  st0,
+  left,
+  lGlobals,
+  right,
+  rGlobals,
+  ctx,
+  depth,
+  span,
+  failReason
+) =>
+  let lSources = semTypeSource(left) in
+  let rSources = semTypeSource(right) in
+  match (lSources) {
+    @[] => None,
+    @[ls0, ...lRest] =>
+      match (rSources) {
+        @[] => None,
+        @[rs0, ...rRest] =>
+          let matchedOpt: Maybe({
+            left: SemTypeSource,
+            right: SemTypeSource
+          }) = if sameTypeSourceMatchMeta(ls0, rs0, lGlobals, rGlobals) then
+            Some({ left = ls0, right = rs0 })
+          else
+            match (lRest) {
+              @[] =>
+                match (rRest) {
+                  @[] => None,
+                  _ =>
+                    match (
+                      findMatchingSourceInRightMeta(
+                        ls0,
+                        rRest,
+                        lGlobals,
+                        rGlobals
+                      )
+                    ) {
+                      @Some(rs) => Some({ left = ls0, right = rs }),
+                      @None => None
+                    }
+                },
+              _ =>
+                findMatchingSourcePairMeta(
+                  lSources,
+                  rSources,
+                  lGlobals,
+                  rGlobals
+                )
+            } in
+          match (matchedOpt) {
+            @None => None,
+            @Some(pair) =>
+              let lArgs = flattenSemGroupsMeta(pair.left.groups) in
+              let rArgs = flattenSemGroupsMeta(pair.right.groups) in
+              match (lArgs) {
+                @[] => Some({ ok = True, reason = "equal", state = st0 }),
+                _ =>
+                  let u = unifyValueLists(
+                    unifyFn,
+                    st0,
+                    lArgs,
+                    rArgs,
+                    ctx,
+                    depth,
+                    span,
+                    failReason,
+                    []
+                  ) in
+                  if u.ok then Some(u) else None
+              }
+          }
+      }
+  }
+
+unifyPiLoop: (
+  UnifyValuesFn,
+  ElabState,
+  List(Binder),
+  List(Binder),
+  CoreTerm,
+  CoreTerm,
+  SemEnv,
+  GlobalEnv,
+  SemEnv,
+  GlobalEnv,
   ElabCtx,
   Int,
   Maybe(Span)
@@ -3337,93 +3522,121 @@ unifyPiLoop: (
 unifyPiLoop <- (
   unifyFn,
   state,
-  left,
-  right,
-  idx,
-  count,
-  priorVals,
+  lBinders,
+  rBinders,
+  lResult,
+  rResult,
+  lCurEnv,
+  lGlobals,
+  rCurEnv,
+  rGlobals,
   ctx,
   depth,
   span
 ) =>
-  if idx >= count then
-    match (instantiatePiResult(state.evalCtx, left, priorVals)) {
-      @Err(_) => { ok = False, reason = "pi-result-mismatch", state = state },
-      @Ok(lRes) =>
-        match (instantiatePiResult(lRes.ctx, right, priorVals)) {
-          @Err(_) => {
-            ok = False,
-            reason = "pi-result-mismatch",
-            state = stateWithEvalCtx(state, lRes.ctx)
-          },
-          @Ok(rRes) =>
-            unifyTypesVia(
-              unifyFn,
-              stateWithEvalCtx(state, rRes.ctx),
-              lRes.value,
-              rRes.value,
-              ctx,
-              depth,
-              span
-            )
-        }
-    }
-  else
-    match (instantiatePiDomain(state.evalCtx, left, priorVals)) {
-      @Err(_) => { ok = False, reason = "pi-domain-mismatch", state = state },
-      @Ok(lDom) =>
-        match (instantiatePiDomain(lDom.ctx, right, priorVals)) {
-          @Err(_) => {
-            ok = False,
-            reason = "pi-domain-mismatch",
-            state = stateWithEvalCtx(state, lDom.ctx)
-          },
-          @Ok(rDom) =>
-            let st1 = stateWithEvalCtx(state, rDom.ctx) in
-            let domRes = unifyTypesVia(
-              unifyFn,
-              st1,
-              lDom.value,
-              rDom.value,
-              ctx,
-              depth,
-              span
-            ) in
-            if !domRes.ok then
-              {
-                ok = False,
-                reason = if domRes.reason == "" then
-                  "pi-domain-mismatch"
-                else
-                  domRes.reason,
-                state = domRes.state
-              }
-            else
-              let alloc = allocateSyntheticLevels(domRes.state.evalCtx, 1) in
-              unifyPiLoop(
+  match (lBinders) {
+    @[] =>
+      let lInner = enterCapturedGlobals(state.evalCtx, lGlobals) in
+      match (evalCore(lInner, lResult, lCurEnv)) {
+        @Err(_) => { ok = False, reason = "pi-result-mismatch", state = state },
+        @Ok(lRes) =>
+          let ctx1 = exitCapturedGlobals(state.evalCtx, lRes.ctx) in
+          let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+          match (evalCore(rInner, rResult, rCurEnv)) {
+            @Err(_) => {
+              ok = False,
+              reason = "pi-result-mismatch",
+              state = stateWithEvalCtx(state, ctx1)
+            },
+            @Ok(rRes) =>
+              let ctx2 = exitCapturedGlobals(ctx1, rRes.ctx) in
+              unifyTypesVia(
                 unifyFn,
-                stateWithEvalCtx(domRes.state, alloc.ctx),
-                left,
-                right,
-                idx + 1,
-                count,
-                appendList<SemVal>(priorVals, [makeSemNeutralVar(alloc.base)]),
+                stateWithEvalCtx(state, ctx2),
+                lRes.value,
+                rRes.value,
                 ctx,
                 depth,
                 span
               )
-        }
-    }
+          }
+      },
+    @[lb, ...lrest] =>
+      match (rBinders) {
+        @[] => { ok = False, reason = "pi-domain-mismatch", state = state },
+        @[rb, ...rrest] =>
+          let lInner = enterCapturedGlobals(state.evalCtx, lGlobals) in
+          match (evalCore(lInner, lb.type, lCurEnv)) {
+            @Err(_) => {
+              ok = False,
+              reason = "pi-domain-mismatch",
+              state = state
+            },
+            @Ok(lDom) =>
+              let ctx1 = exitCapturedGlobals(state.evalCtx, lDom.ctx) in
+              let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+              match (evalCore(rInner, rb.type, rCurEnv)) {
+                @Err(_) => {
+                  ok = False,
+                  reason = "pi-domain-mismatch",
+                  state = stateWithEvalCtx(state, ctx1)
+                },
+                @Ok(rDom) =>
+                  let ctx2 = exitCapturedGlobals(ctx1, rDom.ctx) in
+                  let st1 = stateWithEvalCtx(state, ctx2) in
+                  let domRes = unifyTypesVia(
+                    unifyFn,
+                    st1,
+                    lDom.value,
+                    rDom.value,
+                    ctx,
+                    depth,
+                    span
+                  ) in
+                  if !domRes.ok then
+                    {
+                      ok = False,
+                      reason = if domRes.reason == "" then
+                        "pi-domain-mismatch"
+                      else
+                        domRes.reason,
+                      state = domRes.state
+                    }
+                  else
+                    let alloc = allocateSyntheticLevels(
+                      domRes.state.evalCtx,
+                      1
+                    ) in
+                    let fresh = makeSemNeutralVar(alloc.base) in
+                    unifyPiLoop(
+                      unifyFn,
+                      stateWithEvalCtx(domRes.state, alloc.ctx),
+                      lrest,
+                      rrest,
+                      lResult,
+                      rResult,
+                      [fresh, ...lCurEnv],
+                      lGlobals,
+                      [fresh, ...rCurEnv],
+                      rGlobals,
+                      ctx,
+                      depth,
+                      span
+                    )
+              }
+          }
+      }
+  }
 
 unifyRecordTypeLoop: (
   UnifyValuesFn,
   ElabState,
-  SemVal,
-  SemVal,
   List(Key),
   List(Key),
-  Int,
-  List(SemVal),
+  SemEnv,
+  GlobalEnv,
+  SemEnv,
+  GlobalEnv,
   ElabCtx,
   Int,
   Maybe(Span)
@@ -3431,12 +3644,12 @@ unifyRecordTypeLoop: (
 unifyRecordTypeLoop <- (
   unifyFn,
   state,
-  left,
-  right,
   lFields,
   rFields,
-  idx,
-  priorVals,
+  lCurEnv,
+  lGlobals,
+  rCurEnv,
+  rGlobals,
   ctx,
   depth,
   span
@@ -3450,25 +3663,25 @@ unifyRecordTypeLoop <- (
           if lf.name != rf.name then
             { ok = False, reason = "field-mismatch", state = state }
           else
-            match (
-              instantiateRecordFieldType(state.evalCtx, left, idx, priorVals)
-            ) {
+            let lInner = enterCapturedGlobals(state.evalCtx, lGlobals) in
+            match (evalCore(lInner, lf.type, lCurEnv)) {
               @Err(_) => {
                 ok = False,
                 reason = "field-type-mismatch",
                 state = state
               },
               @Ok(lt) =>
-                match (
-                  instantiateRecordFieldType(lt.ctx, right, idx, priorVals)
-                ) {
+                let ctx1 = exitCapturedGlobals(state.evalCtx, lt.ctx) in
+                let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+                match (evalCore(rInner, rf.type, rCurEnv)) {
                   @Err(_) => {
                     ok = False,
                     reason = "field-type-mismatch",
-                    state = stateWithEvalCtx(state, lt.ctx)
+                    state = stateWithEvalCtx(state, ctx1)
                   },
                   @Ok(rt) =>
-                    let st1 = stateWithEvalCtx(state, rt.ctx) in
+                    let ctx2 = exitCapturedGlobals(ctx1, rt.ctx) in
+                    let st1 = stateWithEvalCtx(state, ctx2) in
                     let u = unifyTypesVia(
                       unifyFn,
                       st1,
@@ -3489,18 +3702,16 @@ unifyRecordTypeLoop <- (
                       }
                     else
                       let alloc = allocateSyntheticLevels(u.state.evalCtx, 1) in
+                      let fresh = makeSemNeutralVar(alloc.base) in
                       unifyRecordTypeLoop(
                         unifyFn,
                         stateWithEvalCtx(u.state, alloc.ctx),
-                        left,
-                        right,
                         lrest,
                         rrest,
-                        idx + 1,
-                        appendList<SemVal>(
-                          priorVals,
-                          [makeSemNeutralVar(alloc.base)]
-                        ),
+                        [fresh, ...lCurEnv],
+                        lGlobals,
+                        [fresh, ...rCurEnv],
+                        rGlobals,
                         ctx,
                         depth,
                         span
@@ -3790,71 +4001,143 @@ unifyChoiceTypes <- (
           if lid != rid then
             { ok = False, reason = "nominal-mismatch", state = st1 }
           else
-            let lSrc = semChoiceSourceGlobalId(left) in
-            let rSrc = semChoiceSourceGlobalId(right) in
-            let fastSource = match (lSrc) {
-              @Some(ls) =>
-                match (rSrc) {
-                  @Some(rs) => ls == rs && ls == lid,
+            match (
+              tryUnifyBySameTypeSource(
+                unifyFn,
+                st1,
+                left,
+                lGenv,
+                right,
+                rGenv,
+                ctx,
+                depth,
+                span,
+                "source-argument-mismatch"
+              )
+            ) {
+              @Some(fastRes) => fastRes,
+              @None =>
+                let lSrc = semChoiceSourceGlobalId(left) in
+                let rSrc = semChoiceSourceGlobalId(right) in
+                let fastSource = match (lSrc) {
+                  @Some(ls) =>
+                    match (rSrc) {
+                      @Some(rs) => ls == rs && ls == lid,
+                      @None => False
+                    },
                   @None => False
-                },
-              @None => False
-            } in
-            if fastSource then
-              let largs = semChoiceSourceArgs(left) in
-              let rargs = semChoiceSourceArgs(right) in
-              if listLenInt<SemVal>(largs) != listLenInt<SemVal>(rargs) then
-                { ok = False, reason = "source-argument-mismatch", state = st1 }
-              else
-                unifyValueLists(
-                  unifyFn,
-                  st1,
-                  largs,
-                  rargs,
-                  ctx,
-                  depth,
-                  span,
-                  "source-argument-mismatch",
-                  []
-                )
-            else if isActiveNominalId(savedActive, lid) then
-              if isActiveNominalEnv(savedActive, lid)
-                || listLenInt<SemVal>(lEnv) != listLenInt<SemVal>(rEnv) then
-                { ok = True, reason = "equal", state = st1 }
-              else
-                let st2 = {
-                  ...st1,
-                  activeNominalChoices = [ActiveNominalEnv(lid), ...savedActive]
                 } in
-                let u = unifyValueLists(
-                  unifyFn,
-                  st2,
-                  lEnv,
-                  rEnv,
-                  ctx,
-                  depth,
-                  span,
-                  "source-argument-mismatch",
-                  []
-                ) in
-                {
-                  ...u,
-                  state = { ...u.state, activeNominalChoices = savedActive }
-                }
-            else
-              let st2 = {
-                ...st1,
-                activeNominalChoices = [ActiveNominalId(lid), ...savedActive]
-              } in
+                if fastSource then
+                  let largs = semChoiceSourceArgs(left) in
+                  let rargs = semChoiceSourceArgs(right) in
+                  if listLenInt<SemVal>(largs) != listLenInt<SemVal>(rargs) then
+                    {
+                      ok = False,
+                      reason = "source-argument-mismatch",
+                      state = st1
+                    }
+                  else
+                    unifyValueLists(
+                      unifyFn,
+                      st1,
+                      largs,
+                      rargs,
+                      ctx,
+                      depth,
+                      span,
+                      "source-argument-mismatch",
+                      []
+                    )
+                else if isActiveNominalId(savedActive, lid) then
+                  if isActiveNominalEnv(savedActive, lid)
+                    || listLenInt<SemVal>(lEnv) != listLenInt<SemVal>(rEnv) then
+                    { ok = True, reason = "equal", state = st1 }
+                  else
+                    let st2 = {
+                      ...st1,
+                      activeNominalChoices = [
+                        ActiveNominalEnv(lid),
+                        ...savedActive
+                      ]
+                    } in
+                    let u = unifyValueLists(
+                      unifyFn,
+                      st2,
+                      lEnv,
+                      rEnv,
+                      ctx,
+                      depth,
+                      span,
+                      "source-argument-mismatch",
+                      []
+                    ) in
+                    {
+                      ...u,
+                      state = { ...u.state, activeNominalChoices = savedActive }
+                    }
+                else
+                  let st2 = {
+                    ...st1,
+                    activeNominalChoices = [
+                      ActiveNominalId(lid),
+                      ...savedActive
+                    ]
+                  } in
+                  let lSpecs = semChoiceConstructorSpecs(left) in
+                  let rSpecs = semChoiceConstructorSpecs(right) in
+                  let res = if listLenInt<ConstructorSpec>(lSpecs)
+                    != listLenInt<ConstructorSpec>(rSpecs) then
+                    { ok = False, reason = "constructor-mismatch", state = st2 }
+                  else
+                    unifyChoiceSpecsLoop(
+                      unifyFn,
+                      st2,
+                      left,
+                      right,
+                      lEnv,
+                      rEnv,
+                      lGenv,
+                      rGenv,
+                      lSpecs,
+                      ctx,
+                      depth,
+                      span
+                    ) in
+                  {
+                    ...res,
+                    state = { ...res.state, activeNominalChoices = savedActive }
+                  }
+            }
+      },
+    @None =>
+      match (rNomId) {
+        @Some(_) => { ok = False, reason = "nominal-mismatch", state = st1 },
+        @None =>
+          match (
+            tryUnifyBySameTypeSource(
+              unifyFn,
+              st1,
+              left,
+              lGenv,
+              right,
+              rGenv,
+              ctx,
+              depth,
+              span,
+              "source-argument-mismatch"
+            )
+          ) {
+            @Some(fastRes) => fastRes,
+            @None =>
               let lSpecs = semChoiceConstructorSpecs(left) in
               let rSpecs = semChoiceConstructorSpecs(right) in
-              let res = if listLenInt<ConstructorSpec>(lSpecs)
+              if listLenInt<ConstructorSpec>(lSpecs)
                 != listLenInt<ConstructorSpec>(rSpecs) then
-                { ok = False, reason = "constructor-mismatch", state = st2 }
+                { ok = False, reason = "constructor-mismatch", state = st1 }
               else
                 unifyChoiceSpecsLoop(
                   unifyFn,
-                  st2,
+                  st1,
                   left,
                   right,
                   lEnv,
@@ -3865,36 +4148,8 @@ unifyChoiceTypes <- (
                   ctx,
                   depth,
                   span
-                ) in
-              {
-                ...res,
-                state = { ...res.state, activeNominalChoices = savedActive }
-              }
-      },
-    @None =>
-      match (rNomId) {
-        @Some(_) => { ok = False, reason = "nominal-mismatch", state = st1 },
-        @None =>
-          let lSpecs = semChoiceConstructorSpecs(left) in
-          let rSpecs = semChoiceConstructorSpecs(right) in
-          if listLenInt<ConstructorSpec>(lSpecs)
-            != listLenInt<ConstructorSpec>(rSpecs) then
-            { ok = False, reason = "constructor-mismatch", state = st1 }
-          else
-            unifyChoiceSpecsLoop(
-              unifyFn,
-              st1,
-              left,
-              right,
-              lEnv,
-              rEnv,
-              lGenv,
-              rGenv,
-              lSpecs,
-              ctx,
-              depth,
-              span
-            )
+                )
+          }
       }
   }
 
@@ -4264,17 +4519,14 @@ unifyNonMetaValues <- (
             },
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
-      @SemPiGroup(lTerm, _, _, _, _) =>
+      @SemPiGroup(lTerm, lEnv, lGlobals, _, _) =>
         match (right) {
-          @SemPiGroup(rTerm, _, _, _, _) =>
+          @SemPiGroup(rTerm, rEnv, rGlobals, _, _) =>
             match (lTerm) {
-              @PiGroup(lBinders, _, lTotal, lResMult, lMult, _) =>
+              @PiGroup(lBinders, lResult, lTotal, lResMult, lMult, _) =>
                 match (rTerm) {
-                  @PiGroup(rBinders, _, rTotal, rResMult, rMult, _) =>
-                    if listLenInt<Binder>(lBinders)
-                      != listLenInt<Binder>(rBinders) then
-                      { ok = False, reason = "binder-mismatch", state = st1 }
-                    else if !(lTotal == rTotal || lTotal && !rTotal) then
+                  @PiGroup(rBinders, rResult, rTotal, rResMult, rMult, _) =>
+                    if !(lTotal == rTotal || lTotal && !rTotal) then
                       let reason = if !lTotal && rTotal then
                         "total-direction"
                       else
@@ -4286,53 +4538,107 @@ unifyNonMetaValues <- (
                         reason = "multiplicity-mismatch",
                         state = st1
                       }
-                    else if !bindersMultVisMatch(lBinders, rBinders) then
-                      { ok = False, reason = "binder-mismatch", state = st1 }
                     else
-                      unifyPiLoop(
-                        unifyFn,
-                        st1,
-                        left,
-                        right,
-                        0,
-                        listLenInt<Binder>(lBinders),
-                        [],
-                        ctx,
-                        depth,
-                        span
-                      ),
+                      match (
+                        tryUnifyBySameTypeSource(
+                          unifyFn,
+                          st1,
+                          left,
+                          lGlobals,
+                          right,
+                          rGlobals,
+                          ctx,
+                          depth,
+                          span,
+                          "pi-domain-mismatch"
+                        )
+                      ) {
+                        @Some(fastRes) => fastRes,
+                        @None =>
+                          if listLenInt<Binder>(lBinders)
+                            != listLenInt<Binder>(rBinders) then
+                            {
+                              ok = False,
+                              reason = "binder-mismatch",
+                              state = st1
+                            }
+                          else if !bindersMultVisMatch(lBinders, rBinders) then
+                            {
+                              ok = False,
+                              reason = "binder-mismatch",
+                              state = st1
+                            }
+                          else
+                            unifyPiLoop(
+                              unifyFn,
+                              st1,
+                              lBinders,
+                              rBinders,
+                              lResult,
+                              rResult,
+                              lEnv,
+                              lGlobals,
+                              rEnv,
+                              rGlobals,
+                              ctx,
+                              depth,
+                              span
+                            )
+                      },
                   _ => { ok = False, reason = "binder-mismatch", state = st1 }
                 },
               _ => { ok = False, reason = "binder-mismatch", state = st1 }
             },
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
-      @SemRecordType(lTerm, _, _, _, _) =>
+      @SemRecordType(lTerm, lEnv, lGlobals, _, _) =>
         match (right) {
-          @SemRecordType(rTerm, _, _, _, _) =>
-            match (lTerm) {
-              @RecordType(lFields, _) =>
-                match (rTerm) {
-                  @RecordType(rFields, _) =>
-                    if listLenInt<Key>(lFields) != listLenInt<Key>(rFields) then
-                      { ok = False, reason = "field-mismatch", state = st1 }
-                    else
-                      unifyRecordTypeLoop(
-                        unifyFn,
-                        st1,
-                        left,
-                        right,
-                        lFields,
-                        rFields,
-                        0,
-                        [],
-                        ctx,
-                        depth,
-                        span
-                      ),
+          @SemRecordType(rTerm, rEnv, rGlobals, _, _) =>
+            match (
+              tryUnifyBySameTypeSource(
+                unifyFn,
+                st1,
+                left,
+                lGlobals,
+                right,
+                rGlobals,
+                ctx,
+                depth,
+                span,
+                "field-type-mismatch"
+              )
+            ) {
+              @Some(fastRes) => fastRes,
+              @None =>
+                match (lTerm) {
+                  @RecordType(lFields, _) =>
+                    match (rTerm) {
+                      @RecordType(rFields, _) =>
+                        if listLenInt<Key>(lFields)
+                          != listLenInt<Key>(rFields) then
+                          { ok = False, reason = "field-mismatch", state = st1 }
+                        else
+                          unifyRecordTypeLoop(
+                            unifyFn,
+                            st1,
+                            lFields,
+                            rFields,
+                            lEnv,
+                            lGlobals,
+                            rEnv,
+                            rGlobals,
+                            ctx,
+                            depth,
+                            span
+                          ),
+                      _ => {
+                        ok = False,
+                        reason = "field-mismatch",
+                        state = st1
+                      }
+                    },
                   _ => { ok = False, reason = "field-mismatch", state = st1 }
-                },
-              _ => { ok = False, reason = "field-mismatch", state = st1 }
+                }
             },
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
@@ -4354,7 +4660,7 @@ unifyNonMetaValues <- (
               depth,
               span
             ),
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             tryUnifyNeutralSourced(
               unifyFn,
               st1,
@@ -4368,9 +4674,9 @@ unifyNonMetaValues <- (
             ),
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
-      @SemNewtypeType(_, _, _, lNomId, lUnder, _, _) =>
+      @SemNewtypeType(_, _, lGlobals, lNomId, lUnder, _, _) =>
         match (right) {
-          @SemNewtypeType(_, _, _, rNomId, rUnder, _, _) =>
+          @SemNewtypeType(_, _, rGlobals, rNomId, rUnder, _, _) =>
             match (lNomId) {
               @Some(lid) =>
                 match (rNomId) {
@@ -4378,56 +4684,81 @@ unifyNonMetaValues <- (
                     if lid != rid then
                       { ok = False, reason = "nominal-mismatch", state = st1 }
                     else
-                      let st2Res: UnifyOut = match (
-                        semNewtypeSourceGlobalId(left)
+                      match (
+                        tryUnifyBySameTypeSource(
+                          unifyFn,
+                          st1,
+                          left,
+                          lGlobals,
+                          right,
+                          rGlobals,
+                          ctx,
+                          depth,
+                          span,
+                          "source-argument-mismatch"
+                        )
                       ) {
-                        @Some(ls) =>
-                          match (semNewtypeSourceGlobalId(right)) {
-                            @Some(rs) =>
-                              if ls == rs then
-                                let largs = semNewtypeSourceArgs(left) in
-                                let rargs = semNewtypeSourceArgs(right) in
-                                if listLenInt<SemVal>(largs)
-                                  != listLenInt<SemVal>(rargs) then
-                                  {
-                                    ok = False,
-                                    reason = "source-argument-mismatch",
-                                    state = st1
-                                  }
-                                else
-                                  unifyValueLists(
-                                    unifyFn,
-                                    st1,
-                                    largs,
-                                    rargs,
-                                    ctx,
-                                    depth,
-                                    span,
-                                    "source-argument-mismatch",
-                                    []
-                                  )
-                              else
-                                { ok = True, reason = "equal", state = st1 },
+                        @Some(fastRes) => fastRes,
+                        @None =>
+                          let st2Res: UnifyOut = match (
+                            semNewtypeSourceGlobalId(left)
+                          ) {
+                            @Some(ls) =>
+                              match (semNewtypeSourceGlobalId(right)) {
+                                @Some(rs) =>
+                                  if ls == rs then
+                                    let largs = semNewtypeSourceArgs(left) in
+                                    let rargs = semNewtypeSourceArgs(right) in
+                                    if listLenInt<SemVal>(largs)
+                                      != listLenInt<SemVal>(rargs) then
+                                      {
+                                        ok = False,
+                                        reason = "source-argument-mismatch",
+                                        state = st1
+                                      }
+                                    else
+                                      unifyValueLists(
+                                        unifyFn,
+                                        st1,
+                                        largs,
+                                        rargs,
+                                        ctx,
+                                        depth,
+                                        span,
+                                        "source-argument-mismatch",
+                                        []
+                                      )
+                                  else
+                                    {
+                                      ok = True,
+                                      reason = "equal",
+                                      state = st1
+                                    },
+                                @None => {
+                                  ok = True,
+                                  reason = "equal",
+                                  state = st1
+                                }
+                              },
                             @None => {
                               ok = True,
                               reason = "equal",
                               state = st1
                             }
-                          },
-                        @None => { ok = True, reason = "equal", state = st1 }
-                      } in
-                      if !st2Res.ok then
-                        st2Res
-                      else
-                        unifyTypesVia(
-                          unifyFn,
-                          st2Res.state,
-                          lUnder,
-                          rUnder,
-                          ctx,
-                          depth,
-                          span
-                        ),
+                          } in
+                          if !st2Res.ok then
+                            st2Res
+                          else
+                            unifyTypesVia(
+                              unifyFn,
+                              st2Res.state,
+                              lUnder,
+                              rUnder,
+                              ctx,
+                              depth,
+                              span
+                            )
+                      },
                   @None => {
                     ok = False,
                     reason = "nominal-mismatch",
@@ -4436,7 +4767,7 @@ unifyNonMetaValues <- (
                 },
               @None => { ok = False, reason = "nominal-mismatch", state = st1 }
             },
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             tryUnifyNeutralSourced(
               unifyFn,
               st1,
@@ -4662,9 +4993,9 @@ unifyNonMetaValues <- (
               { ok = False, reason = "literal-mismatch", state = st1 },
           _ => fallbackConvert(st1, left, right, typeOpt, varTypes)
         },
-      @SemNeutral(lHead, lSpine, _, _) =>
+      @SemNeutral(_, lHead, lSpine, _, _) =>
         match (right) {
-          @SemNeutral(rHead, rSpine, _, _) =>
+          @SemNeutral(_, rHead, rSpine, _, _) =>
             let headRes: UnifyOut = match (lHead) {
               @NeutralVar(ll) =>
                 match (rHead) {
@@ -4918,10 +5249,6 @@ unifyElabValues <- (
   let st0 = stateWithEvalCtx(state, rNorm.ctx) in
   let left = lNorm.value in
   let right = rNorm.value in
-  let varTypes = appendList<Pair(Int, SemVal)>(
-    extraVarTypes,
-    kernelContextVariableTypes(ctx)
-  ) in
   match (left) {
     @SemMeta(lId, lArgs, _, _) =>
       match (right) {
@@ -4966,6 +5293,10 @@ unifyElabValues <- (
           }
       },
     _ =>
+      let varTypes = match (extraVarTypes) {
+        @[] => kernelContextVariableTypes(ctx),
+        _ => extraVarTypes
+      } in
       unifyLeftNonMeta(
         unifyElabValues,
         st0,
@@ -5245,56 +5576,53 @@ evalArgCoresInEnv <- (ctx, cores, env, globals) =>
       Ok({ values = [ev.value, ...tail.values], ctx = tail.ctx })
   }
 
-elaborateImplicitBinderMeta: (
+elaborateImplicitBinderMetaInEnv: (
   ElabState,
   ElabCtx,
-  SemVal,
-  Binder,
   List(SemVal),
+  GlobalEnv,
+  Binder,
   Maybe(Span)
 ) -> Result(FreshMetaOut, Diagnostic)
-elaborateImplicitBinderMeta = (state, ctx, curType, binder, priorVals, span) =>
-  let @Ok(dom) = instantiatePiDomain(state.evalCtx, curType, priorVals)
+elaborateImplicitBinderMetaInEnv = (
+  state,
+  ctx,
+  curEnv,
+  piGlobals,
+  binder,
+  span
+) =>
+  let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+  let @Ok(dom) = evalCore(innerDom, binder.type, curEnv)
     else! @Err(e) => Err(e) in
-  let st1 = stateWithEvalCtx(state, dom.ctx) in
+  let st1 = stateWithEvalCtx(
+    state,
+    exitCapturedGlobals(state.evalCtx, dom.ctx)
+  ) in
   let @Ok(fm) = freshMeta(st1, dom.value, ctx, span, Some("implicit-argument"))
     else! @Err(e) => Err(e) in
   match (binder.role) {
     @Dictionary(ifaceId, argCores) =>
-      match (curType) {
-        @SemPiGroup(_, piEnv, piGlobals, _, _) =>
-          let env = semEnvExtend(piEnv, priorVals) in
-          let @Ok(argEv) = evalArgCoresInEnv(
-            fm.state.evalCtx,
-            argCores,
-            env,
-            piGlobals
-          )
-            else! @Err(e) => Err(e) in
-          let st2 = stateWithEvalCtx(fm.state, argEv.ctx) in
-          let constraint = if ifaceId == unrestrictedInterfaceId then
-            match (argEv.values) {
-              @[targetTy] =>
-                UnrestrictedConstraint(
-                  targetTy,
-                  ctx,
-                  ctx.depth,
-                  fm.id,
-                  span,
-                  OriginImplicitArg
-                ),
-              _ =>
-                DictConstraint(
-                  ifaceId,
-                  argEv.values,
-                  ctx,
-                  ctx.depth,
-                  fm.id,
-                  span,
-                  OriginImplicitArg
-                )
-            }
-          else
+      let @Ok(argEv) = evalArgCoresInEnv(
+        fm.state.evalCtx,
+        argCores,
+        curEnv,
+        piGlobals
+      )
+        else! @Err(e) => Err(e) in
+      let st2 = stateWithEvalCtx(fm.state, argEv.ctx) in
+      let constraint = if ifaceId == unrestrictedInterfaceId then
+        match (argEv.values) {
+          @[targetTy] =>
+            UnrestrictedConstraint(
+              targetTy,
+              ctx,
+              ctx.depth,
+              fm.id,
+              span,
+              OriginImplicitArg
+            ),
+          _ =>
             DictConstraint(
               ifaceId,
               argEv.values,
@@ -5303,10 +5631,19 @@ elaborateImplicitBinderMeta = (state, ctx, curType, binder, priorVals, span) =>
               fm.id,
               span,
               OriginImplicitArg
-            ) in
-          Ok({ ...fm, state = addElabConstraint(st2, constraint) }),
-        _ => Ok(fm)
-      },
+            )
+        }
+      else
+        DictConstraint(
+          ifaceId,
+          argEv.values,
+          ctx,
+          ctx.depth,
+          fm.id,
+          span,
+          OriginImplicitArg
+        ) in
+      Ok({ ...fm, state = addElabConstraint(st2, constraint) }),
     _ => Ok(fm)
   }
 
@@ -5322,16 +5659,16 @@ InstantiateImplicitOut = {
 instantiateGroupBindersLoop: (
   ElabState,
   ElabCtx,
-  SemVal,
-  List(Binder),
   List(SemVal),
+  GlobalEnv,
+  List(Binder),
   List(CoreTerm),
   List(DictMetaPair),
   Maybe(Span)
 ) -> Result(
     {
       args: List(CoreTerm),
-      values: List(SemVal),
+      finalEnv: List(SemVal),
       dictMetas: List(DictMetaPair),
       state: ElabState
     },
@@ -5340,9 +5677,9 @@ instantiateGroupBindersLoop: (
 instantiateGroupBindersLoop <- (
   state,
   ctx,
-  piVal,
+  curEnv,
+  piGlobals,
   binders,
-  priorVals,
   revArgs,
   dictMetas,
   span
@@ -5351,17 +5688,17 @@ instantiateGroupBindersLoop <- (
     @[] =>
       Ok({
         args = reverse<CoreTerm>(revArgs),
-        values = priorVals,
+        finalEnv = curEnv,
         dictMetas = dictMetas,
         state = state
       }),
     @[b, ...rest] =>
-      let @Ok(fm) = elaborateImplicitBinderMeta(
+      let @Ok(fm) = elaborateImplicitBinderMetaInEnv(
         state,
         ctx,
-        piVal,
+        curEnv,
+        piGlobals,
         b,
-        priorVals,
         span
       )
         else! @Err(e) => Err(e) in
@@ -5375,9 +5712,9 @@ instantiateGroupBindersLoop <- (
       instantiateGroupBindersLoop(
         fm.state,
         ctx,
-        piVal,
+        [fm.value, ...curEnv],
+        piGlobals,
         rest,
-        appendList<SemVal>(priorVals, [fm.value]),
         [fm.core, ...revArgs],
         nextDicts,
         span
@@ -5403,36 +5740,42 @@ instantiateImplicitLoop <- (state, ctx, curCore, curType, dictMetas, span) =>
   if !piGroupImplicitP(forcedRes.val) then
     Ok({ core = curCore, type = curType, dictMetas = dictMetas, state = st1 })
   else
-    let binders: List(Binder) = match (forcedRes.val) {
-      @SemPiGroup(@PiGroup(bs, _, _, _, _, _), _, _, _, _) => bs,
-      _ => []
-    } in
-    let @Ok(grp) = instantiateGroupBindersLoop(
-      st1,
-      ctx,
-      forcedRes.val,
-      binders,
-      [],
-      [],
-      dictMetas,
-      span
-    )
-      else! @Err(e) => Err(e) in
-    let @Ok(resTy) = instantiatePiResult(
-      grp.state.evalCtx,
-      forcedRes.val,
-      grp.values
-    )
-      else! @Err(e) => Err(e) in
-    let nextCore = AppGroup(curCore, grp.args, span) in
-    instantiateImplicitLoop(
-      stateWithEvalCtx(grp.state, resTy.ctx),
-      ctx,
-      nextCore,
-      resTy.value,
-      grp.dictMetas,
-      span
-    )
+    match (forcedRes.val) {
+      @SemPiGroup(@PiGroup(bs, resTerm, _, _, _, _), piEnv, piGlobals, _, _) =>
+        let @Ok(grp) = instantiateGroupBindersLoop(
+          st1,
+          ctx,
+          piEnv,
+          piGlobals,
+          bs,
+          [],
+          dictMetas,
+          span
+        )
+          else! @Err(e) => Err(e) in
+        let innerRes = enterCapturedGlobals(grp.state.evalCtx, piGlobals) in
+        let @Ok(resTy) = evalCore(innerRes, resTerm, grp.finalEnv)
+          else! @Err(e) => Err(e) in
+        let nextCore = AppGroup(curCore, grp.args, span) in
+        instantiateImplicitLoop(
+          stateWithEvalCtx(
+            grp.state,
+            exitCapturedGlobals(grp.state.evalCtx, resTy.ctx)
+          ),
+          ctx,
+          nextCore,
+          resTy.value,
+          grp.dictMetas,
+          span
+        ),
+      _ =>
+        Ok({
+          core = curCore,
+          type = curType,
+          dictMetas = dictMetas,
+          state = st1
+        })
+    }
 
 instantiateImplicitBinders: (
   ElabState,

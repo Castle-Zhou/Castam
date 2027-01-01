@@ -1,4 +1,7 @@
 M = import("std:map")
+Bits = import("std:bits")
+Chars = import("std:char")
+Strings = import("std:string")
 @{ toBits } = import("std:float")
 @{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
 import("utils/sexpr")
@@ -192,7 +195,40 @@ CoreDef = {
   span: Maybe(Span)
 }
 
-GlobalEnv = M.Map(String, CoreDef)
+GlobalEnvKey = { h1: UInt64, h2: UInt64, size: Int }
+
+GlobalEnvEntry = {
+  def: CoreDef,
+  h1: UInt64,
+  h2: UInt64,
+  defEnvH1: UInt64,
+  defEnvH2: UInt64,
+  defEnvSize: Int,
+  closed: Bool
+}
+
+GlobalEnv = {
+  defs: M.Map(String, GlobalEnvEntry),
+  size: Int,
+  h1: UInt64,
+  h2: UInt64,
+  hasOverwrite: Bool,
+  placeholderCount: Int
+}
+
+impl Eq(GlobalEnvKey) = {
+  eq = (a, b) => a.h1 == b.h1 && a.h2 == b.h2 && a.size == b.size
+}
+
+impl Ord(GlobalEnvKey) = {
+  less = (a, b) =>
+    if a.h1 != b.h1 then
+      a.h1 < b.h1
+    else if a.h2 != b.h2 then
+      a.h2 < b.h2
+    else
+      a.size < b.size
+}
 
 CheckedProgram = {
   definitions: List(CoreDef),
@@ -480,15 +516,455 @@ multiplicityCompatible = (actual, required) =>
       }
   }
 
+HashPair = { h1: UInt64, h2: UInt64 }
+
+makeU64: (Int, Int) -> UInt64
+makeU64 = (hi, lo) =>
+  Bits.u64Or(
+    Bits.u64Shl(cast<Int, UInt64>(hi), cast<Int, UInt32>(32)),
+    cast<Int, UInt64>(lo)
+  )
+
+u64Zero: UInt64 = cast<Int, UInt64>(0)
+
+u64Shift27: UInt32 = cast<Int, UInt32>(27)
+
+u64Shift30: UInt32 = cast<Int, UInt32>(30)
+
+u64Shift31: UInt32 = cast<Int, UInt32>(31)
+
+smMul1: UInt64 = makeU64(3210233709, 484763065)
+
+smMul2: UInt64 = makeU64(2496678331, 321982955)
+
+smGolden: UInt64 = makeU64(2654435769, 2135587861)
+
+smStep1: UInt64 = makeU64(3518319154, 3516067075)
+
+smStep2: UInt64 = makeU64(2697387317, 1344872365)
+
+hashInit: HashPair = {
+  h1 = makeU64(1779033703, 4089235720),
+  h2 = makeU64(3144134277, 2227873595)
+}
+
+mix64: UInt64 -> UInt64
+mix64 = x0 =>
+  let x1 = Bits.u64Xor(x0, Bits.u64Shr(x0, u64Shift30)) * smMul1 in
+  let x2 = Bits.u64Xor(x1, Bits.u64Shr(x1, u64Shift27)) * smMul2 in
+  Bits.u64Xor(x2, Bits.u64Shr(x2, u64Shift31))
+
+hashStepU64: (HashPair, UInt64) -> HashPair
+hashStepU64 = (acc, v) => {
+  h1 = Bits.u64Xor(acc.h1 * smStep1 + v, Bits.u64Shr(acc.h1, u64Shift31)),
+  h2 = Bits.u64Xor(
+    acc.h2 * smStep2 + (v + smGolden),
+    Bits.u64Shr(acc.h2, u64Shift27)
+  )
+}
+
+hashStepInt: (HashPair, Int) -> HashPair
+hashStepInt = (acc, n) => hashStepU64(acc, cast<Int, UInt64>(n))
+
+hashStepBool: (HashPair, Bool) -> HashPair
+hashStepBool = (acc, b) => hashStepInt(acc, if b then 1 else 0)
+
+hashCharsLoop: (UInt64, UInt64, List(Char)) -> HashPair
+hashCharsLoop <- (h1, h2, cs) =>
+  match (cs) {
+    @[] => hashStepInt({ h1 = h1, h2 = h2 }, 902),
+    @[c, ...rest] =>
+      let v = cast<Int, UInt64>(Chars.toInt(c)) in
+      let n1 = Bits.u64Xor(h1 * smStep1 + v, Bits.u64Shr(h1, u64Shift31)) in
+      let n2 = Bits.u64Xor(
+        h2 * smStep2 + (v + smGolden),
+        Bits.u64Shr(h2, u64Shift27)
+      ) in
+      hashCharsLoop(n1, n2, rest)
+  }
+
+hashStepString: (HashPair, String) -> HashPair
+hashStepString = (acc, s) =>
+  let p = hashStepInt(acc, 901) in
+  hashCharsLoop(p.h1, p.h2, Strings.toChars(s))
+
+hashStepMaybeString: (HashPair, Maybe(String)) -> HashPair
+hashStepMaybeString = (acc, ms) =>
+  match (ms) {
+    @None => hashStepInt(acc, 910),
+    @Some(s) => hashStepString(hashStepInt(acc, 911), s)
+  }
+
+hashStepMultiplicity: (HashPair, Multiplicity) -> HashPair
+hashStepMultiplicity = (acc, m) =>
+  match (m) {
+    @Default => hashStepInt(acc, 101),
+    @Affine => hashStepInt(acc, 102),
+    @Linear => hashStepInt(acc, 103),
+    @Erased => hashStepInt(acc, 104)
+  }
+
+hashStepVisibility: (HashPair, Visibility) -> HashPair
+hashStepVisibility = (acc, v) =>
+  match (v) {
+    @Explicit => hashStepInt(acc, 111),
+    @Implicit => hashStepInt(acc, 112)
+  }
+
+hashStepDefKind: (HashPair, CoreDefKind) -> HashPair
+hashStepDefKind = (acc, k) =>
+  match (k) {
+    @DefAlias => hashStepInt(acc, 121),
+    @DefFunction => hashStepInt(acc, 122),
+    @DefRecursiveFunction => hashStepInt(acc, 123),
+    @DefInductive => hashStepInt(acc, 124),
+    @DefTypeFamily => hashStepInt(acc, 125),
+    @DefNominal => hashStepInt(acc, 126),
+    @DefOracle => hashStepInt(acc, 127)
+  }
+
+hashStepRuntimeRepr: (HashPair, RuntimeRepr) -> HashPair
+hashStepRuntimeRepr = (acc, r) =>
+  match (r) {
+    @ReprNone => hashStepInt(acc, 131),
+    @ReprValue => hashStepInt(acc, 132),
+    @ReprIoWitness => hashStepInt(acc, 133),
+    @ReprOpaqueHandle => hashStepInt(acc, 134)
+  }
+
+hashStepLiteral: (HashPair, LiteralValue) -> HashPair
+hashStepLiteral = (acc, lit) =>
+  match (lit) {
+    @IntVal(n) => hashStepInt(hashStepInt(acc, 141), n),
+    @FloatVal(f) => hashStepInt(hashStepInt(acc, 142), toBits(f)),
+    @StringVal(s) => hashStepString(hashStepInt(acc, 143), s),
+    @CharVal(c) => hashStepInt(hashStepInt(acc, 144), Chars.toInt(c))
+  }
+
+hashStepMultList: (HashPair, List(Multiplicity)) -> HashPair
+hashStepMultList <- (acc, xs) =>
+  match (xs) {
+    @[] => hashStepInt(acc, 150),
+    @[x, ...rest] => hashStepMultList(hashStepMultiplicity(acc, x), rest)
+  }
+
+hashStepMaybeStrList: (HashPair, List(Maybe(String))) -> HashPair
+hashStepMaybeStrList <- (acc, xs) =>
+  match (xs) {
+    @[] => hashStepInt(acc, 151),
+    @[x, ...rest] => hashStepMaybeStrList(hashStepMaybeString(acc, x), rest)
+  }
+
+mutual {
+  hashStepTermList: (HashPair, List(CoreTerm)) -> HashPair
+  hashStepTermList <- (acc, xs) =>
+    match (xs) {
+      @[] => hashStepInt(acc, 200),
+      @[t, ...rest] => hashStepTermList(hashStepTerm(acc, t), rest)
+    }
+
+  hashStepMaybeTerm: (HashPair, Maybe(CoreTerm)) -> HashPair
+  hashStepMaybeTerm <- (acc, mt) =>
+    match (mt) {
+      @None => hashStepInt(acc, 201),
+      @Some(t) => hashStepTerm(hashStepInt(acc, 202), t)
+    }
+
+  hashStepRole: (HashPair, BinderRole) -> HashPair
+  hashStepRole <- (acc, role) =>
+    match (role) {
+      @NoneRole => hashStepInt(acc, 210),
+      @Proof => hashStepInt(acc, 211),
+      @Dictionary(ifaceId, args) =>
+        hashStepTermList(hashStepString(hashStepInt(acc, 212), ifaceId), args)
+    }
+
+  hashStepBinder: (HashPair, Binder) -> HashPair
+  hashStepBinder <- (acc, b) =>
+    let h1 = hashStepMaybeString(hashStepInt(acc, 220), b.name) in
+    let h2 = hashStepTerm(h1, b.type) in
+    let h3 = hashStepMultiplicity(h2, b.multiplicity) in
+    let h4 = hashStepVisibility(h3, b.visibility) in
+    hashStepRole(h4, b.role)
+
+  hashStepBinders: (HashPair, List(Binder)) -> HashPair
+  hashStepBinders <- (acc, bs) =>
+    match (bs) {
+      @[] => hashStepInt(acc, 221),
+      @[b, ...rest] => hashStepBinders(hashStepBinder(acc, b), rest)
+    }
+
+  hashStepKeys: (HashPair, List(Key)) -> HashPair
+  hashStepKeys <- (acc, ks) =>
+    match (ks) {
+      @[] => hashStepInt(acc, 222),
+      @[k, ...rest] =>
+        let h1 = hashStepString(acc, k.name) in
+        let h2 = hashStepTerm(h1, k.type) in
+        let h3 = hashStepMultiplicity(h2, k.multiplicity) in
+        hashStepKeys(h3, rest)
+    }
+
+  hashStepRecordEntries: (HashPair, List(RecordEntry)) -> HashPair
+  hashStepRecordEntries <- (acc, es) =>
+    match (es) {
+      @[] => hashStepInt(acc, 223),
+      @[e, ...rest] =>
+        hashStepRecordEntries(
+          hashStepTerm(hashStepString(acc, e.name), e.value),
+          rest
+        )
+    }
+
+  hashStepCtorSpecs: (HashPair, List(ConstructorSpec)) -> HashPair
+  hashStepCtorSpecs <- (acc, specs) =>
+    match (specs) {
+      @[] => hashStepInt(acc, 224),
+      @[s, ...rest] =>
+        let h1 = hashStepString(acc, s.name) in
+        let h2 = hashStepMaybeString(h1, s.uniqueId) in
+        let h3 = hashStepTermList(h2, s.payloadTypes) in
+        let h4 = hashStepMultList(h3, s.payloadMultiplicities) in
+        let h5 = hashStepMaybeStrList(h4, s.payloadNames) in
+        let h6 = hashStepBinders(h5, s.proofBinders) in
+        hashStepCtorSpecs(h6, rest)
+    }
+
+  hashStepCaseAlts: (HashPair, List(CaseAlternative)) -> HashPair
+  hashStepCaseAlts <- (acc, alts) =>
+    match (alts) {
+      @[] => hashStepInt(acc, 225),
+      @[a, ...rest] =>
+        let h1 = hashStepString(acc, a.constructorName) in
+        let h2 = hashStepMaybeString(h1, a.constructorUniqueId) in
+        let h3 = hashStepBinders(h2, a.binders) in
+        let h4 = hashStepBinders(h3, a.indexBinders) in
+        let h5 = hashStepBool(h4, a.isImpossible) in
+        let h6 = hashStepMaybeTerm(h5, a.body) in
+        hashStepCaseAlts(h6, rest)
+    }
+
+  hashStepRecEntries: (HashPair, List(RecEntry)) -> HashPair
+  hashStepRecEntries <- (acc, entries) =>
+    match (entries) {
+      @[] => hashStepInt(acc, 226),
+      @[e, ...rest] =>
+        let h1 = hashStepString(acc, e.name) in
+        let h2 = hashStepTerm(h1, e.type) in
+        let h3 = hashStepTerm(h2, e.body) in
+        hashStepRecEntries(h3, rest)
+    }
+
+  hashStepTerm: (HashPair, CoreTerm) -> HashPair
+  hashStepTerm <- (acc, term) =>
+    match (term) {
+      @Var(idx, _) => hashStepInt(hashStepInt(acc, 301), idx),
+      @Global(id, _) => hashStepString(hashStepInt(acc, 302), id),
+      @Universe(lvl, _) => hashStepTerm(hashStepInt(acc, 303), lvl),
+      @PiGroup(bs, res, isTotal, rm, m, _) =>
+        let h1 = hashStepBinders(hashStepInt(acc, 304), bs) in
+        let h2 = hashStepTerm(h1, res) in
+        let h3 = hashStepBool(h2, isTotal) in
+        let h4 = hashStepMultiplicity(h3, rm) in
+        hashStepMultiplicity(h4, m),
+      @LamGroup(ps, body, _) =>
+        hashStepTerm(hashStepBinders(hashStepInt(acc, 305), ps), body),
+      @AppGroup(fnTerm, args, _) =>
+        hashStepTermList(hashStepTerm(hashStepInt(acc, 306), fnTerm), args),
+      @RecordType(ks, _) => hashStepKeys(hashStepInt(acc, 307), ks),
+      @RecordValue(es, _) => hashStepRecordEntries(hashStepInt(acc, 308), es),
+      @Projection(e, k, _) =>
+        hashStepString(hashStepTerm(hashStepInt(acc, 309), e), k),
+      @Let(b, v, body, _) =>
+        let h1 = hashStepBinder(hashStepInt(acc, 310), b) in
+        let h2 = hashStepTerm(h1, v) in
+        hashStepTerm(h2, body),
+      @Literal(v, _) => hashStepLiteral(hashStepInt(acc, 311), v),
+      @Choice(nomId, ctors, _) =>
+        hashStepCtorSpecs(
+          hashStepMaybeString(hashStepInt(acc, 312), nomId),
+          ctors
+        ),
+      @Constructor(owner, name, uid, payloads, _) =>
+        let h1 = hashStepTerm(hashStepInt(acc, 313), owner) in
+        let h2 = hashStepString(h1, name) in
+        let h3 = hashStepMaybeString(h2, uid) in
+        hashStepTermList(h3, payloads),
+      @Case(expr, ty, resTy, motive, branches, _) =>
+        let h1 = hashStepTerm(hashStepInt(acc, 314), expr) in
+        let h2 = hashStepTerm(h1, ty) in
+        let h3 = hashStepTerm(h2, resTy) in
+        let h4 = hashStepMaybeTerm(h3, motive) in
+        hashStepCaseAlts(h4, branches),
+      @RecGroup(entries, _) =>
+        hashStepRecEntries(hashStepInt(acc, 315), entries),
+      @Meta(id, _) => hashStepInt(hashStepInt(acc, 316), id),
+      @CoreRefl(ty, v, _) =>
+        hashStepTerm(hashStepTerm(hashStepInt(acc, 317), ty), v),
+      @Rewrite(motive, pf, v, _) =>
+        let h1 = hashStepTerm(hashStepInt(acc, 318), motive) in
+        let h2 = hashStepTerm(h1, pf) in
+        hashStepTerm(h2, v),
+      @CoreAcc(tys, rel, idxs, _) =>
+        let h1 = hashStepTermList(hashStepInt(acc, 319), tys) in
+        let h2 = hashStepTerm(h1, rel) in
+        hashStepTermList(h2, idxs),
+      @CoreAccIntro(tys, rel, idxs, below, _) =>
+        let h1 = hashStepTermList(hashStepInt(acc, 320), tys) in
+        let h2 = hashStepTerm(h1, rel) in
+        let h3 = hashStepTermList(h2, idxs) in
+        hashStepTerm(h3, below),
+      @WfRec(ev, step, idxs, _) =>
+        let h1 = hashStepTerm(hashStepInt(acc, 321), ev) in
+        let h2 = hashStepTerm(h1, step) in
+        hashStepTermList(h2, idxs),
+      @Newtype(nomId, under, _) =>
+        hashStepTerm(hashStepMaybeString(hashStepInt(acc, 322), nomId), under),
+      @Coerce(t, ty, _) =>
+        hashStepTerm(hashStepTerm(hashStepInt(acc, 323), t), ty),
+      @MultiplicityType(m, t, _) =>
+        hashStepTerm(hashStepMultiplicity(hashStepInt(acc, 324), m), t)
+    }
+}
+
+hashCoreDef: CoreDef -> HashPair
+hashCoreDef = def =>
+  let h1 = hashStepString(hashInit, def.id) in
+  let h2 = hashStepDefKind(h1, def.kind) in
+  let h3 = hashStepBool(h2, def.totalP) in
+  let h4 = hashStepBool(h3, def.pureP) in
+  let h5 = hashStepBool(h4, def.coverageCompleteP) in
+  let h6 = hashStepMultiplicity(h5, def.valueMultiplicity) in
+  let h7 = hashStepBool(h6, def.unrestrictedP) in
+  let h8 = hashStepRuntimeRepr(h7, def.runtimeRepresentation) in
+  let h9 = hashStepMaybeString(h8, def.mutualGroupId) in
+  let h10 = hashStepTerm(h9, def.signature) in
+  let h11 = hashStepMaybeTerm(h10, def.body) in
+  let f1 = mix64(Bits.u64Xor(h11.h1, smGolden)) in
+  let f2 = mix64(Bits.u64Xor(h11.h2, f1 * smStep1)) in
+  { h1 = f1, h2 = f2 }
+
+globalEnvKey: GlobalEnv -> GlobalEnvKey
+globalEnvKey = env => { h1 = env.h1, h2 = env.h2, size = env.size }
+
+isPlaceholderCoreDef: CoreDef -> Bool
+isPlaceholderCoreDef = def =>
+  match (def.body) {
+    @None => def.kind != DefOracle,
+    @Some(_) => False
+  }
+
+sameGlobalEnv: (GlobalEnv, GlobalEnv) -> Bool
+sameGlobalEnv = (a, b) => a.size == b.size && a.h1 == b.h1 && a.h2 == b.h2
+
+sameSourcedGlobalDef: (GlobalEnv, GlobalEnv, String) -> Bool
+sameSourcedGlobalDef = (lGlobals, rGlobals, id) =>
+  if sameGlobalEnv(lGlobals, rGlobals) then
+    True
+  else if lGlobals.hasOverwrite || rGlobals.hasOverwrite then
+    False
+  else
+    match (M.lookup<String, GlobalEnvEntry>(lGlobals.defs, id)) {
+      @None => False,
+      @Some(le) =>
+        if !le.closed then
+          False
+        else
+          match (M.lookup<String, GlobalEnvEntry>(rGlobals.defs, id)) {
+            @None => False,
+            @Some(re) =>
+              re.closed
+                && le.h1 == re.h1
+                && le.h2 == re.h2
+                && le.defEnvSize == re.defEnvSize
+                && le.defEnvH1 == re.defEnvH1
+                && le.defEnvH2 == re.defEnvH2
+          }
+    }
+
 emptyGlobalEnv: () -> GlobalEnv
-emptyGlobalEnv = () => M.empty<String, CoreDef>()
+emptyGlobalEnv = () => {
+  defs = M.empty<String, GlobalEnvEntry>(),
+  size = 0,
+  h1 = u64Zero,
+  h2 = u64Zero,
+  hasOverwrite = False,
+  placeholderCount = 0
+}
 
 lookupCoreDef: (GlobalEnv, String) -> Maybe(CoreDef)
-lookupCoreDef = (env, id) => M.lookup<String, CoreDef>(env, id)
+lookupCoreDef = (env, id) =>
+  match (M.lookup<String, GlobalEnvEntry>(env.defs, id)) {
+    @None => None,
+    @Some(entry) => Some(entry.def)
+  }
+
+globalEnvMember: (GlobalEnv, String) -> Bool
+globalEnvMember = (env, id) => M.member<String, GlobalEnvEntry>(env.defs, id)
+
+globalEnvToList: GlobalEnv -> List(Pair(String, CoreDef))
+globalEnvToList = env =>
+  mapList<Pair(String, GlobalEnvEntry), Pair(String, CoreDef)>(
+    M.toList<String, GlobalEnvEntry>(env.defs),
+    p => { first = p.first, second = p.second.def }
+  )
+
+setGlobalDef: (GlobalEnv, CoreDef) -> GlobalEnv
+setGlobalDef = (env, def) =>
+  let newH = hashCoreDef(def) in
+  match (M.lookup<String, GlobalEnvEntry>(env.defs, def.id)) {
+    @None =>
+      let newPh = isPlaceholderCoreDef(def) in
+      let nextPhCount = env.placeholderCount + (if newPh then 1 else 0) in
+      let entry: GlobalEnvEntry = {
+        def = def,
+        h1 = newH.h1,
+        h2 = newH.h2,
+        defEnvH1 = env.h1,
+        defEnvH2 = env.h2,
+        defEnvSize = env.size,
+        closed = !newPh && !env.hasOverwrite && env.placeholderCount == 0
+      } in
+      {
+        defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
+        size = env.size + 1,
+        h1 = env.h1 + newH.h1,
+        h2 = Bits.u64Xor(env.h2, newH.h2),
+        hasOverwrite = env.hasOverwrite,
+        placeholderCount = nextPhCount
+      },
+    @Some(oldEntry) =>
+      if oldEntry.h1 == newH.h1 && oldEntry.h2 == newH.h2 then
+        env
+      else
+        let oldPh = isPlaceholderCoreDef(oldEntry.def) in
+        let newPh = isPlaceholderCoreDef(def) in
+        let nextPhCount = env.placeholderCount
+          + (if newPh then 1 else 0)
+          - (if oldPh then 1 else 0) in
+        let nextOverwrite = env.hasOverwrite || !oldPh in
+        let entry: GlobalEnvEntry = {
+          def = def,
+          h1 = newH.h1,
+          h2 = newH.h2,
+          defEnvH1 = env.h1,
+          defEnvH2 = env.h2,
+          defEnvSize = env.size,
+          closed = !newPh && !nextOverwrite && nextPhCount == 0
+        } in
+        {
+          defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
+          size = env.size,
+          h1 = env.h1 + -oldEntry.h1 + newH.h1,
+          h2 = Bits.u64Xor(Bits.u64Xor(env.h2, oldEntry.h2), newH.h2),
+          hasOverwrite = nextOverwrite,
+          placeholderCount = nextPhCount
+        }
+  }
 
 registerCoreDef: (GlobalEnv, CoreDef) -> Result(GlobalEnv, Diagnostic)
 registerCoreDef = (env, def) =>
-  if M.member<String, CoreDef>(env, def.id) then
+  if M.member<String, GlobalEnvEntry>(env.defs, def.id) then
     Err(
       makeDiag(
         PhaseKernel,
@@ -499,7 +975,26 @@ registerCoreDef = (env, def) =>
       )
     )
   else
-    Ok(M.insert<String, CoreDef>(env, def.id, def))
+    let newH = hashCoreDef(def) in
+    let newPh = isPlaceholderCoreDef(def) in
+    let nextPhCount = env.placeholderCount + (if newPh then 1 else 0) in
+    let entry: GlobalEnvEntry = {
+      def = def,
+      h1 = newH.h1,
+      h2 = newH.h2,
+      defEnvH1 = env.h1,
+      defEnvH2 = env.h2,
+      defEnvSize = env.size,
+      closed = !newPh && !env.hasOverwrite && env.placeholderCount == 0
+    } in
+    Ok({
+      defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
+      size = env.size + 1,
+      h1 = env.h1 + newH.h1,
+      h2 = Bits.u64Xor(env.h2, newH.h2),
+      hasOverwrite = env.hasOverwrite,
+      placeholderCount = nextPhCount
+    })
 
 WalkVarFn = (Int, Maybe(Span), Int) -> CoreTerm
 
@@ -1465,6 +1960,7 @@ export {
   RecEntry,
   CoreTerm,
   CoreDef,
+  GlobalEnvKey,
   GlobalEnv,
   CheckedProgram,
   binderRoleSameKind,
@@ -1477,8 +1973,14 @@ export {
   coreTermSpan,
   coreConstructorPayloadMultiplicity,
   multiplicityCompatible,
+  globalEnvKey,
+  sameGlobalEnv,
+  sameSourcedGlobalDef,
   emptyGlobalEnv,
   lookupCoreDef,
+  globalEnvMember,
+  globalEnvToList,
+  setGlobalDef,
   registerCoreDef,
   coreWalk,
   coreVisit,

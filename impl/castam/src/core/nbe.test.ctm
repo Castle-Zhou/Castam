@@ -30,7 +30,8 @@ import impl "frontend/span"
   listLenInt,
   makeBinder,
   makeKey,
-  makeEqualTypeApplication
+  makeEqualTypeApplication,
+  setGlobalDef
 } = import("core/ast")
 import impl "core/ast"
 @{ standardCoreEnv } = import("core/builtins")
@@ -868,7 +869,7 @@ tests: List(Test) = [
           )
             else! @Err(e) => fail("eval Vect(Int, n) failed: " + show(e)) in
           let vectNeutralCheck = match (vectIntN) {
-            @SemNeutral(_, _, _, _) => expectTrue(True),
+            @SemNeutral(_, _, _, _, _) => expectTrue(True),
             _ => fail("expected Vect(Int, n) to remain a neutral global app")
           } in
           let @Ok(@{ sM = value, ctx2 = ctx }) = evalCore(
@@ -1234,6 +1235,7 @@ tests: List(Test) = [
           ) in
           let arg5 = SemLiteral(IntVal(5), None) in
           let blockedMeta1 = SemNeutral(
+            0,
             NeutralBlocked(SemMeta(1, [], None, None)),
             [SpineApp([arg5])],
             None,
@@ -1294,6 +1296,7 @@ tests: List(Test) = [
             @Ok(@{ res = value }) =>
               match (res) {
                 @SemNeutral(
+                  _,
                   @NeutralBlocked(@SemBlockedCase(_, _, _, _, _)),
                   @[@SpineApp(@[a])],
                   _,
@@ -1406,6 +1409,7 @@ tests: List(Test) = [
           ) in
           let ctx = evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), idDef) in
           let neu = SemNeutral(
+            0,
             NeutralGlobal("test:idFn"),
             [SpineApp([makeSemNeutralVar(0)])],
             Some(ctx.globals),
@@ -1413,7 +1417,7 @@ tests: List(Test) = [
           ) in
           let unchanged = substSem(ctx, neu, 99, SemLiteral(IntVal(1), None)) in
           let stayedNeutral = match (unchanged.value) {
-            @SemNeutral(@NeutralGlobal(id), _, _, _) =>
+            @SemNeutral(_, @NeutralGlobal(id), _, _, _) =>
               expectEq(id, "test:idFn"),
             _ => fail("expected unchanged neutral global app not to unfold")
           } in
@@ -1453,7 +1457,7 @@ tests: List(Test) = [
           ) in
           let @Ok(@{ fnA = value, ctxA1 = ctx }) = evalCore(ctxA, lamTerm, [])
             else! @Err(e) => fail(show(e)) in
-          let envB = M.insert<String, CoreDef>(baseEnv, def20.id, def20) in
+          let envB = setGlobalDef(baseEnv, def20) in
           let ctxB0 = evalCtxWithGlobals(ctxA1, envB) in
           let @Ok(@{ valB1 = value, ctxB1 = ctx }) = evalCore(
             ctxB0,
@@ -1478,7 +1482,7 @@ tests: List(Test) = [
               @SemLiteral(@IntVal(n), _) => expectEq(n, expected),
               _ => fail("expected IntVal(" + show(expected) + ")")
             } in
-          let envA = M.insert<String, CoreDef>(baseEnv, def10.id, def10) in
+          let envA = setGlobalDef(baseEnv, def10) in
           let indepCtxA = makeEvalCtx(envA) in
           let indepCtxB0 = makeEvalCtx(envB) in
           let @Ok(@{ indepFnA = value }) = evalCore(indepCtxA, lamTerm, [])

@@ -14,6 +14,7 @@ Strings = import("std:string")
   exprSpan
 } = import("frontend/ast")
 @{ parseProgram } = import("frontend/parser")
+@{ FfiManifest, ffiEffectfulDeclarationNames } = import("frontend/ffi")
 @{
   Multiplicity,
   CoreDefKind,
@@ -23,7 +24,9 @@ Strings = import("std:string")
   GlobalEnv,
   CheckedProgram,
   listLenInt,
+  sameGlobalEnv,
   lookupCoreDef,
+  setGlobalDef,
   registerCoreDef
 } = import("core/ast")
 import impl "core/ast"
@@ -35,7 +38,13 @@ import impl "core/ast"
   standardCoreEnv
 } = import("core/builtins")
 import impl "core/builtins"
-@{ SemVal, EvalCtx, evalCtxWithGlobals } = import("core/value")
+@{
+  SemVal,
+  EnvCaches,
+  EvalCtx,
+  evalCtxWithGlobals,
+  evalCtxWithGlobalsAndCaches
+} = import("core/value")
 @{ evalCore, readbackValue, coreTypeLevelResultP } = import("core/nbe")
 @{ emptyKernelContext } = import("core/context")
 @{ coreTermContainsGlobal, coreDefTypeLevel } = import("core/positivity")
@@ -57,6 +66,7 @@ import impl "core/builtins"
   makeElabState,
   stateWithEvalCtx,
   stateWithGlobals,
+  stateExtendWithNewGlobals,
   stateRegisterName,
   lookupSurfaceGlobal,
   registerUniqueConstructor,
@@ -224,7 +234,10 @@ registerCoreDefIntoState: (ElabState, GlobalEnv, CoreDef) ->
   Result(ElabState, Diagnostic)
 registerCoreDefIntoState = (state, baseEnv, def) =>
   let @Ok(nextEnv) = registerCoreDef(baseEnv, def) else! @Err(e) => Err(e) in
-  Ok(stateWithGlobals(state, nextEnv))
+  if sameGlobalEnv(state.evalCtx.globals, baseEnv) then
+    Ok(stateExtendWithNewGlobals(state, nextEnv))
+  else
+    Ok(stateWithGlobals(state, nextEnv))
 
 registerCoreDefsList: (GlobalEnv, List(CoreDef)) ->
   Result(GlobalEnv, Diagnostic)
@@ -655,31 +668,15 @@ buildMutualDescriptorsLoop <- (state, modName, bindings, sigMap) =>
 MutualWorkState = {
   state: ElabState,
   descs: List(MutualDesc),
-  envEntries: M.Map(String, CoreDef),
-  oldEnv: GlobalEnv,
+  curEnv: GlobalEnv,
   names: M.Map(String, String)
 }
 
-rebuildMutualEnv: (GlobalEnv, M.Map(String, CoreDef)) -> GlobalEnv
-rebuildMutualEnv = (oldEnv, entries) =>
-  foldl<Pair(String, CoreDef), GlobalEnv>(
-    M.toList<String, CoreDef>(entries),
-    oldEnv,
-    (env, p) => M.insert<String, CoreDef>(env, p.first, p.second)
-  )
-
-syncMutualWorkState: MutualWorkState -> MutualWorkState
-syncMutualWorkState = ws =>
-  let nextEnv = rebuildMutualEnv(ws.oldEnv, ws.envEntries) in
-  let st1 = stateWithGlobals(ws.state, nextEnv) in
-  { ...ws, state = { ...st1, names = ws.names } }
-
 setMutualEnvEntry: (MutualWorkState, CoreDef) -> MutualWorkState
 setMutualEnvEntry = (ws, def) =>
-  syncMutualWorkState({
-    ...ws,
-    envEntries = M.insert<String, CoreDef>(ws.envEntries, def.id, def)
-  })
+  let nextEnv = setGlobalDef(ws.curEnv, def) in
+  let st1 = stateWithGlobals(ws.state, nextEnv) in
+  { ...ws, curEnv = nextEnv, state = { ...st1, names = ws.names } }
 
 updateDescByName: (List(MutualDesc), String, MutualDesc) -> List(MutualDesc)
 updateDescByName <- (descs, name, updated) =>
@@ -1526,8 +1523,7 @@ elaborateToplevelMutual = (hooks, state, items, _, pending) =>
     let ws0: MutualWorkState = {
       state = state,
       descs = descs0,
-      envEntries = M.empty<String, CoreDef>(),
-      oldEnv = oldEnv,
+      curEnv = oldEnv,
       names = oldNames
     } in
     let ws1a = mutualPhase1aLoop(ws0, ws0.descs) in
@@ -1631,7 +1627,7 @@ elaborateToplevelMutual = (hooks, state, items, _, pending) =>
     let checkedDefs = totOut.value in
     let @Ok(finalEnv) = registerCoreDefsList(oldEnv, checkedDefs)
       else! @Err(e) => Err(e) in
-    let stReg0 = stateWithGlobals(totOut.state, finalEnv) in
+    let stReg0 = stateExtendWithNewGlobals(totOut.state, finalEnv) in
     let stReg1 = {
       ...stReg0,
       names = p2c.ws.names,
@@ -1799,7 +1795,7 @@ elaborateRecursiveChoiceBinding = (
     let @Ok(nextEnv) = registerCoreDef(oldEnv, checked)
       else! @Err(e) => Err(e) in
     let stReg0 = {
-      ...stateWithGlobals(fin.state, nextEnv),
+      ...stateExtendWithNewGlobals(fin.state, nextEnv),
       names = M.insert<String, String>(oldNames, name, id),
       definitions = [checked, ...fin.state.definitions]
     } in
@@ -1907,7 +1903,7 @@ elaborateRecursiveFnBinding = (
       let @Ok(nextEnv) = registerCoreDef(oldEnv, checked)
         else! @Err(e) => Err(e) in
       let stReg = {
-        ...stateWithGlobals(tot.state, nextEnv),
+        ...stateExtendWithNewGlobals(tot.state, nextEnv),
         names = M.insert<String, String>(oldNames, name, id),
         definitions = [checked, ...tot.state.definitions]
       } in
@@ -2014,7 +2010,7 @@ elaborateNonRecursiveBinding = (
   let @Ok(nextEnv) = registerCoreDef(globalEnv, checked)
     else! @Err(e) => Err(e) in
   let stReg0 = {
-    ...stateWithGlobals(tot.state, nextEnv),
+    ...stateExtendWithNewGlobals(tot.state, nextEnv),
     names = M.insert<String, String>(tot.state.names, name, id),
     definitions = [checked, ...tot.state.definitions]
   } in
@@ -2399,7 +2395,7 @@ elaborateExportNode = (state, modName, exportVal, span) =>
   let @Ok(nextEnv) = registerCoreDef(fin.state.evalCtx.globals, checked)
     else! @Err(e) => Err(e) in
   let st2 = {
-    ...stateWithGlobals(fin.state, nextEnv),
+    ...stateExtendWithNewGlobals(fin.state, nextEnv),
     definitions = [checked, ...fin.state.definitions]
   } in
   let @Ok(tyEv) = evalCore(st2.evalCtx, checked.signature, [])
@@ -2805,6 +2801,563 @@ elaborateUserItemsLoop <- (acc, items) =>
       }
   }
 
+ImportDedupKey = String
+
+importDedupKey: (Bool, String) -> String
+importDedupKey = (isImpl, path) => (if isImpl then "impl:" else "val:") + path
+
+elaborateUserImportsDedupLoop: (
+  ElabState,
+  List(SurfaceItem),
+  M.Map(String, Bool)
+) -> Result({ state: ElabState, seen: M.Map(String, Bool) }, Diagnostic)
+elaborateUserImportsDedupLoop <- (state, items, seen) =>
+  match (items) {
+    @[] => Ok({ state = state, seen = seen }),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemImport(rawPath, sp) =>
+          let resolved = resolveModuleSpecId(state, rawPath) in
+          let k = importDedupKey(False, resolved) in
+          if M.member<String, Bool>(seen, k) then
+            elaborateUserImportsDedupLoop(state, rest, seen)
+          else
+            let @Ok(st1) = elaborateImportItem(state, rawPath, False, sp)
+              else! @Err(e) => Err(e) in
+            elaborateUserImportsDedupLoop(
+              st1,
+              rest,
+              M.insert<String, Bool>(seen, k, True)
+            ),
+        @ItemImportImpl(rawPath, sp) =>
+          let resolved = resolveModuleSpecId(state, rawPath) in
+          let k = importDedupKey(True, resolved) in
+          if M.member<String, Bool>(seen, k) then
+            elaborateUserImportsDedupLoop(state, rest, seen)
+          else
+            let @Ok(st1) = elaborateImportItem(state, rawPath, True, sp)
+              else! @Err(e) => Err(e) in
+            elaborateUserImportsDedupLoop(
+              st1,
+              rest,
+              M.insert<String, Bool>(seen, k, True)
+            ),
+        _ => elaborateUserImportsDedupLoop(state, rest, seen)
+      }
+  }
+
+isImportOrExportItem: SurfaceItem -> Bool
+isImportOrExportItem =
+  @ItemImport(_, _) => True
+  <| @ItemImportImpl(_, _) => True
+  <| @ItemExport(_, _) => True
+  <| @ItemExportImpl(_, _) => True
+  <| _ => False
+
+declOracleAnnEndsInUniverse: SurfaceExpr -> Bool
+declOracleAnnEndsInUniverse <- expr =>
+  match (expr) {
+    @EVar("Type", _) => True,
+    @EApp(@EVar("TypeUniverse", _), _, _) => True,
+    @EFnType(_, _, _, res, _) => declOracleAnnEndsInUniverse(res),
+    @ETotal(inner, _) => declOracleAnnEndsInUniverse(inner),
+    @EMultiplicity(_, inner, _) => declOracleAnnEndsInUniverse(inner),
+    _ => False
+  }
+
+resolveDeclBodyOraclesLoop: (
+  List(SurfaceItem),
+  M.Map(String, SurfaceExpr),
+  M.Map(String, Bool),
+  List(SurfaceItem)
+) -> { items: List(SurfaceItem), consumed: M.Map(String, Bool) }
+resolveDeclBodyOraclesLoop <- (items, pendingSigs, consumed, revAcc) =>
+  match (items) {
+    @[] => { items = reverse<SurfaceItem>(revAcc), consumed = consumed },
+    @[item, ...rest] =>
+      match (item) {
+        @ItemSignature(name, ann, _) =>
+          let nextPending = if M.member<String, SurfaceExpr>(
+            pendingSigs,
+            name
+          ) then
+            pendingSigs
+          else
+            M.insert<String, SurfaceExpr>(pendingSigs, name, ann) in
+          resolveDeclBodyOraclesLoop(
+            rest,
+            nextPending,
+            consumed,
+            [item, ...revAcc]
+          ),
+        @ItemOracle(name, @None, _, sp) =>
+          match (M.lookup<String, SurfaceExpr>(pendingSigs, name)) {
+            @Some(ann) =>
+              resolveDeclBodyOraclesLoop(
+                rest,
+                M.delete<String, SurfaceExpr>(pendingSigs, name),
+                M.insert<String, Bool>(consumed, name, True),
+                [ItemOracle(name, Some(ann), True, sp), ...revAcc]
+              ),
+            @None =>
+              resolveDeclBodyOraclesLoop(
+                rest,
+                pendingSigs,
+                consumed,
+                [item, ...revAcc]
+              )
+          },
+        _ =>
+          resolveDeclBodyOraclesLoop(
+            rest,
+            pendingSigs,
+            consumed,
+            [item, ...revAcc]
+          )
+      }
+  }
+
+filterConsumedSigsLoop: (
+  List(SurfaceItem),
+  M.Map(String, Bool),
+  List(SurfaceItem)
+) -> List(SurfaceItem)
+filterConsumedSigsLoop <- (items, consumed, revAcc) =>
+  match (items) {
+    @[] => reverse<SurfaceItem>(revAcc),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemSignature(name, _, _) =>
+          if M.member<String, Bool>(consumed, name) then
+            filterConsumedSigsLoop(
+              rest,
+              M.delete<String, Bool>(consumed, name),
+              revAcc
+            )
+          else
+            filterConsumedSigsLoop(rest, consumed, [item, ...revAcc]),
+        _ => filterConsumedSigsLoop(rest, consumed, [item, ...revAcc])
+      }
+  }
+
+resolveDeclarationBodyOracles: List(SurfaceItem) -> List(SurfaceItem)
+resolveDeclarationBodyOracles = items =>
+  let bodyItems = filter<SurfaceItem>(items, it => !isImportOrExportItem(it)) in
+  let r = resolveDeclBodyOraclesLoop(
+    bodyItems,
+    M.empty<String, SurfaceExpr>(),
+    M.empty<String, Bool>(),
+    []
+  ) in
+  filterConsumedSigsLoop(r.items, r.consumed, [])
+
+isOpaqueOracleItem: SurfaceItem -> Bool
+isOpaqueOracleItem =
+  @ItemOracle(_, @Some(ann), _, _) => declOracleAnnEndsInUniverse(ann)
+  <| _ => False
+
+isFnOracleItem: SurfaceItem -> Bool
+isFnOracleItem =
+  @ItemOracle(_, @Some(ann), _, _) => !declOracleAnnEndsInUniverse(ann)
+  <| @ItemOracle(_, @None, _, _) => True
+  <| _ => False
+
+isDeclTypeItem: SurfaceItem -> Bool
+isDeclTypeItem =
+  @ItemBinding(_, _, _, _, _) => True
+  <| @ItemMutual(_, _) => True
+  <| _ => False
+
+isDeclSigItem: SurfaceItem -> Bool
+isDeclSigItem = @ItemSignature(_, _, _) => True <| _ => False
+
+elaborateDeclItemsLoop: (ElabState, List(SurfaceItem), List(PendingSigEntry)) ->
+  Result({ state: ElabState, pending: List(PendingSigEntry) }, Diagnostic)
+elaborateDeclItemsLoop <- (state, items, pending) =>
+  match (items) {
+    @[] => Ok({ state = state, pending = pending }),
+    @[item, ...rest] =>
+      let savedAllow = state.allowOracles in
+      let itemState = match (item) {
+        @ItemOracle(_, _, _, _) => { ...state, allowOracles = True },
+        _ => state
+      } in
+      let @Ok(itRes) = elaborateToplevelItem(itemState, item, pending)
+        else! @Err(e) => Err(e) in
+      elaborateDeclItemsLoop(
+        { ...itRes.state, allowOracles = savedAllow },
+        rest,
+        itRes.value.pending
+      )
+  }
+
+surfaceExportRefNames: SurfaceExpr -> List(String)
+surfaceExportRefNames =
+  @ECombination(items, _) =>
+    flatMapList<SurfaceItem, String>(
+      items,
+      it =>
+        match (it) {
+          @ItemBinding(_, _, @EVar(vn, _), _, _) => [vn],
+          _ => []
+        }
+    )
+  <| @EVar(vn, _) => [vn]
+  <| _ => []
+
+checkStandaloneExportPending: (
+  ElabState,
+  List(PendingSigEntry),
+  SurfaceExpr,
+  Span
+) -> Result(Unit, Diagnostic)
+checkStandaloneExportPending = (state, pending, exportVal, span) =>
+  let names = surfaceExportRefNames(exportVal) in
+  match (find<String>(names, nm => isSome(lookupPendingSig(pending, nm)))) {
+    @Some(unbacked) =>
+      Err(
+        makeMutualErr(
+          state,
+          "unbacked-declaration",
+          "declaration module exports unbacked runtime value " + show(unbacked),
+          Some(span)
+        )
+      ),
+    @None => Ok({})
+  }
+
+collectExportFromItemsLoop: (
+  ElabState,
+  List(SurfaceItem),
+  Maybe({ value: SurfaceExpr, span: Span }),
+  List(String),
+  Maybe(Span)
+) -> Result(
+    {
+      exportOpt: Maybe({ value: SurfaceExpr, span: Span }),
+      exportImplPaths: List(String),
+      exportImplSpan: Maybe(Span)
+    },
+    Diagnostic
+  )
+collectExportFromItemsLoop <- (state, items, expOpt, expImpls, expImplSp) =>
+  match (items) {
+    @[] =>
+      Ok({
+        exportOpt = expOpt,
+        exportImplPaths = expImpls,
+        exportImplSpan = expImplSp
+      }),
+    @[item, ...rest] =>
+      match (item) {
+        @ItemExport(val, sp) =>
+          match (expOpt) {
+            @Some(_) =>
+              Err(
+                makeMutualErr(
+                  state,
+                  "duplicate-export",
+                  "module may have at most one export declaration",
+                  Some(sp)
+                )
+              ),
+            @None =>
+              collectExportFromItemsLoop(
+                state,
+                rest,
+                Some({ value = val, span = sp }),
+                expImpls,
+                expImplSp
+              )
+          },
+        @ItemExportImpl(path, sp) =>
+          let nextSp = match (expImplSp) {
+            @Some(s) => Some(s),
+            @None => Some(sp)
+          } in
+          collectExportFromItemsLoop(
+            state,
+            rest,
+            expOpt,
+            appendList<String>(expImpls, [path]),
+            nextSp
+          ),
+        _ =>
+          collectExportFromItemsLoop(state, rest, expOpt, expImpls, expImplSp)
+      }
+  }
+
+buildEffectfulOracleMap: List(String) -> M.Map(String, Bool)
+buildEffectfulOracleMap = names =>
+  foldl<String, M.Map(String, Bool)>(
+    names,
+    M.empty<String, Bool>(),
+    (acc, nm) => M.insert<String, Bool>(acc, nm, True)
+  )
+
+elaborateModuleProgramWithGlobals: (
+  PreludeSnapshot,
+  SurfaceProgram,
+  String,
+  M.Map(String, ModuleInterface),
+  M.Map(String, String),
+  GlobalEnv,
+  EnvCaches,
+  Int,
+  Int,
+  List(SurfaceItem),
+  Bool,
+  Maybe(FfiManifest),
+  List(SurfaceItem)
+) -> Result(ElaborateProgramOut, Diagnostic)
+elaborateModuleProgramWithGlobals = (
+  prelude,
+  surfaceProgram,
+  moduleName,
+  importedModules,
+  moduleSpecMap,
+  priorGlobals,
+  priorEnvCaches,
+  minRecGroupId,
+  minLazyId,
+  declarations,
+  declarationStandalone,
+  ffiManifest,
+  oracles
+) =>
+  let isStdPkg = match (modulePackageName(moduleName)) {
+    @Some(pkg) => pkg == "std",
+    @None => False
+  } in
+  let effectiveImports = if isStdPkg
+    && !M.member<String, ModuleInterface>(importedModules, "std:primitive") then
+    M.insert<String, ModuleInterface>(
+      importedModules,
+      "std:primitive",
+      prelude.primitiveInterface
+    )
+  else
+    importedModules in
+  let effectfulMap = match (ffiManifest) {
+    @Some(manifest) =>
+      buildEffectfulOracleMap(ffiEffectfulDeclarationNames(oracles, manifest)),
+    @None => M.empty<String, Bool>()
+  } in
+  let initEvalCtx = evalCtxWithGlobalsAndCaches(
+    prelude.state.evalCtx,
+    priorGlobals,
+    priorEnvCaches,
+    minRecGroupId,
+    minLazyId
+  ) in
+  let st0: ElabState = {
+    ...stateWithEvalCtx(prelude.state, initEvalCtx),
+    moduleName = moduleName,
+    allowOracles = isSome(ffiManifest),
+    moduleEffectfulOracleNames = effectfulMap,
+    definitions = [],
+    importedModules = effectiveImports,
+    moduleSpecMap = moduleSpecMap
+  } in
+  let exportSourceItems = if declarationStandalone then
+    declarations
+  else
+    surfaceProgram.items in
+  let @Ok(_) = validateExportPlacementLoop(st0, exportSourceItems, False)
+    else! @Err(e) => Err(e) in
+  let @Ok(impDecl) = elaborateUserImportsDedupLoop(
+    st0,
+    declarations,
+    M.empty<String, Bool>()
+  )
+    else! @Err(e) => Err(e) in
+  let @Ok(impAll) = elaborateUserImportsDedupLoop(
+    impDecl.state,
+    surfaceProgram.items,
+    impDecl.seen
+  )
+    else! @Err(e) => Err(e) in
+  let declBodyItems = resolveDeclarationBodyOracles(declarations) in
+  let orderedDeclItems = appendList<SurfaceItem>(
+    appendList<SurfaceItem>(
+      filter<SurfaceItem>(declBodyItems, isOpaqueOracleItem),
+      filter<SurfaceItem>(declBodyItems, isDeclTypeItem)
+    ),
+    appendList<SurfaceItem>(
+      filter<SurfaceItem>(declBodyItems, isFnOracleItem),
+      filter<SurfaceItem>(declBodyItems, isDeclSigItem)
+    )
+  ) in
+  let @Ok(afterDecls) = elaborateDeclItemsLoop(
+    impAll.state,
+    orderedDeclItems,
+    []
+  )
+    else! @Err(e) => Err(e) in
+  let initAcc: UserProgramAcc = {
+    state = afterDecls.state,
+    pending = afterDecls.pending,
+    exportOpt = None,
+    exportImplPaths = [],
+    exportImplSpan = None
+  } in
+  let @Ok(doneAcc) = elaborateUserItemsLoop(initAcc, surfaceProgram.items)
+    else! @Err(e) => Err(e) in
+  let @Ok(
+    exportInfo
+  ) = if declarationStandalone then
+    collectExportFromItemsLoop(doneAcc.state, declarations, None, [], None)
+  else
+    Ok({
+      exportOpt = doneAcc.exportOpt,
+      exportImplPaths = doneAcc.exportImplPaths,
+      exportImplSpan = doneAcc.exportImplSpan
+    })
+    else! @Err(e) => Err(e) in
+  let @Ok(_) = if declarationStandalone then
+    Ok({})
+  else
+    match (doneAcc.pending) {
+      @[p, ..._] =>
+        Err(
+          makeMutualErr(
+            doneAcc.state,
+            "missing-definition",
+            "signature " + p.name + " has no definition",
+            Some(p.span)
+          )
+        ),
+      @[] => Ok({})
+    }
+    else! @Err(e) => Err(e) in
+  let @Ok(_) = if declarationStandalone then
+    match (exportInfo.exportOpt) {
+      @Some(ex) =>
+        checkStandaloneExportPending(
+          doneAcc.state,
+          doneAcc.pending,
+          ex.value,
+          ex.span
+        ),
+      @None => Ok({})
+    }
+  else
+    Ok({})
+    else! @Err(e) => Err(e) in
+  let @Ok(exDone) = match (exportInfo.exportOpt) {
+    @None =>
+      Ok({
+        exportCore = None,
+        exportType = None,
+        exports = M.empty<String, String>(),
+        state = doneAcc.state
+      }),
+    @Some(ex) =>
+      let @Ok(exRes) = elaborateExportNode(
+        doneAcc.state,
+        moduleName,
+        ex.value,
+        ex.span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        exportCore = Some(exRes.value.exportCore),
+        exportType = Some(exRes.value.exportType),
+        exports = exRes.value.exports,
+        state = exRes.state
+      })
+  }
+    else! @Err(e) => Err(e) in
+  let stEx = exDone.state in
+  let exportedIds = mapList<Pair(String, String), String>(
+    M.toList<String, String>(exDone.exports),
+    p => p.second
+  ) in
+  let @Ok(expInstances) = collectExportedInstances(
+    stEx,
+    moduleName,
+    exportInfo.exportImplPaths,
+    exportInfo.exportImplSpan
+  )
+    else! @Err(e) => Err(e) in
+  let expInterfaces = moduleInterfaceInterfacesFor(
+    stEx,
+    moduleName,
+    exportedIds
+  ) in
+  let expUniqueCtors = moduleInterfaceUniqueConstructorsFor(
+    stEx,
+    moduleName,
+    exportedIds
+  ) in
+  let expLexCtors = moduleInterfaceLexicalConstructorsFor(stEx, exportedIds) in
+  let expEnsures = filter<EnsuresContract>(
+    stEx.ensuresContracts,
+    c => modulePrefixP(c.targetId, moduleName)
+  ) in
+  let modIface: ModuleInterface = {
+    name = moduleName,
+    path = moduleName,
+    exportCore = exDone.exportCore,
+    exportType = exDone.exportType,
+    exports = exDone.exports,
+    interfaces = expInterfaces,
+    instances = expInstances,
+    uniqueConstructors = expUniqueCtors,
+    lexicalConstructors = expLexCtors,
+    ensuresContracts = expEnsures
+  } in
+  Ok({
+    state = stEx,
+    definitions = reverse<CoreDef>(stEx.definitions),
+    moduleInterface = modIface
+  })
+
+elaborateModuleProgram: (
+  PreludeSnapshot,
+  SurfaceProgram,
+  String,
+  M.Map(String, ModuleInterface),
+  M.Map(String, String),
+  List(CoreDef),
+  List(SurfaceItem),
+  Bool,
+  Maybe(FfiManifest),
+  List(SurfaceItem)
+) -> Result(ElaborateProgramOut, Diagnostic)
+elaborateModuleProgram = (
+  prelude,
+  surfaceProgram,
+  moduleName,
+  importedModules,
+  moduleSpecMap,
+  priorDefinitions,
+  declarations,
+  declarationStandalone,
+  ffiManifest,
+  oracles
+) =>
+  let @Ok(envWithPrior) = registerPriorDefsLoop(
+    prelude.state.evalCtx.globals,
+    priorDefinitions
+  )
+    else! @Err(e) => Err(e) in
+  elaborateModuleProgramWithGlobals(
+    prelude,
+    surfaceProgram,
+    moduleName,
+    importedModules,
+    moduleSpecMap,
+    envWithPrior,
+    prelude.state.evalCtx.envCaches,
+    prelude.state.evalCtx.nextRecGroupId,
+    prelude.state.evalCtx.nextLazyId,
+    declarations,
+    declarationStandalone,
+    ffiManifest,
+    oracles
+  )
+
 elaborateProgram: (
   PreludeSnapshot,
   SurfaceProgram,
@@ -2821,128 +3374,18 @@ elaborateProgram = (
   moduleSpecMap,
   priorDefinitions
 ) =>
-  let isStdPkg = match (modulePackageName(moduleName)) {
-    @Some(pkg) => pkg == "std",
-    @None => False
-  } in
-  let effectiveImports = if isStdPkg
-    && !M.member<String, ModuleInterface>(importedModules, "std:primitive") then
-    M.insert<String, ModuleInterface>(
-      importedModules,
-      "std:primitive",
-      prelude.primitiveInterface
-    )
-  else
-    importedModules in
-  let @Ok(envWithPrior) = registerPriorDefsLoop(
-    prelude.state.evalCtx.globals,
-    priorDefinitions
+  elaborateModuleProgram(
+    prelude,
+    surfaceProgram,
+    moduleName,
+    importedModules,
+    moduleSpecMap,
+    priorDefinitions,
+    [],
+    False,
+    None,
+    []
   )
-    else! @Err(e) => Err(e) in
-  let st0: ElabState = {
-    ...stateWithGlobals(prelude.state, envWithPrior),
-    moduleName = moduleName,
-    allowOracles = False,
-    definitions = [],
-    importedModules = effectiveImports,
-    moduleSpecMap = moduleSpecMap
-  } in
-  let @Ok(_) = validateExportPlacementLoop(st0, surfaceProgram.items, False)
-    else! @Err(e) => Err(e) in
-  let @Ok(stImp) = elaborateUserImportsLoop(st0, surfaceProgram.items)
-    else! @Err(e) => Err(e) in
-  let initAcc: UserProgramAcc = {
-    state = stImp,
-    pending = [],
-    exportOpt = None,
-    exportImplPaths = [],
-    exportImplSpan = None
-  } in
-  let @Ok(doneAcc) = elaborateUserItemsLoop(initAcc, surfaceProgram.items)
-    else! @Err(e) => Err(e) in
-  match (doneAcc.pending) {
-    @[p, ..._] =>
-      Err(
-        makeMutualErr(
-          doneAcc.state,
-          "missing-definition",
-          "signature " + p.name + " has no definition",
-          Some(p.span)
-        )
-      ),
-    @[] =>
-      let @Ok(exDone) = match (doneAcc.exportOpt) {
-        @None =>
-          Ok({
-            exportCore = None,
-            exportType = None,
-            exports = M.empty<String, String>(),
-            state = doneAcc.state
-          }),
-        @Some(ex) =>
-          let @Ok(exRes) = elaborateExportNode(
-            doneAcc.state,
-            moduleName,
-            ex.value,
-            ex.span
-          )
-            else! @Err(e) => Err(e) in
-          Ok({
-            exportCore = Some(exRes.value.exportCore),
-            exportType = Some(exRes.value.exportType),
-            exports = exRes.value.exports,
-            state = exRes.state
-          })
-      }
-        else! @Err(e) => Err(e) in
-      let stEx = exDone.state in
-      let exportedIds = mapList<Pair(String, String), String>(
-        M.toList<String, String>(exDone.exports),
-        p => p.second
-      ) in
-      let @Ok(expInstances) = collectExportedInstances(
-        stEx,
-        moduleName,
-        doneAcc.exportImplPaths,
-        doneAcc.exportImplSpan
-      )
-        else! @Err(e) => Err(e) in
-      let expInterfaces = moduleInterfaceInterfacesFor(
-        stEx,
-        moduleName,
-        exportedIds
-      ) in
-      let expUniqueCtors = moduleInterfaceUniqueConstructorsFor(
-        stEx,
-        moduleName,
-        exportedIds
-      ) in
-      let expLexCtors = moduleInterfaceLexicalConstructorsFor(
-        stEx,
-        exportedIds
-      ) in
-      let expEnsures = filter<EnsuresContract>(
-        stEx.ensuresContracts,
-        c => modulePrefixP(c.targetId, moduleName)
-      ) in
-      let modIface: ModuleInterface = {
-        name = moduleName,
-        path = moduleName,
-        exportCore = exDone.exportCore,
-        exportType = exDone.exportType,
-        exports = exDone.exports,
-        interfaces = expInterfaces,
-        instances = expInstances,
-        uniqueConstructors = expUniqueCtors,
-        lexicalConstructors = expLexCtors,
-        ensuresContracts = expEnsures
-      } in
-      Ok({
-        state = stEx,
-        definitions = reverse<CoreDef>(stEx.definitions),
-        moduleInterface = modIface
-      })
-  }
 
 elaborateSourceProgram: (PreludeSnapshot, String, String) ->
   Result(ElaborateProgramOut, Diagnostic)
@@ -2973,6 +3416,8 @@ export {
   buildPrimitiveSnapshot,
   buildPreludeSnapshot,
   loadPreludeSnapshot,
+  elaborateModuleProgramWithGlobals,
+  elaborateModuleProgram,
   elaborateProgram,
   elaborateSourceProgram,
   verifyProgramWithKernel

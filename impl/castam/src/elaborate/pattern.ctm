@@ -32,6 +32,7 @@ Chars = import("std:char")
   ConstructorSpec,
   CaseAlternative,
   CoreTerm,
+  GlobalEnv,
   listLenInt,
   listGetInt,
   makeBinder,
@@ -45,6 +46,8 @@ import impl "core/ast"
 @{
   SemVal,
   EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   makeSemNeutralVar,
   semEnvExtend,
   unwrapSemNewtype
@@ -63,6 +66,7 @@ import impl "core/ast"
   evalChoiceProofTypes,
   semPrimitiveTypeId,
   instantiateRecordFieldType,
+  instantiateRecordFieldTypeLazy,
   readbackValue,
   substSem,
   semNeutralVarLevel,
@@ -81,6 +85,7 @@ import impl "core/nbe"
   kernelEnvForDepth,
   kernelEnvForContext,
   kernelEvaluateType,
+  kernelMakeLazyValue,
   kernelPrimitiveType,
   kernelErasedType,
   kernelResolveChoiceValue,
@@ -447,18 +452,11 @@ mutual {
               Some(entry.span)
             ),
           @Some(idx) =>
-            let @Ok(priorsRes) = recordFieldProjectionValuesLoop(
+            let @Ok(fTyRes) = instantiateRecordFieldTypeLazy(
               state.evalCtx,
-              subjectVal,
-              fields,
-              idx
-            )
-              else! @Err(e) => Err(e) in
-            let @Ok(fTyRes) = instantiateRecordFieldType(
-              priorsRes.ctx,
               recordTy,
               idx,
-              priorsRes.values
+              c => Ok({ value = subjectVal, ctx = c })
             )
               else! @Err(e) => Err(e) in
             let @Ok(fValRes) = projectSemRecord(
@@ -499,10 +497,9 @@ mutual {
   elaboratePatternOpenFieldsLoop: (
     ElabState,
     SurfacePattern,
-    SemVal,
+    List(SemVal),
+    GlobalEnv,
     List(Key),
-    List(Key),
-    Int,
     SemVal,
     List(String),
     List(String),
@@ -512,10 +509,9 @@ mutual {
   elaboratePatternOpenFieldsLoop <- (
     state,
     pat,
-    recordTy,
-    allFields,
+    curEnv,
+    recGlobals,
     remaining,
-    idx,
     subjectVal,
     path,
     seen,
@@ -533,21 +529,11 @@ mutual {
           state = state
         }),
       @[field, ...rest] =>
-        let @Ok(priorsRes) = recordFieldProjectionValuesLoop(
-          state.evalCtx,
-          subjectVal,
-          allFields,
-          idx
-        )
+        let innerCtx = enterCapturedGlobals(state.evalCtx, recGlobals) in
+        let @Ok(fTyRes) = evalCore(innerCtx, field.type, curEnv)
           else! @Err(e) => Err(e) in
-        let @Ok(fTyRes) = instantiateRecordFieldType(
-          priorsRes.ctx,
-          recordTy,
-          idx,
-          priorsRes.values
-        )
-          else! @Err(e) => Err(e) in
-        let st1 = stateWithEvalCtx(state, fTyRes.ctx) in
+        let ctxRestored = exitCapturedGlobals(state.evalCtx, fTyRes.ctx) in
+        let st1 = stateWithEvalCtx(state, ctxRestored) in
         let @Ok(seenRes) = ensureUniquePatternBinding(
           st1,
           field.name,
@@ -566,19 +552,36 @@ mutual {
           fSpan,
           field.multiplicity
         ) in
-        elaboratePatternOpenFieldsLoop(
-          seenRes.state,
-          pat,
-          recordTy,
-          allFields,
-          rest,
-          idx + 1,
-          subjectVal,
-          path,
-          seenRes.value,
-          [binding, ...revBindings],
-          span
-        )
+        match (rest) {
+          @[] =>
+            Ok({
+              value = {
+                bindings = reverse<PatternBinding>([binding, ...revBindings]),
+                seen = seenRes.value,
+                refutable = False
+              },
+              state = seenRes.state
+            }),
+          _ =>
+            let @Ok(fValRes) = projectSemRecord(
+              seenRes.state.evalCtx,
+              subjectVal,
+              field.name
+            )
+              else! @Err(e) => Err(e) in
+            elaboratePatternOpenFieldsLoop(
+              stateWithEvalCtx(seenRes.state, fValRes.ctx),
+              pat,
+              [fValRes.value, ...curEnv],
+              recGlobals,
+              rest,
+              subjectVal,
+              path,
+              seenRes.value,
+              [binding, ...revBindings],
+              span
+            )
+        }
     }
 
   elaboratePatternNode: (
@@ -685,19 +688,28 @@ mutual {
             Ok({ value = { seen = seen, rev = [] }, state = recRes.state })
         } in
         let @Ok(initVal) = initRes else! @Err(e) => Err(e) in
-        elaboratePatternOpenFieldsLoop(
-          initVal.state,
-          pat,
-          recRes.value,
-          fields,
-          fields,
-          0,
-          subjectVal,
-          path,
-          initVal.value.seen,
-          initVal.value.rev,
-          span
-        ),
+        match (recRes.value) {
+          @SemRecordType(_, recEnv, recGlobals, _, _) =>
+            elaboratePatternOpenFieldsLoop(
+              initVal.state,
+              pat,
+              recEnv,
+              recGlobals,
+              fields,
+              subjectVal,
+              path,
+              initVal.value.seen,
+              initVal.value.rev,
+              span
+            ),
+          _ =>
+            elabFail<PatNodeOut>(
+              initVal.state,
+              "not-a-record-type",
+              "expected SemRecordType for open record pattern",
+              Some(span)
+            )
+        },
       @PCtor(_, _, _, span) =>
         elabFail<PatNodeOut>(
           state,
@@ -829,12 +841,14 @@ extendContextWithPatternPlanLoop <- (
         def: Maybe(SemVal),
         state: ElabState
       } = if propagateDefs then
-        let ev = safeEvaluateCore(
-          state,
+        let lr = kernelMakeLazyValue(
+          state.evalCtx,
+          ctx,
           patternBindingCoreShift(b, idx),
-          ctx
+          Some(b.name),
+          b.span
         ) in
-        { def = Some(ev.value), state = ev.state }
+        { def = Some(lr.value), state = stateWithEvalCtx(state, lr.ctx) }
       else
         { def = None, state = state } in
       let eff = patternBindingEffectiveMultiplicity(defRes.state, b) in
@@ -2150,18 +2164,11 @@ patternRecordFieldInfo = (state, recordTy, subjectVal, key, span) =>
         span
       ),
     @Some(idx) =>
-      let @Ok(priorsRes) = recordFieldProjectionValuesLoop(
+      let @Ok(fTyRes) = instantiateRecordFieldTypeLazy(
         state.evalCtx,
-        subjectVal,
-        fields,
-        idx
-      )
-        else! @Err(e) => Err(e) in
-      let @Ok(fTyRes) = instantiateRecordFieldType(
-        priorsRes.ctx,
         recordTy,
         idx,
-        priorsRes.values
+        c => Ok({ value = subjectVal, ctx = c })
       )
         else! @Err(e) => Err(e) in
       let @Ok(fValRes) = projectSemRecord(fTyRes.ctx, subjectVal, key)
@@ -2516,11 +2523,11 @@ evalChoiceProofBindersForChoice = (
     _ =>
       match (choiceVal) {
         @SemChoiceType(_, cEnv, cGlobals, _, _, _) =>
-          let savedGlobals = state.evalCtx.globals in
+          let savedCtx = state.evalCtx in
           let proofEnv = semEnvExtend(cEnv, runtimeNeutrals) in
           let stWithG = stateWithEvalCtx(
             state,
-            { ...state.evalCtx, globals = cGlobals }
+            enterCapturedGlobals(savedCtx, cGlobals)
           ) in
           let @Ok(res) = buildProofBindersLoop(
             stWithG,
@@ -2537,7 +2544,7 @@ evalChoiceProofBindersForChoice = (
             value = res.value,
             state = stateWithEvalCtx(
               res.state,
-              { ...res.state.evalCtx, globals = savedGlobals }
+              exitCapturedGlobals(savedCtx, res.state.evalCtx)
             )
           }),
         _ =>
@@ -4432,28 +4439,38 @@ coverageSpecializeEqualLoop <- (state, matrix, revAcc) =>
 
 instantiateRecordFieldsTypesLoop: (
   EvalCtx,
-  SemVal,
-  List(Key),
   List(SemVal),
-  Int
+  GlobalEnv,
+  List(Key),
+  List(SemVal)
 ) -> Result({ types: List(SemVal), ctx: EvalCtx }, Diagnostic)
-instantiateRecordFieldsTypesLoop <- (ctx, recTy, fields, allPriors, idx) =>
+instantiateRecordFieldsTypesLoop <- (
+  ctx,
+  curEnv,
+  recGlobals,
+  fields,
+  remPriors
+) =>
   match (fields) {
     @[] => Ok({ types = [], ctx = ctx }),
-    @[_, ...rest] =>
-      let @Ok(fTy) = instantiateRecordFieldType(
-        ctx,
-        recTy,
-        idx,
-        takeListInt<SemVal>(allPriors, idx)
-      )
+    @[field, ...rest] =>
+      let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+      let @Ok(fTy) = evalCore(innerCtx, field.type, curEnv)
         else! @Err(e) => Err(e) in
+      let ctxRestored = exitCapturedGlobals(ctx, fTy.ctx) in
+      let stepPriors: {
+        nextEnv: List(SemVal),
+        restPriors: List(SemVal)
+      } = match (remPriors) {
+        @[p, ...rp] => { nextEnv = [p, ...curEnv], restPriors = rp },
+        @[] => { nextEnv = curEnv, restPriors = [] }
+      } in
       let @Ok(tail) = instantiateRecordFieldsTypesLoop(
-        fTy.ctx,
-        recTy,
+        ctxRestored,
+        stepPriors.nextEnv,
+        recGlobals,
         rest,
-        allPriors,
-        idx + 1
+        stepPriors.restPriors
       )
         else! @Err(e) => Err(e) in
       Ok({ types = [fTy.value, ...tail.types], ctx = tail.ctx })
@@ -4927,7 +4944,7 @@ mutual {
                     restVals,
                     nextLvl
                   ),
-              @SemRecordType(_, _, _, _, _) =>
+              @SemRecordType(_, recEnv, recGlobals, _, _) =>
                 let fields = semRecordFieldsOf(firstTy) in
                 let @Ok(priorsRes) = recordFieldProjectionValuesLoop(
                   st1.evalCtx,
@@ -4938,10 +4955,10 @@ mutual {
                   else! @Err(e) => Err(e) in
                 let @Ok(fTysRes) = instantiateRecordFieldsTypesLoop(
                   priorsRes.ctx,
-                  firstTy,
+                  recEnv,
+                  recGlobals,
                   fields,
-                  priorsRes.values,
-                  0
+                  priorsRes.values
                 )
                   else! @Err(e) => Err(e) in
                 let specialized = coverageSpecializeRecord(
@@ -5897,36 +5914,40 @@ specializeAccRowsLoop <- (state, entries, refinements, span) =>
 
 buildBranchRecordFieldColsLoop: (
   EvalCtx,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   CoreTerm,
   SemVal,
   List(Key),
   List(SemVal),
-  Int,
   Maybe(Span)
 ) -> Result({ columns: List(BranchColumn), ctx: EvalCtx }, Diagnostic)
 buildBranchRecordFieldColsLoop <- (
   ctx,
-  recTy,
+  curEnv,
+  recGlobals,
   subjectCore,
   subjectVal,
   fields,
-  allPriors,
-  idx,
+  remPriors,
   span
 ) =>
   match (fields) {
     @[] => Ok({ columns = [], ctx = ctx }),
     @[field, ...rest] =>
-      let @Ok(fTy) = instantiateRecordFieldType(
-        ctx,
-        recTy,
-        idx,
-        takeListInt<SemVal>(allPriors, idx)
-      )
+      let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+      let @Ok(fTy) = evalCore(innerCtx, field.type, curEnv)
         else! @Err(e) => Err(e) in
-      let @Ok(fVal) = projectSemRecord(fTy.ctx, subjectVal, field.name)
+      let ctxRestored = exitCapturedGlobals(ctx, fTy.ctx) in
+      let @Ok(fVal) = match (remPriors) {
+        @[p, ..._] => Ok({ value = p, ctx = ctxRestored }),
+        @[] => projectSemRecord(ctxRestored, subjectVal, field.name)
+      }
         else! @Err(e) => Err(e) in
+      let restPriors: List(SemVal) = match (remPriors) {
+        @[_, ...rp] => rp,
+        @[] => []
+      } in
       let fSpan = match (field.span) {
         @Some(s) => Some(s),
         @None => span
@@ -5939,12 +5960,12 @@ buildBranchRecordFieldColsLoop <- (
       } in
       let @Ok(tail) = buildBranchRecordFieldColsLoop(
         fVal.ctx,
-        recTy,
+        [fVal.value, ...curEnv],
+        recGlobals,
         subjectCore,
         subjectVal,
         rest,
-        allPriors,
-        idx + 1,
+        restPriors,
         span
       )
         else! @Err(e) => Err(e) in
@@ -5953,22 +5974,22 @@ buildBranchRecordFieldColsLoop <- (
 
 addOpenFieldBindingsForRecordRowLoop: (
   ElabState,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   CoreTerm,
   List(Key),
   List(SemVal),
-  Int,
   List(PatternBinding),
   SurfacePattern,
   Maybe(Span)
 ) -> ElabResult(List(PatternBinding))
 addOpenFieldBindingsForRecordRowLoop <- (
   state,
-  recTy,
+  curEnv,
+  recGlobals,
   subjectCore,
   fields,
-  allPriors,
-  idx,
+  remPriors,
   bindings,
   pat,
   span
@@ -5976,13 +5997,10 @@ addOpenFieldBindingsForRecordRowLoop <- (
   match (fields) {
     @[] => Ok({ value = bindings, state = state }),
     @[field, ...rest] =>
-      let @Ok(fTy) = instantiateRecordFieldType(
-        state.evalCtx,
-        recTy,
-        idx,
-        takeListInt<SemVal>(allPriors, idx)
-      )
+      let innerCtx = enterCapturedGlobals(state.evalCtx, recGlobals) in
+      let @Ok(fTy) = evalCore(innerCtx, field.type, curEnv)
         else! @Err(e) => Err(e) in
+      let ctxRestored = exitCapturedGlobals(state.evalCtx, fTy.ctx) in
       let fSpan = match (field.span) {
         @Some(s) => Some(s),
         @None => span
@@ -5995,19 +6013,26 @@ addOpenFieldBindingsForRecordRowLoop <- (
         span = fSpan
       } in
       let @Ok(merged) = mergeRowBindings(
-        stateWithEvalCtx(state, fTy.ctx),
+        stateWithEvalCtx(state, ctxRestored),
         bindings,
         [b],
         pat
       )
         else! @Err(e) => Err(e) in
+      let stepPriors: {
+        nextEnv: List(SemVal),
+        restPriors: List(SemVal)
+      } = match (remPriors) {
+        @[p, ...rp] => { nextEnv = [p, ...curEnv], restPriors = rp },
+        @[] => { nextEnv = curEnv, restPriors = [] }
+      } in
       addOpenFieldBindingsForRecordRowLoop(
         merged.state,
-        recTy,
+        stepPriors.nextEnv,
+        recGlobals,
         subjectCore,
         rest,
-        allPriors,
-        idx + 1,
+        stepPriors.restPriors,
         merged.value,
         pat,
         span
@@ -6128,17 +6153,27 @@ specializeRecordRowsLoop <- (
               firstPat
             )
               else! @Err(e) => Err(e) in
-            let @Ok(merged1) = addOpenFieldBindingsForRecordRowLoop(
-              merged0.state,
-              recTy,
-              subjectCore,
-              fields,
-              allPriors,
-              0,
-              merged0.value,
-              firstPat,
-              span
-            )
+            let @Ok(merged1) = match (recTy) {
+              @SemRecordType(_, recEnv, recGlobals, _, _) =>
+                addOpenFieldBindingsForRecordRowLoop(
+                  merged0.state,
+                  recEnv,
+                  recGlobals,
+                  subjectCore,
+                  fields,
+                  allPriors,
+                  merged0.value,
+                  firstPat,
+                  span
+                ),
+              _ =>
+                elabFail<List(PatternBinding)>(
+                  merged0.state,
+                  "not-a-record-type",
+                  "expected SemRecordType in specializeRecordRowsLoop",
+                  span
+                )
+            }
               else! @Err(e) => Err(e) in
             let newRow: BranchRow = {
               patterns = appendList<SurfacePattern>(
@@ -7102,7 +7137,7 @@ mutual {
                     ),
                     state = motiveRes.state
                   }),
-                @SemRecordType(_, _, _, _, _) =>
+                @SemRecordType(_, recEnv, recGlobals, _, _) =>
                   let fields = semRecordFieldsOf(forcedTy) in
                   let @Ok(priorsRes) = recordFieldProjectionValuesLoop(
                     st2.evalCtx,
@@ -7113,12 +7148,12 @@ mutual {
                     else! @Err(e) => Err(e) in
                   let @Ok(fColsRes) = buildBranchRecordFieldColsLoop(
                     priorsRes.ctx,
-                    forcedTy,
+                    recEnv,
+                    recGlobals,
                     col.core,
                     col.value,
                     fields,
                     priorsRes.values,
-                    0,
                     span
                   )
                     else! @Err(e) => Err(e) in
@@ -7209,7 +7244,7 @@ mutual {
                         info: Maybe(FamilyInfo),
                         ctx: EvalCtx
                       } = match (forcedTy) {
-                        @SemNeutral(_, _, _, _) =>
+                        @SemNeutral(_, _, _, _, _) =>
                           extractFamilyCaseSchemas(st2.evalCtx, forcedTy),
                         _ => { info = None, ctx = st2.evalCtx }
                       } in

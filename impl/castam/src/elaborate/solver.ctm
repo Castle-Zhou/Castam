@@ -29,6 +29,8 @@ import impl "core/builtins"
   SemVal,
   MetaEntry,
   EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   evalCtxLookupMeta,
   metaEntrySolved,
   allocateSyntheticLevels,
@@ -189,7 +191,7 @@ patternVarIndex = (ctx, rawVal, varLevelMap) =>
     @Err(_) => { val = rawVal, ctx = ctx }
   } in
   match (forcedRes.val) {
-    @SemNeutral(@NeutralVar(lvl), @[], _, _) => {
+    @SemNeutral(_, @NeutralVar(lvl), @[], _, _) => {
       index = assocIntGet(lvl, varLevelMap),
       ctx = forcedRes.ctx
     },
@@ -289,7 +291,7 @@ mutual {
             _ => 0
           } in
           { size = 1 + cnt, ctx = ctx1 },
-        @SemNeutral(_, spine, _, _) =>
+        @SemNeutral(_, _, spine, _, _) =>
           let r = semTypeSizeSpine(ctx1, spine, fuel - 1) in
           { size = 1 + r.size, ctx = r.ctx },
         _ => { size = 1, ctx = ctx1 }
@@ -414,24 +416,24 @@ mutual {
 
   matchRecordFieldsLoop: (
     EvalCtx,
-    SemVal,
-    SemVal,
-    List(Key),
-    List(Key),
-    Int,
     List(SemVal),
+    GlobalEnv,
+    List(SemVal),
+    GlobalEnv,
+    List(Key),
+    List(Key),
     List(Pair(Int, Int)),
     M.Map(Int, SemVal),
     Int
   ) -> PatternMatchOut
   matchRecordFieldsLoop <- (
     ctx,
-    patRec,
-    goalRec,
+    pEnv,
+    pGlobals,
+    gEnv,
+    gGlobals,
     pFields,
     gFields,
-    idx,
-    prior,
     levelMap,
     bindings,
     depth
@@ -445,24 +447,26 @@ mutual {
             if pf.name != gf.name then
               { status = PatNoMatch, bindings = bindings, ctx = ctx }
             else
-              match (instantiateRecordFieldType(ctx, patRec, idx, prior)) {
+              let pInner = enterCapturedGlobals(ctx, pGlobals) in
+              match (evalCore(pInner, pf.type, pEnv)) {
                 @Err(_) => {
                   status = PatNoMatch,
                   bindings = bindings,
                   ctx = ctx
                 },
                 @Ok(pt) =>
-                  match (
-                    instantiateRecordFieldType(pt.ctx, goalRec, idx, prior)
-                  ) {
+                  let ctx1 = exitCapturedGlobals(ctx, pt.ctx) in
+                  let gInner = enterCapturedGlobals(ctx1, gGlobals) in
+                  match (evalCore(gInner, gf.type, gEnv)) {
                     @Err(_) => {
                       status = PatNoMatch,
                       bindings = bindings,
-                      ctx = pt.ctx
+                      ctx = ctx1
                     },
                     @Ok(gt) =>
+                      let ctx2 = exitCapturedGlobals(ctx1, gt.ctx) in
                       let r = matchInstancePattern(
-                        gt.ctx,
+                        ctx2,
                         pt.value,
                         gt.value,
                         levelMap,
@@ -472,17 +476,15 @@ mutual {
                       match (r.status) {
                         @PatMatch =>
                           let alloc = allocateSyntheticLevels(r.ctx, 1) in
+                          let nv = makeSemNeutralVar(alloc.base) in
                           matchRecordFieldsLoop(
                             alloc.ctx,
-                            patRec,
-                            goalRec,
+                            [nv, ...pEnv],
+                            pGlobals,
+                            [nv, ...gEnv],
+                            gGlobals,
                             prest,
                             grest,
-                            idx + 1,
-                            appendList<SemVal>(
-                              prior,
-                              [makeSemNeutralVar(alloc.base)]
-                            ),
                             levelMap,
                             r.bindings,
                             depth
@@ -496,84 +498,112 @@ mutual {
 
   matchPiLoop: (
     EvalCtx,
-    SemVal,
-    SemVal,
-    Int,
-    Int,
+    List(Binder),
+    CoreTerm,
     List(SemVal),
+    GlobalEnv,
+    List(Binder),
+    CoreTerm,
+    List(SemVal),
+    GlobalEnv,
     List(Pair(Int, Int)),
     M.Map(Int, SemVal),
     Int
   ) -> PatternMatchOut
   matchPiLoop <- (
     ctx,
-    patPi,
-    goalPi,
-    idx,
-    count,
-    prior,
+    pBinders,
+    pRes,
+    pEnv,
+    pGlobals,
+    gBinders,
+    gRes,
+    gEnv,
+    gGlobals,
     levelMap,
     bindings,
     depth
   ) =>
-    if idx >= count then
-      match (instantiatePiResult(ctx, patPi, prior)) {
-        @Err(_) => { status = PatNoMatch, bindings = bindings, ctx = ctx },
-        @Ok(pr) =>
-          match (instantiatePiResult(pr.ctx, goalPi, prior)) {
-            @Err(_) => {
-              status = PatNoMatch,
-              bindings = bindings,
-              ctx = pr.ctx
-            },
-            @Ok(gr) =>
-              matchInstancePattern(
-                gr.ctx,
-                pr.value,
-                gr.value,
-                levelMap,
-                bindings,
-                depth - 1
-              )
-          }
-      }
-    else
-      match (instantiatePiDomain(ctx, patPi, prior)) {
-        @Err(_) => { status = PatNoMatch, bindings = bindings, ctx = ctx },
-        @Ok(pd) =>
-          match (instantiatePiDomain(pd.ctx, goalPi, prior)) {
-            @Err(_) => {
-              status = PatNoMatch,
-              bindings = bindings,
-              ctx = pd.ctx
-            },
-            @Ok(gd) =>
-              let r = matchInstancePattern(
-                gd.ctx,
-                pd.value,
-                gd.value,
-                levelMap,
-                bindings,
-                depth - 1
-              ) in
-              match (r.status) {
-                @PatMatch =>
-                  let alloc = allocateSyntheticLevels(r.ctx, 1) in
-                  matchPiLoop(
-                    alloc.ctx,
-                    patPi,
-                    goalPi,
-                    idx + 1,
-                    count,
-                    appendList<SemVal>(prior, [makeSemNeutralVar(alloc.base)]),
-                    levelMap,
-                    r.bindings,
-                    depth
-                  ),
-                _ => r
-              }
-          }
-      }
+    match (pBinders) {
+      @[] =>
+        let pInner = enterCapturedGlobals(ctx, pGlobals) in
+        match (evalCore(pInner, pRes, pEnv)) {
+          @Err(_) => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+          @Ok(pr) =>
+            let ctx1 = exitCapturedGlobals(ctx, pr.ctx) in
+            let gInner = enterCapturedGlobals(ctx1, gGlobals) in
+            match (evalCore(gInner, gRes, gEnv)) {
+              @Err(_) => {
+                status = PatNoMatch,
+                bindings = bindings,
+                ctx = ctx1
+              },
+              @Ok(gr) =>
+                let ctx2 = exitCapturedGlobals(ctx1, gr.ctx) in
+                matchInstancePattern(
+                  ctx2,
+                  pr.value,
+                  gr.value,
+                  levelMap,
+                  bindings,
+                  depth - 1
+                )
+            }
+        },
+      @[pb, ...prest] =>
+        match (gBinders) {
+          @[] => { status = PatNoMatch, bindings = bindings, ctx = ctx },
+          @[gb, ...grest] =>
+            let pInner = enterCapturedGlobals(ctx, pGlobals) in
+            match (evalCore(pInner, pb.type, pEnv)) {
+              @Err(_) => {
+                status = PatNoMatch,
+                bindings = bindings,
+                ctx = ctx
+              },
+              @Ok(pd) =>
+                let ctx1 = exitCapturedGlobals(ctx, pd.ctx) in
+                let gInner = enterCapturedGlobals(ctx1, gGlobals) in
+                match (evalCore(gInner, gb.type, gEnv)) {
+                  @Err(_) => {
+                    status = PatNoMatch,
+                    bindings = bindings,
+                    ctx = ctx1
+                  },
+                  @Ok(gd) =>
+                    let ctx2 = exitCapturedGlobals(ctx1, gd.ctx) in
+                    let r = matchInstancePattern(
+                      ctx2,
+                      pd.value,
+                      gd.value,
+                      levelMap,
+                      bindings,
+                      depth - 1
+                    ) in
+                    match (r.status) {
+                      @PatMatch =>
+                        let alloc = allocateSyntheticLevels(r.ctx, 1) in
+                        let nv = makeSemNeutralVar(alloc.base) in
+                        matchPiLoop(
+                          alloc.ctx,
+                          prest,
+                          pRes,
+                          [nv, ...pEnv],
+                          pGlobals,
+                          grest,
+                          gRes,
+                          [nv, ...gEnv],
+                          gGlobals,
+                          levelMap,
+                          r.bindings,
+                          depth
+                        ),
+                      _ => r
+                    }
+                }
+            }
+        }
+    }
 
   matchSpineLoop: (
     EvalCtx,
@@ -902,9 +932,9 @@ mutual {
                 ),
           _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
         },
-      @SemRecordType(pTerm, _, _, _, _) =>
+      @SemRecordType(pTerm, pEnv, pGlobals, _, _) =>
         match (goal) {
-          @SemRecordType(gTerm, _, _, _, _) =>
+          @SemRecordType(gTerm, gEnv, gGlobals, _, _) =>
             match (pTerm) {
               @RecordType(pFields, _) =>
                 match (gTerm) {
@@ -914,12 +944,12 @@ mutual {
                     else
                       matchRecordFieldsLoop(
                         ctx1,
-                        pat,
-                        goal,
+                        pEnv,
+                        pGlobals,
+                        gEnv,
+                        gGlobals,
                         pFields,
                         gFields,
-                        0,
-                        [],
                         levelMap,
                         bindings,
                         depth
@@ -930,23 +960,26 @@ mutual {
             },
           _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
         },
-      @SemPiGroup(pTerm, _, _, _, _) =>
+      @SemPiGroup(pTerm, pEnv, pGlobals, _, _) =>
         match (goal) {
-          @SemPiGroup(gTerm, _, _, _, _) =>
+          @SemPiGroup(gTerm, gEnv, gGlobals, _, _) =>
             match (pTerm) {
-              @PiGroup(pBs, _, _, _, _, _) =>
+              @PiGroup(pBs, pRes, _, _, _, _) =>
                 match (gTerm) {
-                  @PiGroup(gBs, _, _, _, _, _) =>
+                  @PiGroup(gBs, gRes, _, _, _, _) =>
                     if listLenInt<Binder>(pBs) != listLenInt<Binder>(gBs) then
                       { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
                     else
                       matchPiLoop(
                         ctx1,
-                        pat,
-                        goal,
-                        0,
-                        listLenInt<Binder>(pBs),
-                        [],
+                        pBs,
+                        pRes,
+                        pEnv,
+                        pGlobals,
+                        gBs,
+                        gRes,
+                        gEnv,
+                        gGlobals,
                         levelMap,
                         bindings,
                         depth
@@ -992,9 +1025,9 @@ mutual {
               },
           _ => { status = PatNoMatch, bindings = bindings, ctx = ctx1 }
         },
-      @SemNeutral(pHead, pSpine, _, _) =>
+      @SemNeutral(_, pHead, pSpine, _, _) =>
         match (goal) {
-          @SemNeutral(gHead, gSpine, _, _) =>
+          @SemNeutral(_, gHead, gSpine, _, _) =>
             let headEq = match (pHead) {
               @NeutralVar(pl) =>
                 match (gHead) {
@@ -1149,24 +1182,24 @@ mutual {
 
   patternsOverlapRecordLoop: (
     EvalCtx,
-    SemVal,
-    SemVal,
-    List(Key),
-    List(Key),
-    Int,
     List(SemVal),
+    GlobalEnv,
+    List(SemVal),
+    GlobalEnv,
+    List(Key),
+    List(Key),
     List(Pair(Int, Int)),
     List(Pair(Int, Int)),
     Int
   ) -> { overlap: Bool, ctx: EvalCtx }
   patternsOverlapRecordLoop <- (
     ctx,
-    left,
-    right,
+    lEnv,
+    lGlobals,
+    rEnv,
+    rGlobals,
     lFields,
     rFields,
-    idx,
-    prior,
     lMap,
     rMap,
     depth
@@ -1180,16 +1213,18 @@ mutual {
             if lf.name != rf.name then
               { overlap = False, ctx = ctx }
             else
-              match (instantiateRecordFieldType(ctx, left, idx, prior)) {
+              let lInner = enterCapturedGlobals(ctx, lGlobals) in
+              match (evalCore(lInner, lf.type, lEnv)) {
                 @Err(_) => { overlap = False, ctx = ctx },
                 @Ok(lt) =>
-                  match (
-                    instantiateRecordFieldType(lt.ctx, right, idx, prior)
-                  ) {
-                    @Err(_) => { overlap = False, ctx = lt.ctx },
+                  let ctx1 = exitCapturedGlobals(ctx, lt.ctx) in
+                  let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+                  match (evalCore(rInner, rf.type, rEnv)) {
+                    @Err(_) => { overlap = False, ctx = ctx1 },
                     @Ok(rt) =>
+                      let ctx2 = exitCapturedGlobals(ctx1, rt.ctx) in
                       let r = patternsOverlapP(
-                        rt.ctx,
+                        ctx2,
                         lt.value,
                         rt.value,
                         lMap,
@@ -1200,17 +1235,15 @@ mutual {
                         r
                       else
                         let alloc = allocateSyntheticLevels(r.ctx, 1) in
+                        let nv = makeSemNeutralVar(alloc.base) in
                         patternsOverlapRecordLoop(
                           alloc.ctx,
-                          left,
-                          right,
+                          [nv, ...lEnv],
+                          lGlobals,
+                          [nv, ...rEnv],
+                          rGlobals,
                           lrest,
                           rrest,
-                          idx + 1,
-                          appendList<SemVal>(
-                            prior,
-                            [makeSemNeutralVar(alloc.base)]
-                          ),
                           lMap,
                           rMap,
                           depth
@@ -1399,9 +1432,9 @@ mutual {
                 ),
           _ => { overlap = False, ctx = ctx1 }
         },
-      @SemRecordType(lTerm, _, _, _, _) =>
+      @SemRecordType(lTerm, lEnv, lGlobals, _, _) =>
         match (right) {
-          @SemRecordType(rTerm, _, _, _, _) =>
+          @SemRecordType(rTerm, rEnv, rGlobals, _, _) =>
             match (lTerm) {
               @RecordType(lf, _) =>
                 match (rTerm) {
@@ -1411,12 +1444,12 @@ mutual {
                     else
                       patternsOverlapRecordLoop(
                         ctx1,
-                        left,
-                        right,
+                        lEnv,
+                        lGlobals,
+                        rEnv,
+                        rGlobals,
                         lf,
                         rf,
-                        0,
-                        [],
                         lMap,
                         rMap,
                         depth
@@ -1427,9 +1460,9 @@ mutual {
             },
           _ => { overlap = False, ctx = ctx1 }
         },
-      @SemNeutral(lHead, lSpine, _, _) =>
+      @SemNeutral(_, lHead, lSpine, _, _) =>
         match (right) {
-          @SemNeutral(rHead, rSpine, _, _) =>
+          @SemNeutral(_, rHead, rSpine, _, _) =>
             let headEq = match (lHead) {
               @NeutralVar(ll) =>
                 match (rHead) {

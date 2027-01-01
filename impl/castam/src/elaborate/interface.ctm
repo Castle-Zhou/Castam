@@ -38,6 +38,8 @@ import impl "core/ast"
   SemNeutralHead,
   SemVal,
   EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   unwrapSemMultiplicity
 } = import("core/value")
 import impl "core/value"
@@ -210,9 +212,10 @@ elaborateIfaceArgsLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  SemVal,
-  List(SurfaceExpr),
+  List(Binder),
   List(SemVal),
+  GlobalEnv,
+  List(SurfaceExpr),
   List(CoreTerm),
   List(SemVal)
 ) -> ElabResult({ cores: List(CoreTerm), values: List(SemVal) })
@@ -220,9 +223,10 @@ elaborateIfaceArgsLoop <- (
   hooks,
   state,
   ctx,
-  sigPi,
+  piBinders,
+  curEnv,
+  piGlobals,
   argSurfaces,
-  priorVals,
   revCores,
   revVals
 ) =>
@@ -236,33 +240,52 @@ elaborateIfaceArgsLoop <- (
         state = state
       }),
     @[argSurf, ...rest] =>
-      let @Ok(dom) = instantiatePiDomain(state.evalCtx, sigPi, priorVals)
-        else! @Err(e) => Err(e) in
-      let st1 = stateWithEvalCtx(state, dom.ctx) in
-      let @Ok(inf) = hooks.elaborateInfer(st1, ctx, argSurf)
-        else! @Err(e) => Err(e) in
-      let @Ok(compat) = ensureElabTypeCompatible(
-        inf.state,
-        inf.value.type,
-        dom.value,
-        ctx,
-        ctx.depth,
-        Some(exprSpan(argSurf)),
-        "type-mismatch"
-      )
-        else! @Err(e) => Err(e) in
-      let @Ok(valRes) = evaluateContextValue(compat.state, ctx, inf.value.core)
-        else! @Err(e) => Err(e) in
-      elaborateIfaceArgsLoop(
-        hooks,
-        valRes.state,
-        ctx,
-        sigPi,
-        rest,
-        appendList<SemVal>(priorVals, [valRes.value]),
-        [inf.value.core, ...revCores],
-        [valRes.value, ...revVals]
-      )
+      match (piBinders) {
+        @[] =>
+          elabFail<{ cores: List(CoreTerm), values: List(SemVal) }>(
+            state,
+            "pi-domain-out-of-range",
+            "no remaining PiGroup binder domain to instantiate",
+            Some(exprSpan(argSurf))
+          ),
+        @[binder, ...restB] =>
+          let innerCtx = enterCapturedGlobals(state.evalCtx, piGlobals) in
+          let @Ok(dom) = evalCore(innerCtx, binder.type, curEnv)
+            else! @Err(e) => Err(e) in
+          let st1 = stateWithEvalCtx(
+            state,
+            exitCapturedGlobals(state.evalCtx, dom.ctx)
+          ) in
+          let @Ok(inf) = hooks.elaborateInfer(st1, ctx, argSurf)
+            else! @Err(e) => Err(e) in
+          let @Ok(compat) = ensureElabTypeCompatible(
+            inf.state,
+            inf.value.type,
+            dom.value,
+            ctx,
+            ctx.depth,
+            Some(exprSpan(argSurf)),
+            "type-mismatch"
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(valRes) = evaluateContextValue(
+            compat.state,
+            ctx,
+            inf.value.core
+          )
+            else! @Err(e) => Err(e) in
+          elaborateIfaceArgsLoop(
+            hooks,
+            valRes.state,
+            ctx,
+            restB,
+            [valRes.value, ...curEnv],
+            piGlobals,
+            rest,
+            [inf.value.core, ...revCores],
+            [valRes.value, ...revVals]
+          )
+      }
   }
 
 elaborateInterfaceArgumentList: (
@@ -299,16 +322,27 @@ elaborateInterfaceArgumentList = (
     let @Ok(sigEv) = evalCore(state.evalCtx, iface.signatureCore, [])
       else! @Err(e) => Err(e) in
     let st1 = stateWithEvalCtx(state, sigEv.ctx) in
-    elaborateIfaceArgsLoop(
-      hooks,
-      st1,
-      ctx,
-      sigEv.value,
-      argSurfaces,
-      [],
-      [],
-      []
-    )
+    match (sigEv.value) {
+      @SemPiGroup(@PiGroup(sigBs, _, _, _, _, _), sigEnv, sigGlobals, _, _) =>
+        elaborateIfaceArgsLoop(
+          hooks,
+          st1,
+          ctx,
+          sigBs,
+          sigEnv,
+          sigGlobals,
+          argSurfaces,
+          [],
+          []
+        ),
+      _ =>
+        elabFail<{ cores: List(CoreTerm), values: List(SemVal) }>(
+          st1,
+          "not-a-pi-group",
+          "expected SemPiGroup in elaborateInterfaceArgumentList",
+          span
+        )
+    }
 
 constraintsEquivLoop: (EvalCtx, List(SemVal), List(SemVal)) -> {
   equiv: Bool,
@@ -1543,7 +1577,7 @@ instanceArgOwnerId = (ctx, argCore, argPat) =>
       match (pat) {
         @SemNewtypeType(_, _, _, @Some(nid), _, _, _) => Some(nid),
         @SemChoiceType(_, _, _, @Some(nid), _, _) => Some(nid),
-        @SemNeutral(@NeutralGlobal(gid), _, _, _) => Some(gid),
+        @SemNeutral(_, @NeutralGlobal(gid), _, _, _) => Some(gid),
         @SemRecordType(_, _, _, _, _) => coreHeadGlobalId(argCore),
         @SemLamGroup(_, _, _, _, _, _) => coreHeadGlobalId(argCore),
         _ => None
@@ -1788,12 +1822,11 @@ elaborateInstanceFieldsLoop: (
   ElabState,
   InterfaceInfo,
   ElabCtx,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   List(SemVal),
   List(RecordBindingEntry),
   List(Key),
-  Int,
-  List(SemVal),
   List(RecordEntry),
   Maybe(Span)
 ) -> ElabResult(CoreTerm)
@@ -1802,12 +1835,11 @@ elaborateInstanceFieldsLoop <- (
   state,
   iface,
   implCtx,
-  expRecType,
+  curEnv,
+  recGlobals,
   headVals,
   methBindings,
   fields,
-  idx,
-  priorVals,
   revEntries,
   span
 ) =>
@@ -1818,14 +1850,13 @@ elaborateInstanceFieldsLoop <- (
         state = state
       }),
     @[field, ...rest] =>
-      let @Ok(ft) = instantiateRecordFieldType(
-        state.evalCtx,
-        expRecType,
-        idx,
-        priorVals
-      )
+      let innerCtx = enterCapturedGlobals(state.evalCtx, recGlobals) in
+      let @Ok(ft) = evalCore(innerCtx, field.type, curEnv)
         else! @Err(e) => Err(e) in
-      let st1 = stateWithEvalCtx(state, ft.ctx) in
+      let st1 = stateWithEvalCtx(
+        state,
+        exitCapturedGlobals(state.evalCtx, ft.ctx)
+      ) in
       let valCoreMatch: ElabResult(CoreTerm) = match (
         findSuperSpecByField(iface.superconstraints, field.name)
       ) {
@@ -1885,12 +1916,11 @@ elaborateInstanceFieldsLoop <- (
         evVal.state,
         iface,
         implCtx,
-        expRecType,
+        [evVal.value, ...curEnv],
+        recGlobals,
         headVals,
         methBindings,
         rest,
-        idx + 1,
-        appendList<SemVal>(priorVals, [evVal.value]),
         [entry, ...revEntries],
         span
       )
@@ -2299,30 +2329,35 @@ elaborateInstanceBindingBody = (hooks, state, header) =>
         header.span
       )
         else! @Err(e) => Err(e) in
-      let expectedFields: List(Key) = match (header.expectedRecordType) {
-        @SemRecordType(@RecordType(ks, _), _, _, _, _) => ks,
-        _ => []
-      } in
       let @Ok(headVals) = evalZonkedListLoop(
         state,
         header.headArgCores,
         header.contextDepth
       )
         else! @Err(e) => Err(e) in
-      let @Ok(recVal) = elaborateInstanceFieldsLoop(
-        hooks,
-        headVals.state,
-        header.iface,
-        header.implicitContext,
-        header.expectedRecordType,
-        headVals.value,
-        methBindings,
-        expectedFields,
-        0,
-        [],
-        [],
-        header.span
-      )
+      let @Ok(recVal) = match (header.expectedRecordType) {
+        @SemRecordType(@RecordType(ks, _), recEnv, recGlobals, _, _) =>
+          elaborateInstanceFieldsLoop(
+            hooks,
+            headVals.state,
+            header.iface,
+            header.implicitContext,
+            recEnv,
+            recGlobals,
+            headVals.value,
+            methBindings,
+            ks,
+            [],
+            header.span
+          ),
+        _ =>
+          elabFail<CoreTerm>(
+            headVals.state,
+            "not-a-record-type",
+            "expected SemRecordType for instance body",
+            header.span
+          )
+      }
         else! @Err(e) => Err(e) in
       let bodyCore = match (header.implicitBinders) {
         @[] => recVal.value,

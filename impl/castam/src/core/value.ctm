@@ -8,9 +8,15 @@ M = import("std:map")
   RecEntry,
   CoreTerm,
   CoreDef,
+  GlobalEnvKey,
   GlobalEnv,
-  listGetInt
+  listGetInt,
+  globalEnvKey,
+  sameGlobalEnv,
+  globalEnvMember,
+  setGlobalDef
 } = import("core/ast")
+import impl "core/ast"
 
 MetaStatus = choice { MetaUnsolved, MetaSolved }
 
@@ -133,6 +139,7 @@ mutual {
       span: Maybe(Span)
     ),
     SemLazy(
+      lazyId: Int,
       body: CoreTerm,
       env: List(SemVal),
       globals: GlobalEnv,
@@ -156,6 +163,7 @@ mutual {
     ),
     SemLiteral(value: LiteralValue, span: Maybe(Span)),
     SemNeutral(
+      neutralId: Int,
       head: SemNeutralHead,
       spine: List(SemSpineFrame),
       globals: Maybe(GlobalEnv),
@@ -245,12 +253,38 @@ MetaStore = M.Map(Int, MetaEntry)
 
 GlobalCache = M.Map(String, SemVal)
 
+EnvCaches = M.Map(GlobalEnvKey, GlobalCache)
+
+LazyCache = M.Map(Int, SemVal)
+
+McCachedLeaf = { fields: List(String), mult: Multiplicity }
+
+McLeavesCache = M.Map(String, List(McCachedLeaf))
+
+McUnrestrictedCache = M.Map(String, Bool)
+
+McEnvCacheEntry = { leaves: McLeavesCache, unrestricted: McUnrestrictedCache }
+
+McEnvCaches = M.Map(GlobalEnvKey, McEnvCacheEntry)
+
+emptyMcEnvCacheEntry: () -> McEnvCacheEntry
+emptyMcEnvCacheEntry = () => {
+  leaves = M.empty<String, List(McCachedLeaf)>(),
+  unrestricted = M.empty<String, Bool>()
+}
+
 EvalCtx = {
   globals: GlobalEnv,
   metas: MetaStore,
   globalCache: GlobalCache,
+  envCaches: EnvCaches,
+  lazyCache: LazyCache,
+  mcLeavesCache: McLeavesCache,
+  mcUnrestrictedCache: McUnrestrictedCache,
+  mcEnvCaches: McEnvCaches,
   activeRecKeys: List(String),
   nextRecGroupId: Int,
+  nextLazyId: Int,
   metaLevelCounter: Int,
   synthLevelCounter: Int,
   metaIdSeq: Int
@@ -266,45 +300,311 @@ makeEvalCtx = globals => {
   globals = globals,
   metas = M.empty<Int, MetaEntry>(),
   globalCache = M.empty<String, SemVal>(),
+  envCaches = M.empty<GlobalEnvKey, GlobalCache>(),
+  lazyCache = M.empty<Int, SemVal>(),
+  mcLeavesCache = M.empty<String, List(McCachedLeaf)>(),
+  mcUnrestrictedCache = M.empty<String, Bool>(),
+  mcEnvCaches = M.empty<GlobalEnvKey, McEnvCacheEntry>(),
   activeRecKeys = [],
   nextRecGroupId = 0,
+  nextLazyId = 0,
   metaLevelCounter = 1000000,
   synthLevelCounter = 100000000,
   metaIdSeq = 0
 }
 
 evalCtxWithGlobals: (EvalCtx, GlobalEnv) -> EvalCtx
-evalCtxWithGlobals = (ctx, globals) => {
-  ...ctx,
-  globals = globals,
-  globalCache = M.empty<String, SemVal>()
-}
+evalCtxWithGlobals = (ctx, globals) =>
+  if sameGlobalEnv(ctx.globals, globals) then
+    { ...ctx, lazyCache = M.empty<Int, SemVal>() }
+  else
+    let curKey = globalEnvKey(ctx.globals) in
+    let nextKey = globalEnvKey(globals) in
+    let savedEnvCaches = M.insert<GlobalEnvKey, GlobalCache>(
+      ctx.envCaches,
+      curKey,
+      ctx.globalCache
+    ) in
+    let nextCache = match (
+      M.lookup<GlobalEnvKey, GlobalCache>(savedEnvCaches, nextKey)
+    ) {
+      @Some(cached) => cached,
+      @None => M.empty<String, SemVal>()
+    } in
+    let savedMcCaches = M.insert<GlobalEnvKey, McEnvCacheEntry>(
+      ctx.mcEnvCaches,
+      curKey,
+      { leaves = ctx.mcLeavesCache, unrestricted = ctx.mcUnrestrictedCache }
+    ) in
+    let nextMc: McEnvCacheEntry = match (
+      M.lookup<GlobalEnvKey, McEnvCacheEntry>(savedMcCaches, nextKey)
+    ) {
+      @Some(cached) => cached,
+      @None => emptyMcEnvCacheEntry()
+    } in
+    {
+      ...ctx,
+      globals = globals,
+      globalCache = nextCache,
+      envCaches = savedEnvCaches,
+      lazyCache = M.empty<Int, SemVal>(),
+      mcLeavesCache = nextMc.leaves,
+      mcUnrestrictedCache = nextMc.unrestricted,
+      mcEnvCaches = savedMcCaches
+    }
+
+evalCtxRestoreGlobalsKeepMcCache: (EvalCtx, GlobalEnv) -> EvalCtx
+evalCtxRestoreGlobalsKeepMcCache = (ctx, globals) =>
+  let restored = evalCtxWithGlobals(ctx, globals) in
+  {
+    ...restored,
+    mcLeavesCache = ctx.mcLeavesCache,
+    mcUnrestrictedCache = ctx.mcUnrestrictedCache
+  }
+
+evalCtxExtendWithNewGlobals: (EvalCtx, GlobalEnv) -> EvalCtx
+evalCtxExtendWithNewGlobals = (ctx, nextGlobals) =>
+  if sameGlobalEnv(ctx.globals, nextGlobals) then
+    { ...ctx, lazyCache = M.empty<Int, SemVal>() }
+  else
+    let curKey = globalEnvKey(ctx.globals) in
+    let nextKey = globalEnvKey(nextGlobals) in
+    let savedEnvCaches = M.insert<GlobalEnvKey, GlobalCache>(
+      ctx.envCaches,
+      curKey,
+      ctx.globalCache
+    ) in
+    let nextCache = match (
+      M.lookup<GlobalEnvKey, GlobalCache>(savedEnvCaches, nextKey)
+    ) {
+      @Some(cached) => cached,
+      @None => ctx.globalCache
+    } in
+    let savedMcCaches = M.insert<GlobalEnvKey, McEnvCacheEntry>(
+      ctx.mcEnvCaches,
+      curKey,
+      { leaves = ctx.mcLeavesCache, unrestricted = ctx.mcUnrestrictedCache }
+    ) in
+    let nextMc: McEnvCacheEntry = match (
+      M.lookup<GlobalEnvKey, McEnvCacheEntry>(savedMcCaches, nextKey)
+    ) {
+      @Some(cached) => cached,
+      @None => {
+        leaves = ctx.mcLeavesCache,
+        unrestricted = ctx.mcUnrestrictedCache
+      }
+    } in
+    {
+      ...ctx,
+      globals = nextGlobals,
+      globalCache = nextCache,
+      envCaches = savedEnvCaches,
+      lazyCache = M.empty<Int, SemVal>(),
+      mcLeavesCache = nextMc.leaves,
+      mcUnrestrictedCache = nextMc.unrestricted,
+      mcEnvCaches = savedMcCaches
+    }
+
+evalCtxWithGlobalsAndCaches: (EvalCtx, GlobalEnv, EnvCaches, Int, Int) ->
+  EvalCtx
+evalCtxWithGlobalsAndCaches = (
+  ctx,
+  globals,
+  priorCaches,
+  minRecGroupId,
+  minLazyId
+) =>
+  let baseKey = globalEnvKey(ctx.globals) in
+  let targetKey = globalEnvKey(globals) in
+  let mergedCaches = if M.member<GlobalEnvKey, GlobalCache>(
+    priorCaches,
+    baseKey
+  ) then
+    priorCaches
+  else
+    M.insert<GlobalEnvKey, GlobalCache>(
+      priorCaches,
+      baseKey,
+      ctx.globalCache
+    ) in
+  let nextCache = match (
+    M.lookup<GlobalEnvKey, GlobalCache>(mergedCaches, targetKey)
+  ) {
+    @Some(cached) => cached,
+    @None => M.empty<String, SemVal>()
+  } in
+  let savedMcCaches = M.insert<GlobalEnvKey, McEnvCacheEntry>(
+    ctx.mcEnvCaches,
+    baseKey,
+    { leaves = ctx.mcLeavesCache, unrestricted = ctx.mcUnrestrictedCache }
+  ) in
+  let nextMc: McEnvCacheEntry = match (
+    M.lookup<GlobalEnvKey, McEnvCacheEntry>(savedMcCaches, targetKey)
+  ) {
+    @Some(cached) => cached,
+    @None => emptyMcEnvCacheEntry()
+  } in
+  let nextRec = if minRecGroupId > ctx.nextRecGroupId then
+    minRecGroupId
+  else
+    ctx.nextRecGroupId in
+  let nextLazy = if minLazyId > ctx.nextLazyId then
+    minLazyId
+  else
+    ctx.nextLazyId in
+  {
+    ...ctx,
+    globals = globals,
+    globalCache = nextCache,
+    envCaches = mergedCaches,
+    lazyCache = M.empty<Int, SemVal>(),
+    mcLeavesCache = nextMc.leaves,
+    mcUnrestrictedCache = nextMc.unrestricted,
+    mcEnvCaches = savedMcCaches,
+    nextRecGroupId = nextRec,
+    nextLazyId = nextLazy
+  }
 
 evalCtxRegisterDef: (EvalCtx, CoreDef) -> EvalCtx
-evalCtxRegisterDef = (ctx, def) => {
-  ...ctx,
-  globals = M.insert<String, CoreDef>(ctx.globals, def.id, def),
-  globalCache = M.delete<String, SemVal>(ctx.globalCache, def.id)
-}
+evalCtxRegisterDef = (ctx, def) =>
+  let existed = globalEnvMember(ctx.globals, def.id) in
+  let nextGlobals = setGlobalDef(ctx.globals, def) in
+  let curKey = globalEnvKey(ctx.globals) in
+  let nextKey = globalEnvKey(nextGlobals) in
+  let savedEnvCaches = M.insert<GlobalEnvKey, GlobalCache>(
+    ctx.envCaches,
+    curKey,
+    ctx.globalCache
+  ) in
+  let nextCache = match (
+    M.lookup<GlobalEnvKey, GlobalCache>(savedEnvCaches, nextKey)
+  ) {
+    @Some(cached) => cached,
+    @None =>
+      if existed then
+        M.empty<String, SemVal>()
+      else
+        M.delete<String, SemVal>(ctx.globalCache, def.id)
+  } in
+  let savedMcCaches = M.insert<GlobalEnvKey, McEnvCacheEntry>(
+    ctx.mcEnvCaches,
+    curKey,
+    { leaves = ctx.mcLeavesCache, unrestricted = ctx.mcUnrestrictedCache }
+  ) in
+  let nextMc: McEnvCacheEntry = match (
+    M.lookup<GlobalEnvKey, McEnvCacheEntry>(savedMcCaches, nextKey)
+  ) {
+    @Some(cached) => cached,
+    @None =>
+      if existed then
+        emptyMcEnvCacheEntry()
+      else
+        { leaves = ctx.mcLeavesCache, unrestricted = ctx.mcUnrestrictedCache }
+  } in
+  {
+    ...ctx,
+    globals = nextGlobals,
+    globalCache = nextCache,
+    envCaches = savedEnvCaches,
+    lazyCache = M.empty<Int, SemVal>(),
+    mcLeavesCache = nextMc.leaves,
+    mcUnrestrictedCache = nextMc.unrestricted,
+    mcEnvCaches = savedMcCaches
+  }
 
 enterCapturedGlobals: (EvalCtx, GlobalEnv) -> EvalCtx
-enterCapturedGlobals = (ctx, captured) => {
-  ...ctx,
-  globals = captured,
-  globalCache = M.empty<String, SemVal>()
-}
+enterCapturedGlobals = (ctx, captured) =>
+  if sameGlobalEnv(ctx.globals, captured) then
+    ctx
+  else
+    let curKey = globalEnvKey(ctx.globals) in
+    let capKey = globalEnvKey(captured) in
+    let savedEnvCaches = M.insert<GlobalEnvKey, GlobalCache>(
+      ctx.envCaches,
+      curKey,
+      ctx.globalCache
+    ) in
+    let nextCache = match (
+      M.lookup<GlobalEnvKey, GlobalCache>(savedEnvCaches, capKey)
+    ) {
+      @Some(cached) => cached,
+      @None => M.empty<String, SemVal>()
+    } in
+    let savedMcCaches = M.insert<GlobalEnvKey, McEnvCacheEntry>(
+      ctx.mcEnvCaches,
+      curKey,
+      { leaves = ctx.mcLeavesCache, unrestricted = ctx.mcUnrestrictedCache }
+    ) in
+    let nextMc: McEnvCacheEntry = match (
+      M.lookup<GlobalEnvKey, McEnvCacheEntry>(savedMcCaches, capKey)
+    ) {
+      @Some(cached) => cached,
+      @None => emptyMcEnvCacheEntry()
+    } in
+    {
+      ...ctx,
+      globals = captured,
+      globalCache = nextCache,
+      envCaches = savedEnvCaches,
+      mcLeavesCache = nextMc.leaves,
+      mcUnrestrictedCache = nextMc.unrestricted,
+      mcEnvCaches = savedMcCaches
+    }
 
 exitCapturedGlobals: (EvalCtx, EvalCtx) -> EvalCtx
-exitCapturedGlobals = (callerCtx, innerCtx) => {
-  ...innerCtx,
-  globals = callerCtx.globals,
-  globalCache = callerCtx.globalCache
-}
+exitCapturedGlobals = (callerCtx, innerCtx) =>
+  if sameGlobalEnv(innerCtx.globals, callerCtx.globals) then
+    innerCtx
+  else
+    let innerKey = globalEnvKey(innerCtx.globals) in
+    let callerKey = globalEnvKey(callerCtx.globals) in
+    let savedEnvCaches = M.insert<GlobalEnvKey, GlobalCache>(
+      innerCtx.envCaches,
+      innerKey,
+      innerCtx.globalCache
+    ) in
+    let restoredCache = match (
+      M.lookup<GlobalEnvKey, GlobalCache>(savedEnvCaches, callerKey)
+    ) {
+      @Some(cached) => cached,
+      @None => callerCtx.globalCache
+    } in
+    let savedMcCaches = M.insert<GlobalEnvKey, McEnvCacheEntry>(
+      innerCtx.mcEnvCaches,
+      innerKey,
+      {
+        leaves = innerCtx.mcLeavesCache,
+        unrestricted = innerCtx.mcUnrestrictedCache
+      }
+    ) in
+    let restoredMc: McEnvCacheEntry = match (
+      M.lookup<GlobalEnvKey, McEnvCacheEntry>(savedMcCaches, callerKey)
+    ) {
+      @Some(cached) => cached,
+      @None => {
+        leaves = callerCtx.mcLeavesCache,
+        unrestricted = callerCtx.mcUnrestrictedCache
+      }
+    } in
+    {
+      ...innerCtx,
+      globals = callerCtx.globals,
+      globalCache = restoredCache,
+      envCaches = savedEnvCaches,
+      mcLeavesCache = restoredMc.leaves,
+      mcUnrestrictedCache = restoredMc.unrestricted,
+      mcEnvCaches = savedMcCaches
+    }
 
 allocateRecGroupId: EvalCtx -> { id: Int, ctx: EvalCtx }
 allocateRecGroupId = ctx =>
   let nextId = ctx.nextRecGroupId + 1 in
   { id = nextId, ctx = { ...ctx, nextRecGroupId = nextId } }
+
+allocateLazyId: EvalCtx -> { id: Int, ctx: EvalCtx }
+allocateLazyId = ctx =>
+  let nextId = ctx.nextLazyId + 1 in
+  { id = nextId, ctx = { ...ctx, nextLazyId = nextId } }
 
 evalCtxLookupMeta: (EvalCtx, Int) -> Maybe(MetaEntry)
 evalCtxLookupMeta = (ctx, id) => M.lookup<Int, MetaEntry>(ctx.metas, id)
@@ -326,7 +626,11 @@ evalCtxSolveMeta = (ctx, id, solCore, solVal) =>
         solutionCore = solCore,
         solutionValue = Some(solVal)
       } in
-      { ...ctx, metas = M.insert<Int, MetaEntry>(ctx.metas, id, updated) }
+      {
+        ...ctx,
+        metas = M.insert<Int, MetaEntry>(ctx.metas, id, updated),
+        lazyCache = M.empty<Int, SemVal>()
+      }
   }
 
 metaEntrySolved: MetaEntry -> Bool
@@ -349,11 +653,25 @@ allocateMetaId = ctx =>
   { id = nextId, ctx = { ...ctx, metaIdSeq = nextId } }
 
 makeSemNeutralVar: Int -> SemVal
-makeSemNeutralVar = level => SemNeutral(NeutralVar(level), [], None, [])
+makeSemNeutralVar = level => SemNeutral(0, NeutralVar(level), [], None, [])
 
 makeSemNeutralGlobal: (String, Maybe(GlobalEnv)) -> SemVal
 makeSemNeutralGlobal = (id, globals) =>
-  SemNeutral(NeutralGlobal(id), [], globals, [])
+  SemNeutral(0, NeutralGlobal(id), [], globals, [])
+
+makeSemNeutralFresh: (
+  EvalCtx,
+  SemNeutralHead,
+  List(SemSpineFrame),
+  Maybe(GlobalEnv),
+  List(SemTypeSource)
+) -> { value: SemVal, ctx: EvalCtx }
+makeSemNeutralFresh = (ctx, head, spine, globals, source) =>
+  let alloc = allocateLazyId(ctx) in
+  {
+    value = SemNeutral(alloc.id, head, spine, globals, source),
+    ctx = alloc.ctx
+  }
 
 semEnvLookup: (SemEnv, Int) -> Result(SemVal, Diagnostic)
 semEnvLookup = (env, index) =>
@@ -435,7 +753,7 @@ semTypeSource =
   <| @SemEqualType(_, _, _, _, src, _) => src
   <| @SemAccType(_, _, _, _, src, _) => src
   <| @SemLamGroup(_, _, _, _, src, _) => src
-  <| @SemNeutral(_, _, _, src) => src
+  <| @SemNeutral(_, _, _, _, src) => src
   <| _ => []
 
 semTypeSourceHead: SemVal -> Maybe(SemTypeSource)
@@ -470,7 +788,7 @@ semTypeCopyWithSource = (val, src) =>
       SemAccType(tys, rel, idxs, term, src, sp),
     @SemLamGroup(bs, body, env, g, _, sp) =>
       SemLamGroup(bs, body, env, g, src, sp),
-    @SemNeutral(h, spine, g, _) => SemNeutral(h, spine, g, src),
+    @SemNeutral(_, h, spine, g, _) => SemNeutral(0, h, spine, g, src),
     _ => val
   }
 
@@ -485,7 +803,7 @@ semTypeSourceCapable =
   <| @SemEqualType(_, _, _, _, _, _) => True
   <| @SemAccType(_, _, _, _, _, _) => True
   <| @SemLamGroup(_, _, _, _, _, _) => True
-  <| @SemNeutral(_, _, _, _) => True
+  <| @SemNeutral(_, _, _, _, _) => True
   <| _ => False
 
 semDefResultType: SemVal -> Bool
@@ -619,15 +937,25 @@ export {
   SemSpine,
   MetaStore,
   GlobalCache,
+  EnvCaches,
+  McCachedLeaf,
+  McLeavesCache,
+  McUnrestrictedCache,
+  McEnvCacheEntry,
+  McEnvCaches,
   EvalCtx,
   EvalOut,
   evalErr,
   makeEvalCtx,
   evalCtxWithGlobals,
+  evalCtxRestoreGlobalsKeepMcCache,
+  evalCtxExtendWithNewGlobals,
+  evalCtxWithGlobalsAndCaches,
   evalCtxRegisterDef,
   enterCapturedGlobals,
   exitCapturedGlobals,
   allocateRecGroupId,
+  allocateLazyId,
   evalCtxLookupMeta,
   evalCtxInsertMeta,
   evalCtxSolveMeta,
@@ -637,6 +965,7 @@ export {
   allocateMetaId,
   makeSemNeutralVar,
   makeSemNeutralGlobal,
+  makeSemNeutralFresh,
   semEnvLookup,
   semEnvExtend,
   caseBranchEnv,

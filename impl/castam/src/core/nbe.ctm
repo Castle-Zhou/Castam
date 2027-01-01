@@ -22,6 +22,7 @@ M = import("std:map")
   listGetInt,
   makeBinder,
   makeEqualTypeApplication,
+  sameSourcedGlobalDef,
   lookupCoreDef,
   coreVisit,
   coreTermHasMeta
@@ -44,9 +45,11 @@ import impl "core/ast"
   enterCapturedGlobals,
   exitCapturedGlobals,
   allocateRecGroupId,
+  allocateLazyId,
   evalCtxLookupMeta,
   makeSemNeutralVar,
   makeSemNeutralGlobal,
+  makeSemNeutralFresh,
   semEnvLookup,
   semEnvExtend,
   caseBranchEnv,
@@ -148,6 +151,10 @@ UnifyResult = {
 }
 
 RefineEntry = { type: SemVal, definition: Maybe(SemVal) }
+
+SubstMemoEntry = { value: SemVal, changed: Bool }
+
+SubstMemo = M.Map(Int, SubstMemoEntry)
 
 FamilySchema = {
   slotValues: List(SemVal),
@@ -942,7 +949,7 @@ closedLevelValue <- lvl =>
 semValueToLevel: SemVal -> SemLevel
 semValueToLevel <- val =>
   match (val) {
-    @SemNeutral(head, spine, _, _) =>
+    @SemNeutral(_, head, spine, _, _) =>
       match (head) {
         @NeutralGlobal(id) =>
           if id == "std:Z" && listLenInt<SemSpineFrame>(spine) == 0 then
@@ -1088,7 +1095,7 @@ mutual {
   forceSem: (EvalCtx, SemVal) -> EvalOut(SemVal)
   forceSem <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralBlocked(rawInner), spine, _, _) =>
+      @SemNeutral(_, @NeutralBlocked(rawInner), spine, _, _) =>
         if isUnforcibleStuck(ctx, rawInner) then
           Ok({ value = val, ctx = ctx })
         else
@@ -1228,42 +1235,77 @@ mutual {
               } in
               Ok({ value = withSrc, ctx = ctx4 })
           },
-      @SemLazy(body, env, globals, nameOpt, srcId, srcDef, span) =>
-        let innerCtx = enterCapturedGlobals(ctx, globals) in
-        let @Ok(@{ raw = value, ctx1 = ctx }) = evalCore(innerCtx, body, env)
-          else! @Err(e) => Err(e) in
-        let @Ok(@{ forcedRaw = value, ctx2 = ctx }) = forceSem(ctx1, raw)
-          else! @Err(e) => Err(e) in
-        let ctxRestored = exitCapturedGlobals(ctx, ctx2) in
-        let withSrc = match (srcId) {
-          @Some(gid) =>
-            if semTypeSourceCapable(forcedRaw)
-              && !semTypeHasSource(forcedRaw) then
-              let exp = match (srcDef) {
-                @Some(d) => definitionSourceExpandableP(d),
-                @None => False
-              } in
-              let kind = match (srcDef) {
-                @Some(d) => Some(d.kind),
-                @None => None
-              } in
-              let projs: List(String) = match (nameOpt) {
-                @Some(n) => [n],
-                @None => []
-              } in
-              semTypeAttachSource(forcedRaw, gid, [], exp, kind, projs, span)
-            else
-              forcedRaw,
-          @None => forcedRaw
+      @SemLazy(lid, body, env, globals, nameOpt, srcId, srcDef, span) =>
+        let cacheable = match (ctx.activeRecKeys) {
+          @[] => lid > 0,
+          _ => False
         } in
-        Ok({ value = withSrc, ctx = ctxRestored }),
+        let cachedOpt = if cacheable then
+          M.lookup<Int, SemVal>(ctx.lazyCache, lid)
+        else
+          None in
+        match (cachedOpt) {
+          @Some(hit) => Ok({ value = hit, ctx = ctx }),
+          @None =>
+            let innerCtx = enterCapturedGlobals(ctx, globals) in
+            let @Ok(@{ raw = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              body,
+              env
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ forcedRaw = value, ctx2 = ctx }) = forceSem(ctx1, raw)
+              else! @Err(e) => Err(e) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx2) in
+            let withSrc = match (srcId) {
+              @Some(gid) =>
+                if semTypeSourceCapable(forcedRaw)
+                  && !semTypeHasSource(forcedRaw) then
+                  let exp = match (srcDef) {
+                    @Some(d) => definitionSourceExpandableP(d),
+                    @None => False
+                  } in
+                  let kind = match (srcDef) {
+                    @Some(d) => Some(d.kind),
+                    @None => None
+                  } in
+                  let projs: List(String) = match (nameOpt) {
+                    @Some(n) => [n],
+                    @None => []
+                  } in
+                  semTypeAttachSource(
+                    forcedRaw,
+                    gid,
+                    [],
+                    exp,
+                    kind,
+                    projs,
+                    span
+                  )
+                else
+                  forcedRaw,
+              @None => forcedRaw
+            } in
+            let ctxOut = if cacheable then
+              {
+                ...ctxRestored,
+                lazyCache = M.insert<Int, SemVal>(
+                  ctxRestored.lazyCache,
+                  lid,
+                  withSrc
+                )
+              }
+            else
+              ctxRestored in
+            Ok({ value = withSrc, ctx = ctxOut })
+        },
       _ => Ok({ value = val, ctx = ctx })
     }
 
   equalTypeFromSaturatedApp: (EvalCtx, SemVal) -> EvalOut(Maybe(SemVal))
   equalTypeFromSaturatedApp <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralGlobal(id), spine, _, _) =>
+      @SemNeutral(_, @NeutralGlobal(id), spine, _, _) =>
         if id == equalTypeId then
           match (spine) {
             @[@SpineApp(@[tyArg]), @SpineApp(@[lArg, rArg])] =>
@@ -1348,23 +1390,23 @@ mutual {
             @[] => result
           } in
           Ok({ value = attached, ctx = ctx2 }),
-      @SemNeutral(head, spine, gEnv, srcList) =>
-        let nextNeutral = SemNeutral(
-          head,
-          appendList<SemSpineFrame>(spine, [SpineApp(args)]),
-          gEnv,
-          []
-        ) in
-        let applied = match (srcList) {
-          @[] => nextNeutral,
+      @SemNeutral(_, head, spine, gEnv, srcList) =>
+        let newSpine = appendList<SemSpineFrame>(spine, [SpineApp(args)]) in
+        let bareNeutral = SemNeutral(0, head, newSpine, gEnv, []) in
+        let nextSrc: List(SemTypeSource) = match (srcList) {
+          @[] => [],
           _ =>
-            semTypeAppendSourceArgs(
-              semTypeCopyWithSource(nextNeutral, srcList),
-              args
+            semTypeSource(
+              semTypeAppendSourceArgs(
+                semTypeCopyWithSource(bareNeutral, srcList),
+                args
+              )
             )
         } in
+        let fresh = makeSemNeutralFresh(ctx1, head, newSpine, gEnv, nextSrc) in
+        let applied = fresh.value in
         let @Ok(@{ eqOpt = value, ctx2 = ctx }) = equalTypeFromSaturatedApp(
-          ctx1,
+          fresh.ctx,
           applied
         )
           else! @Err(e) => Err(e) in
@@ -1401,35 +1443,35 @@ mutual {
             else! @Err(e) => Err(e) in
           evalWfRecValue(ctx2, evidence, step, indices, span),
       @SemBlockedCase(_, _, _, _, _) =>
-        Ok({
-          value = SemNeutral(
+        Ok(
+          makeSemNeutralFresh(
+            ctx1,
             NeutralBlocked(fnVal),
             [SpineApp(args)],
             semStuckGlobalEnv(fnVal),
             []
-          ),
-          ctx = ctx1
-        }),
+          )
+        ),
       @SemBlockedRewrite(_, _, _, _, _) =>
-        Ok({
-          value = SemNeutral(
+        Ok(
+          makeSemNeutralFresh(
+            ctx1,
             NeutralBlocked(fnVal),
             [SpineApp(args)],
             semStuckGlobalEnv(fnVal),
             []
-          ),
-          ctx = ctx1
-        }),
+          )
+        ),
       @SemBlockedWfRec(_, _, _, _, _) =>
-        Ok({
-          value = SemNeutral(
+        Ok(
+          makeSemNeutralFresh(
+            ctx1,
             NeutralBlocked(fnVal),
             [SpineApp(args)],
             semStuckGlobalEnv(fnVal),
             []
-          ),
-          ctx = ctx1
-        }),
+          )
+        ),
       _ =>
         Err(
           evalErr(
@@ -1481,27 +1523,27 @@ mutual {
             ),
           @Some(entry) => forceSem(ctx1, entry.value)
         },
-      @SemNeutral(head, spine, gEnv, srcOpt) =>
-        Ok({
-          value = SemNeutral(
+      @SemNeutral(_, head, spine, gEnv, srcOpt) =>
+        Ok(
+          makeSemNeutralFresh(
+            ctx1,
             head,
             appendList<SemSpineFrame>(spine, [SpineProj(key)]),
             gEnv,
             srcOpt
-          ),
-          ctx = ctx1
-        }),
+          )
+        ),
       _ =>
         if isSemStuckValue(record) then
-          Ok({
-            value = SemNeutral(
+          Ok(
+            makeSemNeutralFresh(
+              ctx1,
               NeutralBlocked(record),
               [SpineProj(key)],
               semStuckGlobalEnv(record),
               []
-            ),
-            ctx = ctx1
-          })
+            )
+          )
         else
           Err(
             evalErr(
@@ -1743,15 +1785,15 @@ mutual {
                         env
                       )
                         else! @Err(e) => Err(e) in
-                      Ok({
-                        value = SemNeutral(
+                      Ok(
+                        makeSemNeutralFresh(
+                          ctxS,
                           NeutralGlobal(parts.id),
                           spine,
                           Some(ctxS.globals),
                           []
-                        ),
-                        ctx = ctxS
-                      })
+                        )
+                      )
                     else
                       Ok({ value = res0, ctx = ctx3 }),
                   @None => Ok({ value = res0, ctx = ctx3 })
@@ -1792,23 +1834,38 @@ mutual {
         } in
         Ok({ value = res2, ctx = ctx4 }),
       @RecordValue(entries, span) =>
-        let semEntries = mapList<RecordEntry, SemRecordEntry>(
+        let r = foldl<
+          RecordEntry,
+          { revEntries: List(SemRecordEntry), ctx: EvalCtx }
+        >(
           entries,
-          entry => {
-            name = entry.name,
-            value = SemLazy(
-              entry.value,
-              env,
-              ctx.globals,
-              Some(entry.name),
-              None,
-              None,
-              entry.span
-            ),
-            span = entry.span
-          }
+          { revEntries = [], ctx = ctx },
+          (acc, entry) =>
+            let alloc = allocateLazyId(acc.ctx) in
+            let se: SemRecordEntry = {
+              name = entry.name,
+              value = SemLazy(
+                alloc.id,
+                entry.value,
+                env,
+                alloc.ctx.globals,
+                Some(entry.name),
+                None,
+                None,
+                entry.span
+              ),
+              span = entry.span
+            } in
+            { revEntries = [se, ...acc.revEntries], ctx = alloc.ctx }
         ) in
-        Ok({ value = SemRecordValue(semEntries, Some(term), span), ctx = ctx }),
+        Ok({
+          value = SemRecordValue(
+            reverse<SemRecordEntry>(r.revEntries),
+            Some(term),
+            span
+          ),
+          ctx = r.ctx
+        }),
       @Projection(objTerm, key, span) =>
         match (objTerm) {
           @RecordValue(entries, _) =>
@@ -2770,22 +2827,40 @@ mutual {
     ) in
     readbackSourceGroups(ctx, base, src.groups, depth, sp)
 
-  readbackPiBinders: (EvalCtx, SemVal, List(Binder), List(SemVal), Int) ->
-    EvalOut({ binders: List(Binder), priors: List(SemVal), depth: Int })
-  readbackPiBinders <- (ctx, piVal, binders, priors, depth) =>
+  readbackPiBinders: (
+    EvalCtx,
+    List(Binder),
+    SemEnv,
+    GlobalEnv,
+    List(SemVal),
+    Int
+  ) -> EvalOut({
+      binders: List(Binder),
+      priors: List(SemVal),
+      endEnv: SemEnv,
+      depth: Int
+    })
+  readbackPiBinders <- (ctx, binders, curEnv, globals, revPriors, depth) =>
     match (binders) {
       @[] =>
         Ok({
-          value = { binders = [], priors = priors, depth = depth },
+          value = {
+            binders = [],
+            priors = reverse<SemVal>(revPriors),
+            endEnv = curEnv,
+            depth = depth
+          },
           ctx = ctx
         }),
       @[b, ...rest] =>
-        let @Ok(@{ domVal = value, ctx1 = ctx }) = instantiatePiDomain(
-          ctx,
-          piVal,
-          priors
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
+        let @Ok(@{ domVal = value, ctx1Raw = ctx }) = evalCore(
+          innerCtx,
+          b.type,
+          curEnv
         )
           else! @Err(e) => Err(e) in
+        let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
         let @Ok(@{ domTerm = value, ctx2 = ctx }) = readbackValue(
           ctx1,
           domVal,
@@ -2793,12 +2868,12 @@ mutual {
         )
           else! @Err(e) => Err(e) in
         let fresh = makeSemNeutralVar(depth) in
-        let nextPriors = appendList<SemVal>(priors, [fresh]) in
         let @Ok(@{ tail = value, ctx3 = ctx }) = readbackPiBinders(
           ctx2,
-          piVal,
           rest,
-          nextPriors,
+          [fresh, ...curEnv],
+          globals,
+          [fresh, ...revPriors],
           depth + 1
         )
           else! @Err(e) => Err(e) in
@@ -2806,6 +2881,7 @@ mutual {
           value = {
             binders = [{ ...b, type = domTerm }, ...tail.binders],
             priors = tail.priors,
+            endEnv = tail.endEnv,
             depth = tail.depth
           },
           ctx = ctx3
@@ -2815,22 +2891,25 @@ mutual {
   readbackPiGroupStructure: (EvalCtx, SemVal, Int) -> EvalOut(CoreTerm)
   readbackPiGroupStructure <- (ctx, piVal, depth) =>
     match (piVal) {
-      @SemPiGroup(term, _, _, _, span) =>
+      @SemPiGroup(term, piEnv, piGlobals, _, span) =>
         let origBinders = piGroupBindersOf(term) in
         let @Ok(@{ bRes = value, ctx1 = ctx }) = readbackPiBinders(
           ctx,
-          piVal,
           origBinders,
+          piEnv,
+          piGlobals,
           [],
           depth
         )
           else! @Err(e) => Err(e) in
-        let @Ok(@{ resVal = value, ctx2 = ctx }) = instantiatePiResult(
-          ctx1,
-          piVal,
-          bRes.priors
+        let resInner = enterCapturedGlobals(ctx1, piGlobals) in
+        let @Ok(@{ resVal = value, ctx2Raw = ctx }) = evalCore(
+          resInner,
+          piGroupResultOf(term),
+          bRes.endEnv
         )
           else! @Err(e) => Err(e) in
+        let ctx2 = exitCapturedGlobals(ctx1, ctx2Raw) in
         let @Ok(@{ resTerm = value, ctx3 = ctx }) = readbackValue(
           ctx2,
           resVal,
@@ -2858,19 +2937,20 @@ mutual {
         )
     }
 
-  readbackRecordFields: (EvalCtx, SemVal, List(Key), Int, List(SemVal), Int) ->
+  readbackRecordFields: (EvalCtx, List(Key), SemEnv, GlobalEnv, Int) ->
     EvalOut(List(Key))
-  readbackRecordFields <- (ctx, recType, fields, idx, priors, depth) =>
+  readbackRecordFields <- (ctx, fields, curEnv, globals, depth) =>
     match (fields) {
       @[] => Ok({ value = [], ctx = ctx }),
       @[f, ...rest] =>
-        let @Ok(@{ fTyVal = value, ctx1 = ctx }) = instantiateRecordFieldType(
-          ctx,
-          recType,
-          idx,
-          priors
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
+        let @Ok(@{ fTyVal = value, ctx1Raw = ctx }) = evalCore(
+          innerCtx,
+          f.type,
+          curEnv
         )
           else! @Err(e) => Err(e) in
+        let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
         let @Ok(@{ fTyTerm = value, ctx2 = ctx }) = readbackValue(
           ctx1,
           fTyVal,
@@ -2880,10 +2960,9 @@ mutual {
         let fresh = makeSemNeutralVar(depth) in
         let @Ok(@{ tail = value, ctx3 = ctx }) = readbackRecordFields(
           ctx2,
-          recType,
           rest,
-          idx + 1,
-          appendList<SemVal>(priors, [fresh]),
+          [fresh, ...curEnv],
+          globals,
           depth + 1
         )
           else! @Err(e) => Err(e) in
@@ -3074,19 +3153,19 @@ mutual {
 
   readbackLamBinders: (EvalCtx, List(Binder), SemEnv, List(SemVal), Int) ->
     EvalOut({ binders: List(Binder), priors: List(SemVal), depth: Int })
-  readbackLamBinders <- (ctx, binders, env, priors, depth) =>
+  readbackLamBinders <- (ctx, binders, curEnv, revPriors, depth) =>
     match (binders) {
       @[] =>
         Ok({
-          value = { binders = [], priors = priors, depth = depth },
+          value = {
+            binders = [],
+            priors = reverse<SemVal>(revPriors),
+            depth = depth
+          },
           ctx = ctx
         }),
       @[b, ...rest] =>
-        let @Ok(@{ tyVal = value, ctx1 = ctx }) = evalCore(
-          ctx,
-          b.type,
-          semEnvExtend(env, priors)
-        )
+        let @Ok(@{ tyVal = value, ctx1 = ctx }) = evalCore(ctx, b.type, curEnv)
           else! @Err(e) => Err(e) in
         let @Ok(@{ tyTerm = value, ctx2 = ctx }) = readbackValue(
           ctx1,
@@ -3098,8 +3177,8 @@ mutual {
         let @Ok(@{ tail = value, ctx3 = ctx }) = readbackLamBinders(
           ctx2,
           rest,
-          env,
-          appendList<SemVal>(priors, [fresh]),
+          [fresh, ...curEnv],
+          [fresh, ...revPriors],
           depth + 1
         )
           else! @Err(e) => Err(e) in
@@ -3326,14 +3405,13 @@ mutual {
           ctx = ctx5
         }),
       @SemPiGroup(_, _, _, _, _) => readbackPiGroupStructure(ctx, val, depth),
-      @SemRecordType(term, _, _, _, span) =>
+      @SemRecordType(term, recEnv, recGlobals, _, span) =>
         let origFields = recordTypeFieldsOf(term) in
         let @Ok(@{ outFields = value, ctx1 = ctx }) = readbackRecordFields(
           ctx,
-          val,
           origFields,
-          0,
-          [],
+          recEnv,
+          recGlobals,
           depth
         )
           else! @Err(e) => Err(e) in
@@ -3461,7 +3539,7 @@ mutual {
         let @Ok(@{ forced = value, ctx1 = ctx }) = forceSem(ctx, val)
           else! @Err(e) => Err(e) in
         readbackValue(ctx1, forced, depth),
-      @SemLazy(_, _, _, _, _, _, _) =>
+      @SemLazy(_, _, _, _, _, _, _, _) =>
         let @Ok(@{ forced = value, ctx1 = ctx }) = forceSem(ctx, val)
           else! @Err(e) => Err(e) in
         readbackValue(ctx1, forced, depth),
@@ -3510,7 +3588,7 @@ mutual {
               else! @Err(e) => Err(e) in
             Ok({ value = AppGroup(base, argCores, span), ctx = ctx1 })
         },
-      @SemNeutral(head, spine, _, _) =>
+      @SemNeutral(_, head, spine, _, _) =>
         let @Ok(@{ headCore = value, ctx1 = ctx }) = readbackNeutralHead(
           ctx,
           head,
@@ -3551,12 +3629,13 @@ mutual {
   readbackPiEta: (EvalCtx, SemVal, SemVal, Int) -> EvalOut(CoreTerm)
   readbackPiEta <- (ctx, piType, val, depth) =>
     match (piType) {
-      @SemPiGroup(term, _, _, _, span) =>
+      @SemPiGroup(term, piEnv, piGlobals, _, span) =>
         let origBinders = piGroupBindersOf(term) in
         let @Ok(@{ bRes = value, ctx1 = ctx }) = readbackPiBinders(
           ctx,
-          piType,
           origBinders,
+          piEnv,
+          piGlobals,
           [],
           depth
         )
@@ -3567,12 +3646,14 @@ mutual {
           bRes.priors
         )
           else! @Err(e) => Err(e) in
-        let @Ok(@{ resType = value, ctx3 = ctx }) = instantiatePiResult(
-          ctx2,
-          piType,
-          bRes.priors
+        let resInner = enterCapturedGlobals(ctx2, piGlobals) in
+        let @Ok(@{ resType = value, ctx3Raw = ctx }) = evalCore(
+          resInner,
+          piGroupResultOf(term),
+          bRes.endEnv
         )
           else! @Err(e) => Err(e) in
+        let ctx3 = exitCapturedGlobals(ctx2, ctx3Raw) in
         let @Ok(@{ bodyTerm = value, ctx4 = ctx }) = readbackAt(
           ctx3,
           resType,
@@ -3584,26 +3665,20 @@ mutual {
       _ => readbackValue(ctx, val, depth)
     }
 
-  readbackRecordEtaLoop: (
-    EvalCtx,
-    SemVal,
-    SemVal,
-    List(Key),
-    Int,
-    List(SemVal),
-    Int
-  ) -> EvalOut(List(RecordEntry))
-  readbackRecordEtaLoop <- (ctx, recType, val, fields, idx, priors, depth) =>
+  readbackRecordEtaLoop: (EvalCtx, SemVal, List(Key), SemEnv, GlobalEnv, Int) ->
+    EvalOut(List(RecordEntry))
+  readbackRecordEtaLoop <- (ctx, val, fields, curEnv, globals, depth) =>
     match (fields) {
       @[] => Ok({ value = [], ctx = ctx }),
       @[f, ...rest] =>
-        let @Ok(@{ fTy = value, ctx1 = ctx }) = instantiateRecordFieldType(
-          ctx,
-          recType,
-          idx,
-          priors
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
+        let @Ok(@{ fTy = value, ctx1Raw = ctx }) = evalCore(
+          innerCtx,
+          f.type,
+          curEnv
         )
           else! @Err(e) => Err(e) in
+        let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
         let @Ok(@{ fVal = value, ctx2 = ctx }) = projectSemRecord(
           ctx1,
           val,
@@ -3619,11 +3694,10 @@ mutual {
           else! @Err(e) => Err(e) in
         let @Ok(@{ tail = value, ctx4 = ctx }) = readbackRecordEtaLoop(
           ctx3,
-          recType,
           val,
           rest,
-          idx + 1,
-          appendList<SemVal>(priors, [fVal]),
+          [fVal, ...curEnv],
+          globals,
           depth
         )
           else! @Err(e) => Err(e) in
@@ -3636,15 +3710,14 @@ mutual {
   readbackRecordEta: (EvalCtx, SemVal, SemVal, Int) -> EvalOut(CoreTerm)
   readbackRecordEta <- (ctx, recType, val, depth) =>
     match (recType) {
-      @SemRecordType(term, _, _, _, span) =>
+      @SemRecordType(term, recEnv, recGlobals, _, span) =>
         let fields = recordTypeFieldsOf(term) in
         let @Ok(@{ entries = value, ctx1 = ctx }) = readbackRecordEtaLoop(
           ctx,
-          recType,
           val,
           fields,
-          0,
-          [],
+          recEnv,
+          recGlobals,
           depth
         )
           else! @Err(e) => Err(e) in
@@ -3727,30 +3800,42 @@ mutual {
       @NeutralBlocked(_) => { ty = None, ctx = ctx }
     }
 
-  collectPiArgDomains: (EvalCtx, SemVal, List(SemVal), List(SemVal)) ->
-    Maybe({ domains: List(SemVal), priors: List(SemVal), ctx: EvalCtx })
-  collectPiArgDomains <- (ctx, piVal, args, priors) =>
+  collectPiArgDomains: (
+    EvalCtx,
+    List(Binder),
+    List(SemVal),
+    SemEnv,
+    GlobalEnv
+  ) -> Maybe({ domains: List(SemVal), endEnv: SemEnv, ctx: EvalCtx })
+  collectPiArgDomains <- (ctx, binders, args, curEnv, globals) =>
     match (args) {
-      @[] => Some({ domains = [], priors = priors, ctx = ctx }),
-      @[arg, ...rest] =>
-        match (instantiatePiDomain(ctx, piVal, priors)) {
-          @Err(_) => None,
-          @Ok(@{ dom = value, ctx1 = ctx }) =>
-            match (
-              collectPiArgDomains(
-                ctx1,
-                piVal,
-                rest,
-                appendList<SemVal>(priors, [arg])
-              )
-            ) {
-              @None => None,
-              @Some(tail) =>
-                Some({
-                  domains = [dom, ...tail.domains],
-                  priors = tail.priors,
-                  ctx = tail.ctx
-                })
+      @[] => Some({ domains = [], endEnv = curEnv, ctx = ctx }),
+      @[arg, ...restArgs] =>
+        match (binders) {
+          @[] => None,
+          @[b, ...restB] =>
+            let innerCtx = enterCapturedGlobals(ctx, globals) in
+            match (evalCore(innerCtx, b.type, curEnv)) {
+              @Err(_) => None,
+              @Ok(@{ dom = value, ctx1Raw = ctx }) =>
+                let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
+                match (
+                  collectPiArgDomains(
+                    ctx1,
+                    restB,
+                    restArgs,
+                    [arg, ...curEnv],
+                    globals
+                  )
+                ) {
+                  @None => None,
+                  @Some(tail) =>
+                    Some({
+                      domains = [dom, ...tail.domains],
+                      endEnv = tail.endEnv,
+                      ctx = tail.ctx
+                    })
+                }
             }
         }
     }
@@ -3772,24 +3857,35 @@ mutual {
             }
         } in
         match (forcedRes.ty) {
-          @Some(@SemPiGroup(term, _, _, _, _)) =>
+          @Some(@SemPiGroup(term, piEnv, piGlobals, _, _)) =>
             match (frame) {
               @SpineApp(args) =>
                 let binders = piGroupBindersOf(term) in
                 if listLenInt<SemVal>(args) == listLenInt<Binder>(binders) then
-                  let piTy = match (forcedRes.ty) {
-                    @Some(t) => t,
-                    @None => makeSemNeutralVar(0)
-                  } in
-                  match (collectPiArgDomains(forcedRes.ctx, piTy, args, [])) {
+                  match (
+                    collectPiArgDomains(
+                      forcedRes.ctx,
+                      binders,
+                      args,
+                      piEnv,
+                      piGlobals
+                    )
+                  ) {
                     @Some(dRes) =>
+                      let resInner = enterCapturedGlobals(
+                        dRes.ctx,
+                        piGlobals
+                      ) in
                       let nextTyRes: {
                         ty: Maybe(SemVal),
                         ctx: EvalCtx
                       } = match (
-                        instantiatePiResult(dRes.ctx, piTy, dRes.priors)
+                        evalCore(resInner, piGroupResultOf(term), dRes.endEnv)
                       ) {
-                        @Ok(r) => { ty = Some(r.value), ctx = r.ctx },
+                        @Ok(r) => {
+                          ty = Some(r.value),
+                          ctx = exitCapturedGlobals(dRes.ctx, r.ctx)
+                        },
                         @Err(_) => { ty = None, ctx = dRes.ctx }
                       } in
                       let tail = neutralSpineDomainsLoop(
@@ -3835,7 +3931,7 @@ mutual {
   }
   unfoldNeutralGlobalApp <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralGlobal(id), spine, gOpt, _) =>
+      @SemNeutral(_, @NeutralGlobal(id), spine, gOpt, _) =>
         if listLenInt<SemSpineFrame>(spine) > 0 && allSpineApps(spine) then
           let workCtx: EvalCtx = match (gOpt) {
             @Some(g) => enterCapturedGlobals(ctx, g),
@@ -3976,45 +4072,67 @@ mutual {
         }
     }
 
-  convertPiValueDomains: (EvalCtx, SemVal, Int, List(SemVal), CompareCtx) -> {
+  convertPiValueDomains: (
+    EvalCtx,
+    List(Binder),
+    SemEnv,
+    GlobalEnv,
+    List(SemVal),
+    CompareCtx
+  ) -> {
     ok: Bool,
     vars: List(SemVal),
+    endEnv: SemEnv,
     cmp: CompareCtx,
     ctx: EvalCtx
   }
-  convertPiValueDomains <- (ctx, piType, remaining, priors, cmp) =>
-    if remaining <= 0 then
-      { ok = True, vars = priors, cmp = cmp, ctx = ctx }
-    else
-      match (instantiatePiDomain(ctx, piType, priors)) {
-        @Err(_) => { ok = False, vars = [], cmp = cmp, ctx = ctx },
-        @Ok(@{ dom = value, ctx1 = ctx }) =>
-          let f = compareFreshVar(cmp, Some(dom)) in
-          convertPiValueDomains(
-            ctx1,
-            piType,
-            remaining - 1,
-            appendList<SemVal>(priors, [f.varVal]),
-            f.cmp
-          )
-      }
+  convertPiValueDomains <- (ctx, binders, curEnv, globals, revVars, cmp) =>
+    match (binders) {
+      @[] => {
+        ok = True,
+        vars = reverse<SemVal>(revVars),
+        endEnv = curEnv,
+        cmp = cmp,
+        ctx = ctx
+      },
+      @[b, ...rest] =>
+        let innerCtx = enterCapturedGlobals(ctx, globals) in
+        match (evalCore(innerCtx, b.type, curEnv)) {
+          @Err(_) => {
+            ok = False,
+            vars = [],
+            endEnv = curEnv,
+            cmp = cmp,
+            ctx = ctx
+          },
+          @Ok(@{ dom = value, ctx1Raw = ctx }) =>
+            let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
+            let f = compareFreshVar(cmp, Some(dom)) in
+            convertPiValueDomains(
+              ctx1,
+              rest,
+              [f.varVal, ...curEnv],
+              globals,
+              [f.varVal, ...revVars],
+              f.cmp
+            )
+        }
+    }
 
   convertRecordValueFields: (
     EvalCtx,
-    SemVal,
     List(Key),
-    Int,
-    List(SemVal),
+    SemEnv,
+    GlobalEnv,
     SemVal,
     SemVal,
     CompareCtx
   ) -> ConvertResult
   convertRecordValueFields <- (
     ctx,
-    recType,
     fields,
-    idx,
-    priors,
+    curEnv,
+    globals,
     left,
     right,
     cmp
@@ -4038,13 +4156,15 @@ mutual {
                   ReasonHeadMismatch in
                 { ok = False, reason = reason, ctx = ctx1 },
               @Ok(@{ rField = value, ctx2 = ctx }) =>
-                match (instantiateRecordFieldType(ctx2, recType, idx, priors)) {
+                let innerCtx = enterCapturedGlobals(ctx2, globals) in
+                match (evalCore(innerCtx, f.type, curEnv)) {
                   @Err(_) => {
                     ok = False,
                     reason = ReasonFieldMismatch,
                     ctx = ctx2
                   },
-                  @Ok(@{ fTy = value, ctx3 = ctx }) =>
+                  @Ok(@{ fTy = value, ctx3Raw = ctx }) =>
+                    let ctx3 = exitCapturedGlobals(ctx2, ctx3Raw) in
                     let res = convertValueInternal(
                       ctx3,
                       fTy,
@@ -4057,10 +4177,9 @@ mutual {
                     else
                       convertRecordValueFields(
                         res.ctx,
-                        recType,
                         rest,
-                        idx + 1,
-                        appendList<SemVal>(priors, [lField]),
+                        [lField, ...curEnv],
+                        globals,
                         left,
                         right,
                         cmp
@@ -4097,11 +4216,11 @@ mutual {
       else
         let ctx4 = accProof.ctx in
         match (ty) {
-          @SemPiGroup(piTerm, _, _, _, _) =>
+          @SemPiGroup(piTerm, piEnv, piGlobals, _, _) =>
             let piBinders = piGroupBindersOf(piTerm) in
             let checkFn: SemVal -> Maybe(ConvertReason) = fnVal =>
               match (fnVal) {
-                @SemNeutral(_, _, _, _) => None,
+                @SemNeutral(_, _, _, _, _) => None,
                 @SemWfRecClosure(_, _, _, _, _, _, _) => None,
                 @SemLamGroup(bs, _, _, _, _, _) =>
                   if binderListsCompatible(piBinders, bs) then
@@ -4118,8 +4237,9 @@ mutual {
                   @None =>
                     let dRes = convertPiValueDomains(
                       ctx4,
-                      ty,
-                      listLenInt<Binder>(piBinders),
+                      piBinders,
+                      piEnv,
+                      piGlobals,
                       [],
                       cmp
                     ) in
@@ -4144,13 +4264,27 @@ mutual {
                               ctx = ctx5
                             },
                             @Ok(@{ rApp = value, ctx6 = ctx }) =>
-                              match (instantiatePiResult(ctx6, ty, dRes.vars)) {
+                              let resInner = enterCapturedGlobals(
+                                ctx6,
+                                piGlobals
+                              ) in
+                              match (
+                                evalCore(
+                                  resInner,
+                                  piGroupResultOf(piTerm),
+                                  dRes.endEnv
+                                )
+                              ) {
                                 @Err(_) => {
                                   ok = False,
                                   reason = ReasonHeadMismatch,
                                   ctx = ctx6
                                 },
-                                @Ok(@{ resTy = value, ctx7 = ctx }) =>
+                                @Ok(@{ resTy = value, ctx7Raw = ctx }) =>
+                                  let ctx7 = exitCapturedGlobals(
+                                    ctx6,
+                                    ctx7Raw
+                                  ) in
                                   convertValueInternal(
                                     ctx7,
                                     resTy,
@@ -4291,9 +4425,9 @@ mutual {
                           },
                   _ => convertCanonicalInternal(ctx4, left, right, cmp)
                 },
-              @SemNeutral(_, _, _, _) =>
+              @SemNeutral(_, _, _, _, _) =>
                 match (right) {
-                  @SemNeutral(_, _, _, _) =>
+                  @SemNeutral(_, _, _, _, _) =>
                     convertNeutralInternal(ctx4, left, right, cmp),
                   _ => convertCanonicalInternal(ctx4, left, right, cmp)
                 },
@@ -4307,13 +4441,12 @@ mutual {
             },
           @SemNewtypeType(_, _, _, _, underlying, _, _) =>
             convertValueInternal(ctx4, underlying, left, right, cmp),
-          @SemRecordType(recTerm, _, _, _, _) =>
+          @SemRecordType(recTerm, recEnv, recGlobals, _, _) =>
             convertRecordValueFields(
               ctx4,
-              ty,
               recordTypeFieldsOf(recTerm),
-              0,
-              [],
+              recEnv,
+              recGlobals,
               left,
               right,
               cmp
@@ -4323,45 +4456,86 @@ mutual {
 
   convertPiTypesLoop: (
     EvalCtx,
-    SemVal,
-    SemVal,
-    Int,
-    List(SemVal),
+    List(Binder),
+    List(Binder),
+    CoreTerm,
+    CoreTerm,
+    SemEnv,
+    GlobalEnv,
+    SemEnv,
+    GlobalEnv,
     CompareCtx
   ) -> ConvertResult
-  convertPiTypesLoop <- (ctx, left, right, remaining, priors, cmp) =>
-    if remaining <= 0 then
-      match (instantiatePiResult(ctx, left, priors)) {
-        @Err(_) => { ok = False, reason = ReasonHeadMismatch, ctx = ctx },
-        @Ok(@{ lRes = value, ctx1 = ctx }) =>
-          match (instantiatePiResult(ctx1, right, priors)) {
-            @Err(_) => { ok = False, reason = ReasonHeadMismatch, ctx = ctx1 },
-            @Ok(@{ rRes = value, ctx2 = ctx }) =>
-              convertTypeInternal(ctx2, lRes, rRes, cmp)
-          }
-      }
-    else
-      match (instantiatePiDomain(ctx, left, priors)) {
-        @Err(_) => { ok = False, reason = ReasonHeadMismatch, ctx = ctx },
-        @Ok(@{ lDom = value, ctx1 = ctx }) =>
-          match (instantiatePiDomain(ctx1, right, priors)) {
-            @Err(_) => { ok = False, reason = ReasonHeadMismatch, ctx = ctx1 },
-            @Ok(@{ rDom = value, ctx2 = ctx }) =>
-              let res = convertTypeInternal(ctx2, lDom, rDom, cmp) in
-              if !res.ok then
-                res
-              else
-                let f = compareFreshVar(cmp, Some(lDom)) in
-                convertPiTypesLoop(
-                  res.ctx,
-                  left,
-                  right,
-                  remaining - 1,
-                  appendList<SemVal>(priors, [f.varVal]),
-                  f.cmp
-                )
-          }
-      }
+  convertPiTypesLoop <- (
+    ctx,
+    lBinders,
+    rBinders,
+    lResult,
+    rResult,
+    lCurEnv,
+    lGlobals,
+    rCurEnv,
+    rGlobals,
+    cmp
+  ) =>
+    match (lBinders) {
+      @[] =>
+        let lInner = enterCapturedGlobals(ctx, lGlobals) in
+        match (evalCore(lInner, lResult, lCurEnv)) {
+          @Err(_) => { ok = False, reason = ReasonHeadMismatch, ctx = ctx },
+          @Ok(@{ lRes = value, ctx1Raw = ctx }) =>
+            let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
+            let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+            match (evalCore(rInner, rResult, rCurEnv)) {
+              @Err(_) => {
+                ok = False,
+                reason = ReasonHeadMismatch,
+                ctx = ctx1
+              },
+              @Ok(@{ rRes = value, ctx2Raw = ctx }) =>
+                let ctx2 = exitCapturedGlobals(ctx1, ctx2Raw) in
+                convertTypeInternal(ctx2, lRes, rRes, cmp)
+            }
+        },
+      @[lb, ...lrest] =>
+        match (rBinders) {
+          @[] => { ok = False, reason = ReasonHeadMismatch, ctx = ctx },
+          @[rb, ...rrest] =>
+            let lInner = enterCapturedGlobals(ctx, lGlobals) in
+            match (evalCore(lInner, lb.type, lCurEnv)) {
+              @Err(_) => { ok = False, reason = ReasonHeadMismatch, ctx = ctx },
+              @Ok(@{ lDom = value, ctx1Raw = ctx }) =>
+                let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
+                let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+                match (evalCore(rInner, rb.type, rCurEnv)) {
+                  @Err(_) => {
+                    ok = False,
+                    reason = ReasonHeadMismatch,
+                    ctx = ctx1
+                  },
+                  @Ok(@{ rDom = value, ctx2Raw = ctx }) =>
+                    let ctx2 = exitCapturedGlobals(ctx1, ctx2Raw) in
+                    let res = convertTypeInternal(ctx2, lDom, rDom, cmp) in
+                    if !res.ok then
+                      res
+                    else
+                      let f = compareFreshVar(cmp, Some(lDom)) in
+                      convertPiTypesLoop(
+                        res.ctx,
+                        lrest,
+                        rrest,
+                        lResult,
+                        rResult,
+                        [f.varVal, ...lCurEnv],
+                        lGlobals,
+                        [f.varVal, ...rCurEnv],
+                        rGlobals,
+                        f.cmp
+                      )
+                }
+            }
+        }
+    }
 
   convertChoiceProofBinders: (
     EvalCtx,
@@ -4588,22 +4762,22 @@ mutual {
 
   convertRecordTypesLoop: (
     EvalCtx,
-    SemVal,
-    SemVal,
     List(Key),
     List(Key),
-    Int,
-    List(SemVal),
+    SemEnv,
+    GlobalEnv,
+    SemEnv,
+    GlobalEnv,
     CompareCtx
   ) -> ConvertResult
   convertRecordTypesLoop <- (
     ctx,
-    left,
-    right,
     lFields,
     rFields,
-    idx,
-    priors,
+    lCurEnv,
+    lGlobals,
+    rCurEnv,
+    rGlobals,
     cmp
   ) =>
     match (lFields) {
@@ -4615,20 +4789,24 @@ mutual {
             if lf.name != rf.name || lf.multiplicity != rf.multiplicity then
               { ok = False, reason = ReasonFieldMismatch, ctx = ctx }
             else
-              match (instantiateRecordFieldType(ctx, left, idx, priors)) {
+              let lInner = enterCapturedGlobals(ctx, lGlobals) in
+              match (evalCore(lInner, lf.type, lCurEnv)) {
                 @Err(_) => {
                   ok = False,
                   reason = ReasonFieldMismatch,
                   ctx = ctx
                 },
-                @Ok(@{ lTy = value, ctx1 = ctx }) =>
-                  match (instantiateRecordFieldType(ctx1, right, idx, priors)) {
+                @Ok(@{ lTy = value, ctx1Raw = ctx }) =>
+                  let ctx1 = exitCapturedGlobals(ctx, ctx1Raw) in
+                  let rInner = enterCapturedGlobals(ctx1, rGlobals) in
+                  match (evalCore(rInner, rf.type, rCurEnv)) {
                     @Err(_) => {
                       ok = False,
                       reason = ReasonFieldMismatch,
                       ctx = ctx1
                     },
-                    @Ok(@{ rTy = value, ctx2 = ctx }) =>
+                    @Ok(@{ rTy = value, ctx2Raw = ctx }) =>
+                      let ctx2 = exitCapturedGlobals(ctx1, ctx2Raw) in
                       let res = convertTypeInternal(ctx2, lTy, rTy, cmp) in
                       if !res.ok then
                         res
@@ -4636,12 +4814,12 @@ mutual {
                         let f = compareFreshVar(cmp, None) in
                         convertRecordTypesLoop(
                           res.ctx,
-                          left,
-                          right,
                           lrest,
                           rrest,
-                          idx + 1,
-                          appendList<SemVal>(priors, [f.varVal]),
+                          [f.varVal, ...lCurEnv],
+                          lGlobals,
+                          [f.varVal, ...rCurEnv],
+                          rGlobals,
                           f.cmp
                         )
                   }
@@ -4750,6 +4928,197 @@ mutual {
     else
       convertCanonicalList(ctx, lArgs, rArgs, cmp, ReasonMetaArgMismatch)
 
+  eqStringListConv: (List(String), List(String)) -> Bool
+  eqStringListConv <- (xs, ys) =>
+    match (xs) {
+      @[] =>
+        match (ys) {
+          @[] => True,
+          _ => False
+        },
+      @[x, ...xr] =>
+        match (ys) {
+          @[] => False,
+          @[y, ...yr] => x == y && eqStringListConv(xr, yr)
+        }
+    }
+
+  flattenSemGroupsConv: List(List(SemVal)) -> List(SemVal)
+  flattenSemGroupsConv <- groups =>
+    match (groups) {
+      @[] => [],
+      @[g, ...rest] => appendList<SemVal>(g, flattenSemGroupsConv(rest))
+    }
+
+  joinCtorNamesConv: List(ConstructorSpec) -> String
+  joinCtorNamesConv <- specs =>
+    match (specs) {
+      @[] => "",
+      @[s] => s.name,
+      @[s, ...rest] => s.name + "," + joinCtorNamesConv(rest)
+    }
+
+  choiceTermStructuralKey: CoreTerm -> String
+  choiceTermStructuralKey <- term =>
+    match (term) {
+      @Choice(_, specs, spOpt) =>
+        let spKey = match (spOpt) {
+          @Some(sp) =>
+            show(sp.startLine)
+              + ":"
+              + show(sp.startColumn)
+              + ":"
+              + show(sp.endLine)
+              + ":"
+              + show(sp.endColumn),
+          @None => "_"
+        } in
+        "choice@" + spKey + ":" + joinCtorNamesConv(specs),
+      _ => "choice@other"
+    }
+
+  eqGroupAritiesConv: (List(List(SemVal)), List(List(SemVal))) -> Bool
+  eqGroupAritiesConv <- (xs, ys) =>
+    match (xs) {
+      @[] =>
+        match (ys) {
+          @[] => True,
+          _ => False
+        },
+      @[x, ...xr] =>
+        match (ys) {
+          @[] => False,
+          @[y, ...yr] =>
+            listLenInt<SemVal>(x) == listLenInt<SemVal>(y)
+              && eqGroupAritiesConv(xr, yr)
+        }
+    }
+
+  sameTypeSourceMatchConv: (
+    SemTypeSource,
+    SemTypeSource,
+    GlobalEnv,
+    GlobalEnv
+  ) -> Bool
+  sameTypeSourceMatchConv <- (ls, rs, lGlobals, rGlobals) =>
+    ls.globalId == rs.globalId
+      && eqStringListConv(ls.projections, rs.projections)
+      && eqGroupAritiesConv(ls.groups, rs.groups)
+      && sameSourcedGlobalDef(lGlobals, rGlobals, ls.globalId)
+
+  findMatchingSourceInRightConv: (
+    SemTypeSource,
+    List(SemTypeSource),
+    GlobalEnv,
+    GlobalEnv
+  ) -> Maybe(SemTypeSource)
+  findMatchingSourceInRightConv <- (ls, rSources, lGlobals, rGlobals) =>
+    match (rSources) {
+      @[] => None,
+      @[rs, ...rest] =>
+        if sameTypeSourceMatchConv(ls, rs, lGlobals, rGlobals) then
+          Some(rs)
+        else
+          findMatchingSourceInRightConv(ls, rest, lGlobals, rGlobals)
+    }
+
+  findMatchingSourcePairConv: (
+    List(SemTypeSource),
+    List(SemTypeSource),
+    GlobalEnv,
+    GlobalEnv
+  ) -> Maybe({ left: SemTypeSource, right: SemTypeSource })
+  findMatchingSourcePairConv <- (lSources, rSources, lGlobals, rGlobals) =>
+    match (lSources) {
+      @[] => None,
+      @[ls, ...lRest] =>
+        match (
+          findMatchingSourceInRightConv(ls, rSources, lGlobals, rGlobals)
+        ) {
+          @Some(rs) => Some({ left = ls, right = rs }),
+          @None =>
+            findMatchingSourcePairConv(lRest, rSources, lGlobals, rGlobals)
+        }
+    }
+
+  tryConvertBySameTypeSource: (
+    EvalCtx,
+    SemVal,
+    GlobalEnv,
+    SemVal,
+    GlobalEnv,
+    CompareCtx,
+    ConvertReason
+  ) -> Maybe(ConvertResult)
+  tryConvertBySameTypeSource <- (
+    ctx,
+    left,
+    lGlobals,
+    right,
+    rGlobals,
+    cmp,
+    failReason
+  ) =>
+    let lSources = semTypeSource(left) in
+    let rSources = semTypeSource(right) in
+    match (lSources) {
+      @[] => None,
+      @[ls0, ...lRest] =>
+        match (rSources) {
+          @[] => None,
+          @[rs0, ...rRest] =>
+            let matchedOpt: Maybe({
+              left: SemTypeSource,
+              right: SemTypeSource
+            }) = if sameTypeSourceMatchConv(ls0, rs0, lGlobals, rGlobals) then
+              Some({ left = ls0, right = rs0 })
+            else
+              match (lRest) {
+                @[] =>
+                  match (rRest) {
+                    @[] => None,
+                    _ =>
+                      match (
+                        findMatchingSourceInRightConv(
+                          ls0,
+                          rRest,
+                          lGlobals,
+                          rGlobals
+                        )
+                      ) {
+                        @Some(rs) => Some({ left = ls0, right = rs }),
+                        @None => None
+                      }
+                  },
+                _ =>
+                  findMatchingSourcePairConv(
+                    lSources,
+                    rSources,
+                    lGlobals,
+                    rGlobals
+                  )
+              } in
+            match (matchedOpt) {
+              @None => None,
+              @Some(pair) =>
+                let lArgs = flattenSemGroupsConv(pair.left.groups) in
+                let rArgs = flattenSemGroupsConv(pair.right.groups) in
+                match (lArgs) {
+                  @[] => Some({ ok = True, reason = ReasonEqual, ctx = ctx }),
+                  _ =>
+                    let res = convertCanonicalList(
+                      ctx,
+                      lArgs,
+                      rArgs,
+                      cmp,
+                      failReason
+                    ) in
+                    if res.ok then Some(res) else None
+                }
+            }
+        }
+    }
+
   convertTypeInternal: (EvalCtx, SemVal, SemVal, CompareCtx) -> ConvertResult
   convertTypeInternal <- (ctx, left0, right0, cmp) =>
     let @Ok(@{ left = value, ctx1 = ctx }) = forceSem(ctx, left0)
@@ -4822,18 +5191,31 @@ mutual {
             convertAccType(ctx2, left, right, cmp),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
-      @SemNewtypeType(_, _, _, lId, lUnder, _, _) =>
+      @SemNewtypeType(_, _, lGlobals, lId, lUnder, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
             reason = ReasonMetaMismatch,
             ctx = ctx2
           },
-          @SemNewtypeType(_, _, _, rId, rUnder, _, _) =>
+          @SemNewtypeType(_, _, rGlobals, rId, rUnder, _, _) =>
             match (lId) {
               @Some(lid) =>
                 if eqMaybeString(lId, rId) then
-                  convertTypeInternal(ctx2, lUnder, rUnder, cmp)
+                  match (
+                    tryConvertBySameTypeSource(
+                      ctx2,
+                      left,
+                      lGlobals,
+                      right,
+                      rGlobals,
+                      cmp,
+                      ReasonNominalMismatch
+                    )
+                  ) {
+                    @Some(fastRes) => fastRes,
+                    @None => convertTypeInternal(ctx2, lUnder, rUnder, cmp)
+                  }
                 else
                   { ok = False, reason = ReasonNominalMismatch, ctx = ctx2 },
               @None => {
@@ -4844,7 +5226,7 @@ mutual {
             },
           _ => { ok = False, reason = ReasonNominalMismatch, ctx = ctx2 }
         },
-      @SemPiGroup(lTerm, _, _, _, _) =>
+      @SemPiGroup(lTerm, lEnv, lGlobals, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -4861,29 +5243,48 @@ mutual {
             reason = ReasonNominalMismatch,
             ctx = ctx2
           },
-          @SemPiGroup(rTerm, _, _, _, _) =>
+          @SemPiGroup(rTerm, rEnv, rGlobals, _, _) =>
             if piGroupTotalOf(lTerm) != piGroupTotalOf(rTerm) then
               { ok = False, reason = ReasonTotalMismatch, ctx = ctx2 }
             else if piGroupResultMultOf(lTerm) != piGroupResultMultOf(rTerm)
               || piGroupMultOf(lTerm) != piGroupMultOf(rTerm) then
               { ok = False, reason = ReasonMultiplicityMismatch, ctx = ctx2 }
-            else if !binderListsCompatible(
-              piGroupBindersOf(lTerm),
-              piGroupBindersOf(rTerm)
-            ) then
-              { ok = False, reason = ReasonBinderMismatch, ctx = ctx2 }
             else
-              convertPiTypesLoop(
-                ctx2,
-                left,
-                right,
-                listLenInt<Binder>(piGroupBindersOf(lTerm)),
-                [],
-                cmp
-              ),
+              match (
+                tryConvertBySameTypeSource(
+                  ctx2,
+                  left,
+                  lGlobals,
+                  right,
+                  rGlobals,
+                  cmp,
+                  ReasonBinderMismatch
+                )
+              ) {
+                @Some(fastRes) => fastRes,
+                @None =>
+                  if !binderListsCompatible(
+                    piGroupBindersOf(lTerm),
+                    piGroupBindersOf(rTerm)
+                  ) then
+                    { ok = False, reason = ReasonBinderMismatch, ctx = ctx2 }
+                  else
+                    convertPiTypesLoop(
+                      ctx2,
+                      piGroupBindersOf(lTerm),
+                      piGroupBindersOf(rTerm),
+                      piGroupResultOf(lTerm),
+                      piGroupResultOf(rTerm),
+                      lEnv,
+                      lGlobals,
+                      rEnv,
+                      rGlobals,
+                      cmp
+                    )
+              },
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemChoiceType(lTerm, lEnv, _, lId, _, _) =>
+      @SemChoiceType(lTerm, lEnv, lGlobals, lId, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -4900,7 +5301,7 @@ mutual {
             reason = ReasonNominalMismatch,
             ctx = ctx2
           },
-          @SemChoiceType(rTerm, rEnv, _, rId, _, _) =>
+          @SemChoiceType(rTerm, rEnv, rGlobals, rId, _, _) =>
             let lSrc = semChoiceSourceGlobalId(left) in
             let rSrc = semChoiceSourceGlobalId(right) in
             let lArgs = semChoiceSourceArgs(left) in
@@ -4909,60 +5310,90 @@ mutual {
               @Some(lid) =>
                 if !eqMaybeString(lId, rId) then
                   { ok = False, reason = ReasonNominalMismatch, ctx = ctx2 }
-                else if eqMaybeString(lSrc, rSrc)
-                  && eqMaybeString(lSrc, Some(lid)) then
-                  if listLenInt<SemVal>(lArgs) != listLenInt<SemVal>(rArgs) then
-                    { ok = False, reason = ReasonSourceArgMismatch, ctx = ctx2 }
-                  else
-                    convertCanonicalList(
+                else
+                  match (
+                    tryConvertBySameTypeSource(
                       ctx2,
-                      lArgs,
-                      rArgs,
+                      left,
+                      lGlobals,
+                      right,
+                      rGlobals,
                       cmp,
                       ReasonSourceArgMismatch
                     )
-                else if hasActiveChoiceKey(
-                  cmp.activeNominalChoices,
-                  ActiveNominal(lid)
-                ) then
-                  let envMarker = ActiveNominalEnv(lid) in
-                  if hasActiveChoiceKey(cmp.activeNominalChoices, envMarker)
-                    || listLenInt<SemVal>(lEnv) != listLenInt<SemVal>(rEnv) then
-                    { ok = True, reason = ReasonEqual, ctx = ctx2 }
-                  else
-                    let cmpEnv = {
-                      ...cmp,
-                      activeNominalChoices = [
-                        envMarker,
-                        ...cmp.activeNominalChoices
-                      ]
-                    } in
-                    convertCanonicalList(
-                      ctx2,
-                      lEnv,
-                      rEnv,
-                      cmpEnv,
-                      ReasonSourceArgMismatch
-                    )
-                else
-                  let cmpNext = {
-                    ...cmp,
-                    activeNominalChoices = [
-                      ActiveNominal(lid),
-                      ...cmp.activeNominalChoices
-                    ]
-                  } in
-                  let lSpecs = semChoiceConstructorSpecs(left) in
-                  let rSpecs = semChoiceConstructorSpecs(right) in
-                  if listLenInt<ConstructorSpec>(lSpecs)
-                    != listLenInt<ConstructorSpec>(rSpecs) then
-                    {
-                      ok = False,
-                      reason = ReasonConstructorMismatch,
-                      ctx = ctx2
-                    }
-                  else
-                    convertChoiceSpecsLoop(ctx2, left, right, lSpecs, cmpNext),
+                  ) {
+                    @Some(fastRes) => fastRes,
+                    @None =>
+                      if eqMaybeString(lSrc, rSrc)
+                        && eqMaybeString(lSrc, Some(lid)) then
+                        if listLenInt<SemVal>(lArgs)
+                          != listLenInt<SemVal>(rArgs) then
+                          {
+                            ok = False,
+                            reason = ReasonSourceArgMismatch,
+                            ctx = ctx2
+                          }
+                        else
+                          convertCanonicalList(
+                            ctx2,
+                            lArgs,
+                            rArgs,
+                            cmp,
+                            ReasonSourceArgMismatch
+                          )
+                      else if hasActiveChoiceKey(
+                        cmp.activeNominalChoices,
+                        ActiveNominal(lid)
+                      ) then
+                        let envMarker = ActiveNominalEnv(lid) in
+                        if hasActiveChoiceKey(
+                          cmp.activeNominalChoices,
+                          envMarker
+                        )
+                          || listLenInt<SemVal>(lEnv)
+                            != listLenInt<SemVal>(rEnv) then
+                          { ok = True, reason = ReasonEqual, ctx = ctx2 }
+                        else
+                          let cmpEnv = {
+                            ...cmp,
+                            activeNominalChoices = [
+                              envMarker,
+                              ...cmp.activeNominalChoices
+                            ]
+                          } in
+                          convertCanonicalList(
+                            ctx2,
+                            lEnv,
+                            rEnv,
+                            cmpEnv,
+                            ReasonSourceArgMismatch
+                          )
+                      else
+                        let cmpNext = {
+                          ...cmp,
+                          activeNominalChoices = [
+                            ActiveNominal(lid),
+                            ...cmp.activeNominalChoices
+                          ]
+                        } in
+                        let lSpecs = semChoiceConstructorSpecs(left) in
+                        let rSpecs = semChoiceConstructorSpecs(right) in
+                        if listLenInt<ConstructorSpec>(lSpecs)
+                          != listLenInt<ConstructorSpec>(rSpecs) then
+                          {
+                            ok = False,
+                            reason = ReasonConstructorMismatch,
+                            ctx = ctx2
+                          }
+                        else
+                          convertChoiceSpecsLoop(
+                            ctx2,
+                            left,
+                            right,
+                            lSpecs,
+                            cmpNext
+                          )
+                  },
               @None =>
                 match (rId) {
                   @Some(_) => {
@@ -4971,71 +5402,85 @@ mutual {
                     ctx = ctx2
                   },
                   @None =>
-                    let lk = show(lTerm) in
-                    let rk = show(rTerm) in
-                    let pairKey = ActiveStructural(lk, rk) in
-                    if hasActiveChoiceKey(
-                      cmp.activeNominalChoices,
-                      pairKey
-                    ) then
-                      let envKey = ActiveStructuralEnv(lk, rk) in
-                      if hasActiveChoiceKey(
-                        cmp.activeNominalChoices,
-                        envKey
-                      ) then
-                        { ok = True, reason = ReasonEqual, ctx = ctx2 }
-                      else if listLenInt<SemVal>(lEnv)
-                        != listLenInt<SemVal>(rEnv) then
-                        {
-                          ok = False,
-                          reason = ReasonSourceArgMismatch,
-                          ctx = ctx2
-                        }
-                      else
-                        let cmpEnv = {
-                          ...cmp,
-                          activeNominalChoices = [
-                            envKey,
-                            ...cmp.activeNominalChoices
-                          ]
-                        } in
-                        convertCanonicalList(
-                          ctx2,
-                          lEnv,
-                          rEnv,
-                          cmpEnv,
-                          ReasonSourceArgMismatch
-                        )
-                    else
-                      let cmpNext = {
-                        ...cmp,
-                        activeNominalChoices = [
-                          pairKey,
-                          ...cmp.activeNominalChoices
-                        ]
-                      } in
-                      let lSpecs = semChoiceConstructorSpecs(left) in
-                      let rSpecs = semChoiceConstructorSpecs(right) in
-                      if listLenInt<ConstructorSpec>(lSpecs)
-                        != listLenInt<ConstructorSpec>(rSpecs) then
-                        {
-                          ok = False,
-                          reason = ReasonConstructorMismatch,
-                          ctx = ctx2
-                        }
-                      else
-                        convertChoiceSpecsLoop(
-                          ctx2,
-                          left,
-                          right,
-                          lSpecs,
-                          cmpNext
-                        )
+                    match (
+                      tryConvertBySameTypeSource(
+                        ctx2,
+                        left,
+                        lGlobals,
+                        right,
+                        rGlobals,
+                        cmp,
+                        ReasonSourceArgMismatch
+                      )
+                    ) {
+                      @Some(fastRes) => fastRes,
+                      @None =>
+                        let lSpecs0 = semChoiceConstructorSpecs(left) in
+                        let rSpecs0 = semChoiceConstructorSpecs(right) in
+                        let lk = choiceTermStructuralKey(lTerm) in
+                        let rk = choiceTermStructuralKey(rTerm) in
+                        let pairKey = ActiveStructural(lk, rk) in
+                        if hasActiveChoiceKey(
+                          cmp.activeNominalChoices,
+                          pairKey
+                        ) then
+                          let envKey = ActiveStructuralEnv(lk, rk) in
+                          if hasActiveChoiceKey(
+                            cmp.activeNominalChoices,
+                            envKey
+                          ) then
+                            { ok = True, reason = ReasonEqual, ctx = ctx2 }
+                          else if listLenInt<SemVal>(lEnv)
+                            != listLenInt<SemVal>(rEnv) then
+                            {
+                              ok = False,
+                              reason = ReasonSourceArgMismatch,
+                              ctx = ctx2
+                            }
+                          else
+                            let cmpEnv = {
+                              ...cmp,
+                              activeNominalChoices = [
+                                envKey,
+                                ...cmp.activeNominalChoices
+                              ]
+                            } in
+                            convertCanonicalList(
+                              ctx2,
+                              lEnv,
+                              rEnv,
+                              cmpEnv,
+                              ReasonSourceArgMismatch
+                            )
+                        else
+                          let cmpNext = {
+                            ...cmp,
+                            activeNominalChoices = [
+                              pairKey,
+                              ...cmp.activeNominalChoices
+                            ]
+                          } in
+                          if listLenInt<ConstructorSpec>(lSpecs0)
+                            != listLenInt<ConstructorSpec>(rSpecs0) then
+                            {
+                              ok = False,
+                              reason = ReasonConstructorMismatch,
+                              ctx = ctx2
+                            }
+                          else
+                            convertChoiceSpecsLoop(
+                              ctx2,
+                              left,
+                              right,
+                              lSpecs0,
+                              cmpNext
+                            )
+                    }
                 }
             },
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemRecordType(lTerm, _, _, _, _) =>
+      @SemRecordType(lTerm, lEnv, lGlobals, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -5052,25 +5497,39 @@ mutual {
             reason = ReasonNominalMismatch,
             ctx = ctx2
           },
-          @SemRecordType(rTerm, _, _, _, _) =>
-            let lFields = recordTypeFieldsOf(lTerm) in
-            let rFields = recordTypeFieldsOf(rTerm) in
-            if listLenInt<Key>(lFields) != listLenInt<Key>(rFields) then
-              { ok = False, reason = ReasonFieldMismatch, ctx = ctx2 }
-            else
-              convertRecordTypesLoop(
+          @SemRecordType(rTerm, rEnv, rGlobals, _, _) =>
+            match (
+              tryConvertBySameTypeSource(
                 ctx2,
                 left,
+                lGlobals,
                 right,
-                lFields,
-                rFields,
-                0,
-                [],
-                cmp
-              ),
+                rGlobals,
+                cmp,
+                ReasonFieldMismatch
+              )
+            ) {
+              @Some(fastRes) => fastRes,
+              @None =>
+                let lFields = recordTypeFieldsOf(lTerm) in
+                let rFields = recordTypeFieldsOf(rTerm) in
+                if listLenInt<Key>(lFields) != listLenInt<Key>(rFields) then
+                  { ok = False, reason = ReasonFieldMismatch, ctx = ctx2 }
+                else
+                  convertRecordTypesLoop(
+                    ctx2,
+                    lFields,
+                    rFields,
+                    lEnv,
+                    lGlobals,
+                    rEnv,
+                    rGlobals,
+                    cmp
+                  )
+            },
           _ => { ok = False, reason = ReasonTypeHeadMismatch, ctx = ctx2 }
         },
-      @SemNeutral(_, _, _, _) =>
+      @SemNeutral(_, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -5097,7 +5556,7 @@ mutual {
             reason = ReasonHeadMismatch,
             ctx = ctx2
           },
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             convertNeutralInternal(ctx2, left, right, cmp),
           @SemBlockedCase(_, _, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, left) in
@@ -5121,7 +5580,7 @@ mutual {
           },
           @SemBlockedCase(_, _, _, _, _) =>
             convertBlockedCase(ctx2, left, right, cmp),
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, right) in
             match (unf.unfolded) {
               @Some(@SemBlockedCase(_, _, _, _, _)) =>
@@ -5582,9 +6041,9 @@ mutual {
   convertNeutralInternal: (EvalCtx, SemVal, SemVal, CompareCtx) -> ConvertResult
   convertNeutralInternal <- (ctx, left, right, cmp) =>
     match (left) {
-      @SemNeutral(lHead, lSpine, lGOpt, _) =>
+      @SemNeutral(_, lHead, lSpine, lGOpt, _) =>
         match (right) {
-          @SemNeutral(rHead, rSpine, rGOpt, _) =>
+          @SemNeutral(_, rHead, rSpine, rGOpt, _) =>
             let headRes: ConvertResult = match (lHead) {
               @NeutralVar(lv) =>
                 match (rHead) {
@@ -5656,7 +6115,7 @@ mutual {
     ConvertResult
   convertLamEtaOther <- (ctx, closure, other, binders, cmp) =>
     let okOther = match (other) {
-      @SemNeutral(_, _, _, _) => True,
+      @SemNeutral(_, _, _, _, _) => True,
       @SemWfRecClosure(_, _, _, _, _, _, _) => True,
       _ => False
     } in
@@ -5701,7 +6160,7 @@ mutual {
           },
           @SemBlockedCase(_, _, _, _, _) =>
             convertBlockedCase(ctx2, left, right, cmp),
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             let unf = unfoldNeutralGlobalApp(ctx2, right) in
             match (unf.unfolded) {
               @Some(@SemBlockedCase(_, _, _, _, _)) =>
@@ -5844,7 +6303,7 @@ mutual {
               { ok = False, reason = ReasonLiteralMismatch, ctx = ctx2 },
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
-      @SemNeutral(_, _, _, _) =>
+      @SemNeutral(_, _, _, _, _) =>
         match (right) {
           @SemMeta(_, _, _, _) => {
             ok = False,
@@ -5862,7 +6321,7 @@ mutual {
                 convertBlockedCase(unf.ctx, uVal, right, cmp),
               _ => { ok = False, reason = ReasonHeadMismatch, ctx = unf.ctx }
             },
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             convertNeutralInternal(ctx2, left, right, cmp),
           @SemLamGroup(rBinders, _, _, _, _, _) =>
             convertLamEtaOther(ctx2, right, left, rBinders, cmp),
@@ -6035,7 +6494,7 @@ mutual {
               { ok = False, reason = ReasonFieldMismatch, ctx = ctx2 }
             else
               convertRecordEntriesCanonical(ctx2, lEntries, rEntries, cmp),
-          @SemNeutral(_, _, _, _) =>
+          @SemNeutral(_, _, _, _, _) =>
             convertRecordEtaNeutral(ctx2, lEntries, right, cmp),
           _ => { ok = False, reason = ReasonHeadMismatch, ctx = ctx2 }
         },
@@ -6054,135 +6513,176 @@ mutual {
         }
     }
 
-  substSemList: (EvalCtx, List(SemVal), Int, SemVal) -> {
+  substSemList: (EvalCtx, List(SemVal), Int, SemVal, SubstMemo) -> {
     values: List(SemVal),
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemList <- (ctx, vals, target, rep) =>
+  substSemList <- (ctx, vals, target, rep, memo) =>
     match (vals) {
-      @[] => { values = [], changed = False, ctx = ctx },
+      @[] => { values = [], changed = False, ctx = ctx, memo = memo },
       @[v, ...rest] =>
-        let r1 = substSemTracked(ctx, v, target, rep) in
-        let r2 = substSemList(r1.ctx, rest, target, rep) in
+        let r1 = substSemTracked(ctx, v, target, rep, memo) in
+        let r2 = substSemList(r1.ctx, rest, target, rep, r1.memo) in
         {
           values = [r1.value, ...r2.values],
           changed = r1.changed || r2.changed,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         }
     }
 
-  substSemGroups: (EvalCtx, List(List(SemVal)), Int, SemVal) -> {
+  substSemGroups: (EvalCtx, List(List(SemVal)), Int, SemVal, SubstMemo) -> {
     groups: List(List(SemVal)),
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemGroups <- (ctx, groups, target, rep) =>
+  substSemGroups <- (ctx, groups, target, rep, memo) =>
     match (groups) {
-      @[] => { groups = [], changed = False, ctx = ctx },
+      @[] => { groups = [], changed = False, ctx = ctx, memo = memo },
       @[grp, ...rest] =>
-        let r1 = substSemList(ctx, grp, target, rep) in
-        let r2 = substSemGroups(r1.ctx, rest, target, rep) in
+        let r1 = substSemList(ctx, grp, target, rep, memo) in
+        let r2 = substSemGroups(r1.ctx, rest, target, rep, r1.memo) in
         {
           groups = [r1.values, ...r2.groups],
           changed = r1.changed || r2.changed,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         }
     }
 
-  substSemSources: (EvalCtx, List(SemTypeSource), Int, SemVal) -> {
+  substSemSources: (EvalCtx, List(SemTypeSource), Int, SemVal, SubstMemo) -> {
     sources: List(SemTypeSource),
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemSources <- (ctx, sources, target, rep) =>
+  substSemSources <- (ctx, sources, target, rep, memo) =>
     match (sources) {
-      @[] => { sources = [], changed = False, ctx = ctx },
+      @[] => { sources = [], changed = False, ctx = ctx, memo = memo },
       @[src, ...rest] =>
-        let gRes = substSemGroups(ctx, src.groups, target, rep) in
-        let tRes = substSemSources(gRes.ctx, rest, target, rep) in
+        let gRes = substSemGroups(ctx, src.groups, target, rep, memo) in
+        let tRes = substSemSources(gRes.ctx, rest, target, rep, gRes.memo) in
         {
           sources = [{ ...src, groups = gRes.groups }, ...tRes.sources],
           changed = gRes.changed || tRes.changed,
-          ctx = tRes.ctx
+          ctx = tRes.ctx,
+          memo = tRes.memo
         }
     }
 
-  substSemLevel: (EvalCtx, SemLevel, Int, SemVal) -> {
+  substSemLevel: (EvalCtx, SemLevel, Int, SemVal, SubstMemo) -> {
     level: SemLevel,
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemLevel <- (ctx, lvl, target, rep) =>
+  substSemLevel <- (ctx, lvl, target, rep, memo) =>
     match (lvl) {
-      @SemLevelZero => { level = SemLevelZero, changed = False, ctx = ctx },
-      @SemLevelOmega => { level = SemLevelOmega, changed = False, ctx = ctx },
+      @SemLevelZero => {
+        level = SemLevelZero,
+        changed = False,
+        ctx = ctx,
+        memo = memo
+      },
+      @SemLevelOmega => {
+        level = SemLevelOmega,
+        changed = False,
+        ctx = ctx,
+        memo = memo
+      },
       @SemLevelSucc(inner) =>
-        let r = substSemLevel(ctx, inner, target, rep) in
-        { level = SemLevelSucc(r.level), changed = r.changed, ctx = r.ctx },
+        let r = substSemLevel(ctx, inner, target, rep, memo) in
+        {
+          level = SemLevelSucc(r.level),
+          changed = r.changed,
+          ctx = r.ctx,
+          memo = r.memo
+        },
       @SemLevelMax(l, r) =>
-        let r1 = substSemLevel(ctx, l, target, rep) in
-        let r2 = substSemLevel(r1.ctx, r, target, rep) in
+        let r1 = substSemLevel(ctx, l, target, rep, memo) in
+        let r2 = substSemLevel(r1.ctx, r, target, rep, r1.memo) in
         {
           level = SemLevelMax(r1.level, r2.level),
           changed = r1.changed || r2.changed,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         },
       @SemLevelNeutral(v) =>
-        let r = substSemTracked(ctx, v, target, rep) in
+        let r = substSemTracked(ctx, v, target, rep, memo) in
         {
           level = if r.changed then semValueToLevel(r.value) else lvl,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         }
     }
 
-  substSemSpine: (EvalCtx, SemSpine, Int, SemVal) -> {
+  substSemSpine: (EvalCtx, SemSpine, Int, SemVal, SubstMemo) -> {
     spine: SemSpine,
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemSpine <- (ctx, spine, target, rep) =>
+  substSemSpine <- (ctx, spine, target, rep, memo) =>
     match (spine) {
-      @[] => { spine = [], changed = False, ctx = ctx },
+      @[] => { spine = [], changed = False, ctx = ctx, memo = memo },
       @[frame, ...rest] =>
         let fRes: {
           frame: SemSpineFrame,
           changed: Bool,
-          ctx: EvalCtx
+          ctx: EvalCtx,
+          memo: SubstMemo
         } = match (frame) {
           @SpineApp(args) =>
-            let r = substSemList(ctx, args, target, rep) in
-            { frame = SpineApp(r.values), changed = r.changed, ctx = r.ctx },
+            let r = substSemList(ctx, args, target, rep, memo) in
+            {
+              frame = SpineApp(r.values),
+              changed = r.changed,
+              ctx = r.ctx,
+              memo = r.memo
+            },
           @SpineProj(key) => {
             frame = SpineProj(key),
             changed = False,
-            ctx = ctx
+            ctx = ctx,
+            memo = memo
           }
         } in
-        let tRes = substSemSpine(fRes.ctx, rest, target, rep) in
+        let tRes = substSemSpine(fRes.ctx, rest, target, rep, fRes.memo) in
         {
           spine = [fRes.frame, ...tRes.spine],
           changed = fRes.changed || tRes.changed,
-          ctx = tRes.ctx
+          ctx = tRes.ctx,
+          memo = tRes.memo
         }
     }
 
-  substSemRecordEntries: (EvalCtx, List(SemRecordEntry), Int, SemVal) -> {
+  substSemRecordEntries: (
+    EvalCtx,
+    List(SemRecordEntry),
+    Int,
+    SemVal,
+    SubstMemo
+  ) -> {
     entries: List(SemRecordEntry),
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemRecordEntries <- (ctx, entries, target, rep) =>
+  substSemRecordEntries <- (ctx, entries, target, rep, memo) =>
     match (entries) {
-      @[] => { entries = [], changed = False, ctx = ctx },
+      @[] => { entries = [], changed = False, ctx = ctx, memo = memo },
       @[e, ...rest] =>
-        let r1 = substSemTracked(ctx, e.value, target, rep) in
-        let r2 = substSemRecordEntries(r1.ctx, rest, target, rep) in
+        let r1 = substSemTracked(ctx, e.value, target, rep, memo) in
+        let r2 = substSemRecordEntries(r1.ctx, rest, target, rep, r1.memo) in
         {
           entries = [{ ...e, value = r1.value }, ...r2.entries],
           changed = r1.changed || r2.changed,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         }
     }
 
@@ -6192,7 +6692,7 @@ mutual {
   }
   tryReduceNeutralApp <- (ctx, val) =>
     match (val) {
-      @SemNeutral(@NeutralGlobal(id), spine, gOpt, _) =>
+      @SemNeutral(_, @NeutralGlobal(id), spine, gOpt, _) =>
         if listLenInt<SemSpineFrame>(spine) > 0 && allSpineApps(spine) then
           let workCtx: EvalCtx = match (gOpt) {
             @Some(g) => enterCapturedGlobals(ctx, g),
@@ -6239,56 +6739,61 @@ mutual {
       _ => { reduced = None, ctx = ctx }
     }
 
-  substSemStructure: (EvalCtx, SemVal, Int, SemVal) -> {
+  substSemStructure: (EvalCtx, SemVal, Int, SemVal, SubstMemo) -> {
     value: SemVal,
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemStructure <- (ctx, val, target, rep) =>
+  substSemStructure <- (ctx, val, target, rep, memo) =>
     match (val) {
       @SemUniverse(lvl, term, src, span) =>
-        let r = substSemLevel(ctx, lvl, target, rep) in
+        let r = substSemLevel(ctx, lvl, target, rep, memo) in
         {
           value = if r.changed then
             SemUniverse(r.level, term, src, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemPiGroup(term, env, g, src, span) =>
-        let r = substSemList(ctx, env, target, rep) in
+        let r = substSemList(ctx, env, target, rep, memo) in
         {
           value = if r.changed then
             SemPiGroup(term, r.values, g, src, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemRecordType(term, env, g, src, span) =>
-        let r = substSemList(ctx, env, target, rep) in
+        let r = substSemList(ctx, env, target, rep, memo) in
         {
           value = if r.changed then
             SemRecordType(term, r.values, g, src, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemChoiceType(term, env, g, nid, src, span) =>
-        let r = substSemList(ctx, env, target, rep) in
+        let r = substSemList(ctx, env, target, rep, memo) in
         {
           value = if r.changed then
             SemChoiceType(term, r.values, g, nid, src, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemNewtypeType(term, env, g, nid, under, src, span) =>
-        let r1 = substSemList(ctx, env, target, rep) in
-        let r2 = substSemTracked(r1.ctx, under, target, rep) in
+        let r1 = substSemList(ctx, env, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, under, target, rep, r1.memo) in
         let ch = r1.changed || r2.changed in
         {
           value = if ch then
@@ -6296,21 +6801,23 @@ mutual {
           else
             val,
           changed = ch,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         },
       @SemMultiplicityType(m, inner, term, src, span) =>
-        let r = substSemTracked(ctx, inner, target, rep) in
+        let r = substSemTracked(ctx, inner, target, rep, memo) in
         {
           value = if r.changed then
             SemMultiplicityType(m, r.value, term, src, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemConstructor(owner, ownerTerm, name, uid, args, term, span) =>
-        let r1 = substSemTracked(ctx, owner, target, rep) in
-        let r2 = substSemList(r1.ctx, args, target, rep) in
+        let r1 = substSemTracked(ctx, owner, target, rep, memo) in
+        let r2 = substSemList(r1.ctx, args, target, rep, r1.memo) in
         let ch = r1.changed || r2.changed in
         {
           value = if ch then
@@ -6326,11 +6833,12 @@ mutual {
           else
             val,
           changed = ch,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         },
       @SemBlockedCase(term, scr, env, g, span) =>
-        let sRes = substSemTracked(ctx, scr, target, rep) in
-        let eRes = substSemList(sRes.ctx, env, target, rep) in
+        let sRes = substSemTracked(ctx, scr, target, rep, memo) in
+        let eRes = substSemList(sRes.ctx, env, target, rep, sRes.memo) in
         let ch = sRes.changed || eRes.changed in
         match (sRes.value) {
           @SemConstructor(_, _, ctorName, ctorUid, ctorArgs, _, _) =>
@@ -6384,7 +6892,8 @@ mutual {
                           @Ok(r) => {
                             value = r.value,
                             changed = True,
-                            ctx = exitCapturedGlobals(eRes.ctx, r.ctx)
+                            ctx = exitCapturedGlobals(eRes.ctx, r.ctx),
+                            memo = eRes.memo
                           },
                           @Err(_) => {
                             value = SemBlockedCase(
@@ -6395,7 +6904,8 @@ mutual {
                               span
                             ),
                             changed = ch,
-                            ctx = exitCapturedGlobals(eRes.ctx, nextEnvRes.ctx)
+                            ctx = exitCapturedGlobals(eRes.ctx, nextEnvRes.ctx),
+                            memo = eRes.memo
                           }
                         },
                       @None => {
@@ -6407,7 +6917,8 @@ mutual {
                           span
                         ),
                         changed = ch,
-                        ctx = eRes.ctx
+                        ctx = eRes.ctx,
+                        memo = eRes.memo
                       }
                     },
                   @None => {
@@ -6419,13 +6930,15 @@ mutual {
                       span
                     ),
                     changed = ch,
-                    ctx = eRes.ctx
+                    ctx = eRes.ctx,
+                    memo = eRes.memo
                   }
                 },
               _ => {
                 value = SemBlockedCase(term, sRes.value, eRes.values, g, span),
                 changed = ch,
-                ctx = eRes.ctx
+                ctx = eRes.ctx,
+                memo = eRes.memo
               }
             },
           _ => {
@@ -6434,11 +6947,12 @@ mutual {
             else
               val,
             changed = ch,
-            ctx = eRes.ctx
+            ctx = eRes.ctx,
+            memo = eRes.memo
           }
         },
       @SemRecRef(recGroupId, entries, index, baseEnv, g, srcId, srcDef, span) =>
-        let r = substSemList(ctx, baseEnv, target, rep) in
+        let r = substSemList(ctx, baseEnv, target, rep, memo) in
         {
           value = if r.changed then
             SemRecRef(
@@ -6454,50 +6968,70 @@ mutual {
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
-      @SemLazy(body, env, g, name, srcId, srcDef, span) =>
-        let r = substSemList(ctx, env, target, rep) in
-        {
-          value = if r.changed then
-            SemLazy(body, r.values, g, name, srcId, srcDef, span)
-          else
-            val,
-          changed = r.changed,
-          ctx = r.ctx
-        },
+      @SemLazy(_, body, env, g, name, srcId, srcDef, span) =>
+        let r = substSemList(ctx, env, target, rep, memo) in
+        if r.changed then
+          let alloc = allocateLazyId(r.ctx) in
+          {
+            value = SemLazy(
+              alloc.id,
+              body,
+              r.values,
+              g,
+              name,
+              srcId,
+              srcDef,
+              span
+            ),
+            changed = True,
+            ctx = alloc.ctx,
+            memo = r.memo
+          }
+        else
+          { value = val, changed = False, ctx = r.ctx, memo = r.memo },
       @SemMeta(id, args, term, span) =>
-        let r = substSemList(ctx, args, target, rep) in
+        let r = substSemList(ctx, args, target, rep, memo) in
         {
           value = if r.changed then SemMeta(id, r.values, term, span) else val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemLamGroup(binders, body, env, g, src, span) =>
-        let r = substSemList(ctx, env, target, rep) in
+        let r = substSemList(ctx, env, target, rep, memo) in
         {
           value = if r.changed then
             SemLamGroup(binders, body, r.values, g, src, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
       @SemRecordValue(entries, term, span) =>
-        let r = substSemRecordEntries(ctx, entries, target, rep) in
+        let r = substSemRecordEntries(ctx, entries, target, rep, memo) in
         {
           value = if r.changed then
             SemRecordValue(r.entries, term, span)
           else
             val,
           changed = r.changed,
-          ctx = r.ctx
+          ctx = r.ctx,
+          memo = r.memo
         },
-      @SemLiteral(_, _) => { value = val, changed = False, ctx = ctx },
+      @SemLiteral(_, _) => {
+        value = val,
+        changed = False,
+        ctx = ctx,
+        memo = memo
+      },
       @SemEqualType(ty, l, r, term, src, span) =>
-        let r1 = substSemTracked(ctx, ty, target, rep) in
-        let r2 = substSemTracked(r1.ctx, l, target, rep) in
-        let r3 = substSemTracked(r2.ctx, r, target, rep) in
+        let r1 = substSemTracked(ctx, ty, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, l, target, rep, r1.memo) in
+        let r3 = substSemTracked(r2.ctx, r, target, rep, r2.memo) in
         let ch = r1.changed || r2.changed || r3.changed in
         {
           value = if ch then
@@ -6505,27 +7039,30 @@ mutual {
           else
             val,
           changed = ch,
-          ctx = r3.ctx
+          ctx = r3.ctx,
+          memo = r3.memo
         },
       @SemRefl(ty, v, term, span) =>
-        let r1 = substSemTracked(ctx, ty, target, rep) in
-        let r2 = substSemTracked(r1.ctx, v, target, rep) in
+        let r1 = substSemTracked(ctx, ty, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, v, target, rep, r1.memo) in
         let ch = r1.changed || r2.changed in
         {
           value = if ch then SemRefl(r1.value, r2.value, term, span) else val,
           changed = ch,
-          ctx = r2.ctx
+          ctx = r2.ctx,
+          memo = r2.memo
         },
       @SemBlockedRewrite(motive, pf, v, term, span) =>
-        let r1 = substSemTracked(ctx, motive, target, rep) in
-        let r2 = substSemTracked(r1.ctx, pf, target, rep) in
-        let r3 = substSemTracked(r2.ctx, v, target, rep) in
+        let r1 = substSemTracked(ctx, motive, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, pf, target, rep, r1.memo) in
+        let r3 = substSemTracked(r2.ctx, v, target, rep, r2.memo) in
         let ch = r1.changed || r2.changed || r3.changed in
         match (r2.value) {
           @SemRefl(_, _, _, _) => {
             value = r3.value,
             changed = True,
-            ctx = r3.ctx
+            ctx = r3.ctx,
+            memo = r3.memo
           },
           _ => {
             value = if ch then
@@ -6533,13 +7070,14 @@ mutual {
             else
               val,
             changed = ch,
-            ctx = r3.ctx
+            ctx = r3.ctx,
+            memo = r3.memo
           }
         },
       @SemAccType(types, rel, indices, term, src, span) =>
-        let r1 = substSemList(ctx, types, target, rep) in
-        let r2 = substSemTracked(r1.ctx, rel, target, rep) in
-        let r3 = substSemList(r2.ctx, indices, target, rep) in
+        let r1 = substSemList(ctx, types, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, rel, target, rep, r1.memo) in
+        let r3 = substSemList(r2.ctx, indices, target, rep, r2.memo) in
         let ch = r1.changed || r2.changed || r3.changed in
         {
           value = if ch then
@@ -6547,13 +7085,14 @@ mutual {
           else
             val,
           changed = ch,
-          ctx = r3.ctx
+          ctx = r3.ctx,
+          memo = r3.memo
         },
       @SemAccIntro(types, rel, indices, below, term, span) =>
-        let r1 = substSemList(ctx, types, target, rep) in
-        let r2 = substSemTracked(r1.ctx, rel, target, rep) in
-        let r3 = substSemList(r2.ctx, indices, target, rep) in
-        let r4 = substSemTracked(r3.ctx, below, target, rep) in
+        let r1 = substSemList(ctx, types, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, rel, target, rep, r1.memo) in
+        let r3 = substSemList(r2.ctx, indices, target, rep, r2.memo) in
+        let r4 = substSemTracked(r3.ctx, below, target, rep, r3.memo) in
         let ch = r1.changed || r2.changed || r3.changed || r4.changed in
         {
           value = if ch then
@@ -6561,18 +7100,24 @@ mutual {
           else
             val,
           changed = ch,
-          ctx = r4.ctx
+          ctx = r4.ctx,
+          memo = r4.memo
         },
       @SemBlockedWfRec(ev, step, indices, term, span) =>
-        let r1 = substSemTracked(ctx, ev, target, rep) in
-        let r2 = substSemTracked(r1.ctx, step, target, rep) in
-        let r3 = substSemList(r2.ctx, indices, target, rep) in
+        let r1 = substSemTracked(ctx, ev, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, step, target, rep, r1.memo) in
+        let r3 = substSemList(r2.ctx, indices, target, rep, r2.memo) in
         let ch = r1.changed || r2.changed || r3.changed in
         if !ch then
-          { value = val, changed = False, ctx = r3.ctx }
+          { value = val, changed = False, ctx = r3.ctx, memo = r3.memo }
         else
           match (evalWfRecValue(r3.ctx, r1.value, r2.value, r3.values, span)) {
-            @Ok(res) => { value = res.value, changed = True, ctx = res.ctx },
+            @Ok(res) => {
+              value = res.value,
+              changed = True,
+              ctx = res.ctx,
+              memo = r3.memo
+            },
             @Err(_) => {
               value = SemBlockedWfRec(
                 r1.value,
@@ -6582,24 +7127,36 @@ mutual {
                 span
               ),
               changed = True,
-              ctx = r3.ctx
+              ctx = r3.ctx,
+              memo = r3.memo
             }
           },
       @SemWfRecClosure(below, step, arity, types, relOpt, indices, span) =>
-        let r1 = substSemTracked(ctx, below, target, rep) in
-        let r2 = substSemTracked(r1.ctx, step, target, rep) in
-        let r3 = substSemList(r2.ctx, types, target, rep) in
+        let r1 = substSemTracked(ctx, below, target, rep, memo) in
+        let r2 = substSemTracked(r1.ctx, step, target, rep, r1.memo) in
+        let r3 = substSemList(r2.ctx, types, target, rep, r2.memo) in
         let r4: {
           rel: Maybe(SemVal),
           changed: Bool,
-          ctx: EvalCtx
+          ctx: EvalCtx,
+          memo: SubstMemo
         } = match (relOpt) {
-          @None => { rel = None, changed = False, ctx = r3.ctx },
+          @None => {
+            rel = None,
+            changed = False,
+            ctx = r3.ctx,
+            memo = r3.memo
+          },
           @Some(rel) =>
-            let rr = substSemTracked(r3.ctx, rel, target, rep) in
-            { rel = Some(rr.value), changed = rr.changed, ctx = rr.ctx }
+            let rr = substSemTracked(r3.ctx, rel, target, rep, r3.memo) in
+            {
+              rel = Some(rr.value),
+              changed = rr.changed,
+              ctx = rr.ctx,
+              memo = rr.memo
+            }
         } in
-        let r5 = substSemList(r4.ctx, indices, target, rep) in
+        let r5 = substSemList(r4.ctx, indices, target, rep, r4.memo) in
         let ch = r1.changed
           || r2.changed
           || r3.changed
@@ -6619,88 +7176,218 @@ mutual {
           else
             val,
           changed = ch,
-          ctx = r5.ctx
+          ctx = r5.ctx,
+          memo = r5.memo
         },
-      @SemNeutral(head, spine, g, _) =>
-        let spRes = substSemSpine(ctx, spine, target, rep) in
+      @SemNeutral(_, head, spine, g, _) =>
+        let spRes = substSemSpine(ctx, spine, target, rep, memo) in
         match (head) {
           @NeutralVar(lvl) =>
             if lvl == target then
               match (applyNeutralSpine(spRes.ctx, rep, spRes.spine)) {
-                @Ok(r) => { value = r.value, changed = True, ctx = r.ctx },
-                @Err(_) => { value = rep, changed = True, ctx = spRes.ctx }
+                @Ok(r) => {
+                  value = r.value,
+                  changed = True,
+                  ctx = r.ctx,
+                  memo = spRes.memo
+                },
+                @Err(_) => {
+                  value = rep,
+                  changed = True,
+                  ctx = spRes.ctx,
+                  memo = spRes.memo
+                }
               }
             else if spRes.changed then
+              let fr = makeSemNeutralFresh(
+                spRes.ctx,
+                head,
+                spRes.spine,
+                g,
+                []
+              ) in
               {
-                value = SemNeutral(head, spRes.spine, g, []),
+                value = fr.value,
                 changed = True,
-                ctx = spRes.ctx
+                ctx = fr.ctx,
+                memo = spRes.memo
               }
             else
-              { value = val, changed = False, ctx = spRes.ctx },
+              {
+                value = val,
+                changed = False,
+                ctx = spRes.ctx,
+                memo = spRes.memo
+              },
           @NeutralBlocked(inner) =>
-            let hRes = substSemTracked(spRes.ctx, inner, target, rep) in
+            let hRes = substSemTracked(
+              spRes.ctx,
+              inner,
+              target,
+              rep,
+              spRes.memo
+            ) in
             if hRes.changed then
               match (applyNeutralSpine(hRes.ctx, hRes.value, spRes.spine)) {
-                @Ok(r) => { value = r.value, changed = True, ctx = r.ctx },
-                @Err(_) => {
-                  value = SemNeutral(
+                @Ok(r) => {
+                  value = r.value,
+                  changed = True,
+                  ctx = r.ctx,
+                  memo = hRes.memo
+                },
+                @Err(_) =>
+                  let fr = makeSemNeutralFresh(
+                    hRes.ctx,
                     NeutralBlocked(hRes.value),
                     spRes.spine,
                     g,
                     []
-                  ),
-                  changed = True,
-                  ctx = hRes.ctx
-                }
+                  ) in
+                  {
+                    value = fr.value,
+                    changed = True,
+                    ctx = fr.ctx,
+                    memo = hRes.memo
+                  }
               }
             else if spRes.changed then
+              let fr = makeSemNeutralFresh(
+                hRes.ctx,
+                head,
+                spRes.spine,
+                g,
+                []
+              ) in
               {
-                value = SemNeutral(head, spRes.spine, g, []),
+                value = fr.value,
                 changed = True,
-                ctx = hRes.ctx
+                ctx = fr.ctx,
+                memo = hRes.memo
               }
             else
-              { value = val, changed = False, ctx = hRes.ctx },
+              {
+                value = val,
+                changed = False,
+                ctx = hRes.ctx,
+                memo = hRes.memo
+              },
           @NeutralGlobal(_) =>
             if !spRes.changed then
-              { value = val, changed = False, ctx = spRes.ctx }
+              {
+                value = val,
+                changed = False,
+                ctx = spRes.ctx,
+                memo = spRes.memo
+              }
             else
-              let neu = SemNeutral(head, spRes.spine, g, []) in
-              let red = tryReduceNeutralApp(spRes.ctx, neu) in
+              let fr = makeSemNeutralFresh(
+                spRes.ctx,
+                head,
+                spRes.spine,
+                g,
+                []
+              ) in
+              let red = tryReduceNeutralApp(fr.ctx, fr.value) in
               match (red.reduced) {
-                @Some(rv) => { value = rv, changed = True, ctx = red.ctx },
-                @None => { value = neu, changed = True, ctx = red.ctx }
+                @Some(rv) => {
+                  value = rv,
+                  changed = True,
+                  ctx = red.ctx,
+                  memo = spRes.memo
+                },
+                @None => {
+                  value = fr.value,
+                  changed = True,
+                  ctx = red.ctx,
+                  memo = spRes.memo
+                }
               }
         }
     }
 
-  substSemTracked: (EvalCtx, SemVal, Int, SemVal) -> {
+  substSemTrackedUncached: (EvalCtx, SemVal, Int, SemVal, SubstMemo) -> {
     value: SemVal,
     changed: Bool,
-    ctx: EvalCtx
+    ctx: EvalCtx,
+    memo: SubstMemo
   }
-  substSemTracked <- (ctx, val, target, rep) =>
+  substSemTrackedUncached <- (ctx, val, target, rep, memo) =>
     let origSrc = semTypeSource(val) in
-    let res = substSemStructure(ctx, val, target, rep) in
+    let res = substSemStructure(ctx, val, target, rep, memo) in
     match (origSrc) {
       @[] => res,
       _ =>
-        let sRes = substSemSources(res.ctx, origSrc, target, rep) in
+        let sRes = substSemSources(res.ctx, origSrc, target, rep, res.memo) in
         let ch = res.changed || sRes.changed in
-        {
-          value = if ch then
-            semTypeCopyWithSource(res.value, sRes.sources)
-          else
-            val,
-          changed = ch,
-          ctx = sRes.ctx
-        }
+        if ch then
+          let copied = semTypeCopyWithSource(res.value, sRes.sources) in
+          match (copied) {
+            @SemNeutral(0, h, sp, g, src) =>
+              let fr = makeSemNeutralFresh(sRes.ctx, h, sp, g, src) in
+              {
+                value = fr.value,
+                changed = True,
+                ctx = fr.ctx,
+                memo = sRes.memo
+              },
+            _ => {
+              value = copied,
+              changed = True,
+              ctx = sRes.ctx,
+              memo = sRes.memo
+            }
+          }
+        else
+          { value = val, changed = False, ctx = sRes.ctx, memo = sRes.memo }
+    }
+
+  substSemTracked: (EvalCtx, SemVal, Int, SemVal, SubstMemo) -> {
+    value: SemVal,
+    changed: Bool,
+    ctx: EvalCtx,
+    memo: SubstMemo
+  }
+  substSemTracked <- (ctx, val, target, rep, memo) =>
+    let keyOpt: Maybe(Int) = match (val) {
+      @SemLazy(lid, _, _, _, _, _, _, _) => if lid > 0 then Some(lid) else None,
+      @SemNeutral(nid, _, _, _, _) => if nid > 0 then Some(nid) else None,
+      _ => None
+    } in
+    match (keyOpt) {
+      @Some(key) =>
+        match (M.lookup<Int, SubstMemoEntry>(memo, key)) {
+          @Some(hit) => {
+            value = hit.value,
+            changed = hit.changed,
+            ctx = ctx,
+            memo = memo
+          },
+          @None =>
+            let res = substSemTrackedUncached(ctx, val, target, rep, memo) in
+            let nextMemo = M.insert<Int, SubstMemoEntry>(
+              res.memo,
+              key,
+              { value = res.value, changed = res.changed }
+            ) in
+            {
+              value = res.value,
+              changed = res.changed,
+              ctx = res.ctx,
+              memo = nextMemo
+            }
+        },
+      @None => substSemTrackedUncached(ctx, val, target, rep, memo)
     }
 
   substSem: (EvalCtx, SemVal, Int, SemVal) -> { value: SemVal, ctx: EvalCtx }
   substSem <- (ctx, val, target, rep) =>
-    let res = substSemTracked(ctx, val, target, rep) in
+    let res = substSemTracked(
+      ctx,
+      val,
+      target,
+      rep,
+      M.empty<Int, SubstMemoEntry>()
+    ) in
     { value = res.value, ctx = res.ctx }
 
   semNeutralVarLevel: (EvalCtx, SemVal) -> { level: Maybe(Int), ctx: EvalCtx }
@@ -6709,7 +7396,7 @@ mutual {
       @Err(_) => { level = None, ctx = ctx },
       @Ok(@{ val = value, ctx1 = ctx }) =>
         match (val) {
-          @SemNeutral(@NeutralVar(lvl), @[], _, _) => {
+          @SemNeutral(_, @NeutralVar(lvl), @[], _, _) => {
             level = Some(lvl),
             ctx = ctx1
           },
@@ -6777,7 +7464,7 @@ mutual {
       @Err(_) => { found = False, ctx = ctx },
       @Ok(@{ val = value, ctx1 = ctx }) =>
         match (val) {
-          @SemNeutral(head, spine, _, _) =>
+          @SemNeutral(_, head, spine, _, _) =>
             let hFound: { found: Bool, ctx: EvalCtx } = match (head) {
               @NeutralVar(lvl) => { found = lvl == level, ctx = ctx1 },
               @NeutralBlocked(inner) => semContainsLevel(ctx1, inner, level),
@@ -7402,7 +8089,7 @@ mutual {
       @Err(_) => { info = None, ctx = ctx },
       @Ok(@{ val = value, ctx1 = ctx }) =>
         match (val) {
-          @SemNeutral(@NeutralGlobal(fid), spine, _, _) =>
+          @SemNeutral(_, @NeutralGlobal(fid), spine, _, _) =>
             if listLenInt<SemSpineFrame>(spine) > 0 && allSpineApps(spine) then
               extractFamilyCaseSchemasForSpine(
                 ctx1,
@@ -7687,7 +8374,7 @@ mutual {
               @Err(_) => { info = None, spineArgs = [], ctx = ctx },
               @Ok(@{ stv = value, ctx1 = ctx }) =>
                 match (stv) {
-                  @SemNeutral(_, _, _, _) =>
+                  @SemNeutral(_, _, _, _, _) =>
                     let r = extractFamilyCaseSchemas(ctx1, stv) in
                     match (r.info) {
                       @Some(inf) => {
@@ -7794,7 +8481,7 @@ semPrimitiveTypeId: (EvalCtx, SemVal) -> { id: Maybe(String), ctx: EvalCtx }
 semPrimitiveTypeId = (ctx, val) =>
   let res = peelMultiplicityType(ctx, val) in
   let id = match (res.value) {
-    @SemNeutral(@NeutralGlobal(gid), @[], _, _) => Some(gid),
+    @SemNeutral(_, @NeutralGlobal(gid), @[], _, _) => Some(gid),
     _ => None
   } in
   { id = id, ctx = res.ctx }
@@ -7846,7 +8533,7 @@ neutralSpineArgumentDomains: (EvalCtx, SemVal, List(Pair(Int, SemVal))) -> {
 }
 neutralSpineArgumentDomains = (ctx, val, varTypes) =>
   match (val) {
-    @SemNeutral(head, spine, gOpt, _) =>
+    @SemNeutral(_, head, spine, gOpt, _) =>
       let headTy = neutralHeadType(ctx, head, gOpt, varTypes) in
       let doms = neutralSpineDomainsLoop(headTy.ctx, headTy.ty, spine) in
       let mapped = mapList<DomainFrame, Maybe(List(SemVal))>(
@@ -7948,27 +8635,39 @@ typeCompat = (ctx, actual0, expected0, varTypes) =>
       _ => { order = LevelNo, reason = eqRes.reason, ctx = ctx2 }
     }
 
-refineContextLoop: (EvalCtx, List(RefineEntry), Int, Int, Int, SemVal) -> {
-  entries: List(RefineEntry),
-  ctx: EvalCtx
-}
-refineContextLoop <- (ctx, entries, depth, index, targetLevel, rep) =>
+refineContextLoop: (
+  EvalCtx,
+  List(RefineEntry),
+  Int,
+  Int,
+  Int,
+  SemVal,
+  SubstMemo
+) -> { entries: List(RefineEntry), ctx: EvalCtx }
+refineContextLoop <- (ctx, entries, depth, index, targetLevel, rep, memo) =>
   match (entries) {
     @[] => { entries = [], ctx = ctx },
     @[entry, ...rest] =>
       let level = depth - 1 - index in
-      let tyRes = substSem(ctx, entry.type, targetLevel, rep) in
+      let tyRes = substSemTracked(ctx, entry.type, targetLevel, rep, memo) in
       let defRes: {
         def: Maybe(SemVal),
-        ctx: EvalCtx
+        ctx: EvalCtx,
+        memo: SubstMemo
       } = if level == targetLevel then
-        { def = Some(rep), ctx = tyRes.ctx }
+        { def = Some(rep), ctx = tyRes.ctx, memo = tyRes.memo }
       else
         match (entry.definition) {
-          @None => { def = None, ctx = tyRes.ctx },
+          @None => { def = None, ctx = tyRes.ctx, memo = tyRes.memo },
           @Some(d) =>
-            let dr = substSem(tyRes.ctx, d, targetLevel, rep) in
-            { def = Some(dr.value), ctx = dr.ctx }
+            let dr = substSemTracked(
+              tyRes.ctx,
+              d,
+              targetLevel,
+              rep,
+              tyRes.memo
+            ) in
+            { def = Some(dr.value), ctx = dr.ctx, memo = dr.memo }
         } in
       let updated: RefineEntry = {
         type = tyRes.value,
@@ -7980,7 +8679,8 @@ refineContextLoop <- (ctx, entries, depth, index, targetLevel, rep) =>
         depth,
         index + 1,
         targetLevel,
-        rep
+        rep,
+        defRes.memo
       ) in
       { entries = [updated, ...tail.entries], ctx = tail.ctx }
   }
@@ -7990,7 +8690,15 @@ refineContext: (EvalCtx, List(RefineEntry), Int, Int, SemVal) -> {
   ctx: EvalCtx
 }
 refineContext = (ctx, entries, depth, targetLevel, rep) =>
-  refineContextLoop(ctx, entries, depth, 0, targetLevel, rep)
+  refineContextLoop(
+    ctx,
+    entries,
+    depth,
+    0,
+    targetLevel,
+    rep,
+    M.empty<Int, SubstMemoEntry>()
+  )
 
 familyContextRefine: (
   EvalCtx,

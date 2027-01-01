@@ -703,7 +703,7 @@ elaborateSequenceInfer = (hooks, state, ctx, elements, tailOpt, span) =>
               Some({ id = sid, args = semChoiceSourceArgs(forcedTail) }),
             @None => None
           },
-        @SemNeutral(_, _, _, _) =>
+        @SemNeutral(_, _, _, _, _) =>
           neutralGlobalApplicationArguments(forcedTail),
         _ => None
       } in

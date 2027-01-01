@@ -26,6 +26,7 @@ M = import("std:map")
   CaseAlternative,
   RecEntry,
   CoreTerm,
+  GlobalEnv,
   listLenInt,
   listGetInt,
   makeBinder,
@@ -37,6 +38,8 @@ import impl "core/ast"
 @{
   SemVal,
   EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   makeSemNeutralVar,
   semEnvExtend,
   unwrapSemMultiplicity,
@@ -57,6 +60,7 @@ import impl "core/ast"
   kernelEnvForDepth,
   kernelEnvForContext,
   kernelEvaluateType,
+  kernelMakeLazyValue,
   kernelErasedType
 } = import("core/context")
 @{ inferCore } = import("core/check")
@@ -457,11 +461,12 @@ bindExpectedImplicitLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  SemVal,
+  CoreTerm,
+  List(SemVal),
+  GlobalEnv,
   List(Binder),
   List(PatParam),
   Int,
-  List(SemVal),
   List(Binder),
   Maybe(Span)
 ) -> ElabResult(BindImplicitOut)
@@ -469,11 +474,12 @@ bindExpectedImplicitLoop <- (
   hooks,
   state,
   cur,
-  expectedTy,
+  resTerm,
+  curEnv,
+  piGlobals,
   expBinders,
   surfaceParams,
   surfIdx,
-  priorVals,
   revBinders,
   span
 ) =>
@@ -488,11 +494,8 @@ bindExpectedImplicitLoop <- (
           span
         )
       else
-        let @Ok(resTy) = instantiatePiResult(
-          state.evalCtx,
-          expectedTy,
-          priorVals
-        )
+        let innerRes = enterCapturedGlobals(state.evalCtx, piGlobals) in
+        let @Ok(resTy) = evalCore(innerRes, resTerm, curEnv)
           else! @Err(e) => Err(e) in
         Ok({
           value = {
@@ -500,17 +503,18 @@ bindExpectedImplicitLoop <- (
             context = cur,
             resultType = resTy.value
           },
-          state = stateWithEvalCtx(state, resTy.ctx)
+          state = stateWithEvalCtx(
+            state,
+            exitCapturedGlobals(state.evalCtx, resTy.ctx)
+          )
         }),
     @[expBinder, ...restBinders] =>
       let curDepth = cur.depth in
-      let @Ok(domRes) = instantiatePiDomain(
-        state.evalCtx,
-        expectedTy,
-        priorVals
-      )
+      let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+      let @Ok(domRes) = evalCore(innerDom, expBinder.type, curEnv)
         else! @Err(e) => Err(e) in
-      let @Ok(domRb) = readbackValue(domRes.ctx, domRes.value, curDepth)
+      let domCtx = exitCapturedGlobals(state.evalCtx, domRes.ctx) in
+      let @Ok(domRb) = readbackValue(domCtx, domRes.value, curDepth)
         else! @Err(e) => Err(e) in
       let st1 = stateWithEvalCtx(state, domRb.ctx) in
       let isUser = match (expBinder.role) {
@@ -588,48 +592,31 @@ bindExpectedImplicitLoop <- (
       ) in
       let @Ok(nextCtxRes) = match (expBinder.role) {
         @Dictionary(ifaceId, argCores) =>
-          match (expectedTy) {
-            @SemPiGroup(_, piEnv, piGlobals, _, _) =>
-              let savedGlobals = nameRes.state.evalCtx.globals in
-              let evalEnv = semEnvExtend(piEnv, priorVals) in
-              let @Ok(argValsRes) = evalArgCoresLoop(
-                { ...nameRes.state.evalCtx, globals = piGlobals },
-                argCores,
-                evalEnv
-              )
-                else! @Err(e) => Err(e) in
-              let stRestored = stateWithEvalCtx(
-                nameRes.state,
-                { ...argValsRes.ctx, globals = savedGlobals }
-              ) in
-              Ok({
-                value = kernelExtendDict(
-                  cur,
-                  Some(nameRes.value),
-                  domRes.value,
-                  expBinder.multiplicity,
-                  expBinder.visibility,
-                  None,
-                  Some(ifaceId),
-                  argValsRes.values,
-                  bSpan
-                ),
-                state = stRestored
-              }),
-            _ =>
-              Ok({
-                value = kernelExtendLocal(
-                  cur,
-                  Some(nameRes.value),
-                  domRes.value,
-                  expBinder.multiplicity,
-                  expBinder.visibility,
-                  None,
-                  bSpan
-                ),
-                state = nameRes.state
-              })
-          },
+          let savedCtx = nameRes.state.evalCtx in
+          let @Ok(argValsRes) = evalArgCoresLoop(
+            enterCapturedGlobals(savedCtx, piGlobals),
+            argCores,
+            curEnv
+          )
+            else! @Err(e) => Err(e) in
+          let stRestored = stateWithEvalCtx(
+            nameRes.state,
+            exitCapturedGlobals(savedCtx, argValsRes.ctx)
+          ) in
+          Ok({
+            value = kernelExtendDict(
+              cur,
+              Some(nameRes.value),
+              domRes.value,
+              expBinder.multiplicity,
+              expBinder.visibility,
+              None,
+              Some(ifaceId),
+              argValsRes.values,
+              bSpan
+            ),
+            state = stRestored
+          }),
         _ =>
           Ok({
             value = kernelExtendLocal(
@@ -649,11 +636,12 @@ bindExpectedImplicitLoop <- (
         hooks,
         nextCtxRes.state,
         nextCtxRes.value,
-        expectedTy,
+        resTerm,
+        [makeSemNeutralVar(curDepth), ...curEnv],
+        piGlobals,
         restBinders,
         surfaceParams,
         nextSurfIdx,
-        appendList<SemVal>(priorVals, [makeSemNeutralVar(curDepth)]),
         [binder, ...revBinders],
         span
       )
@@ -675,40 +663,56 @@ bindExpectedImplicitBinders = (
   surfaceParams,
   span
 ) =>
-  let expBinders = semPiBindersOf(expectedTy) in
-  let userCount = foldl<Binder, Int>(
-    expBinders,
-    0,
-    (acc, b) =>
-      match (b.role) {
-        @NoneRole => acc + 1,
-        _ => acc
-      }
-  ) in
-  let surfCount = listLenInt<PatParam>(surfaceParams) in
-  if surfCount > 0 && surfCount != userCount then
-    elabFail<BindImplicitOut>(
-      state,
-      "binder-mismatch",
-      "lambda provides "
-        + show(surfCount)
-        + " implicit parameters, expected "
-        + show(userCount),
-      span
-    )
-  else
-    bindExpectedImplicitLoop(
-      hooks,
-      state,
-      ctx,
-      expectedTy,
-      expBinders,
-      surfaceParams,
-      0,
-      [],
-      [],
-      span
-    )
+  match (expectedTy) {
+    @SemPiGroup(
+      @PiGroup(expBinders, resTerm, _, _, _, _),
+      piEnv,
+      piGlobals,
+      _,
+      _
+    ) =>
+      let userCount = foldl<Binder, Int>(
+        expBinders,
+        0,
+        (acc, b) =>
+          match (b.role) {
+            @NoneRole => acc + 1,
+            _ => acc
+          }
+      ) in
+      let surfCount = listLenInt<PatParam>(surfaceParams) in
+      if surfCount > 0 && surfCount != userCount then
+        elabFail<BindImplicitOut>(
+          state,
+          "binder-mismatch",
+          "lambda provides "
+            + show(surfCount)
+            + " implicit parameters, expected "
+            + show(userCount),
+          span
+        )
+      else
+        bindExpectedImplicitLoop(
+          hooks,
+          state,
+          ctx,
+          resTerm,
+          piEnv,
+          piGlobals,
+          expBinders,
+          surfaceParams,
+          0,
+          [],
+          span
+        ),
+    _ =>
+      elabFail<BindImplicitOut>(
+        state,
+        "not-a-pi-group",
+        "expected SemPiGroup in bindExpectedImplicitBinders",
+        span
+      )
+  }
 
 handlerSurfaceBranchPatternsLoop: (List(SurfaceExpr), List(SurfacePattern)) ->
   Maybe(List(SurfacePattern))
@@ -866,7 +870,8 @@ validateBranchAritiesLoop <- (state, branches, paramCount) =>
 buildBranchParamBindersLoop: (
   ElabState,
   ElabCtx,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   List(Binder),
   Int,
   List(SemVal),
@@ -876,15 +881,17 @@ buildBranchParamBindersLoop: (
     ctx: ElabCtx,
     binders: List(Binder),
     domains: List(SemVal),
-    priors: List(SemVal)
+    priors: List(SemVal),
+    finalEnv: List(SemVal)
   })
 buildBranchParamBindersLoop <- (
   state,
   cur,
-  expectedTy,
+  curEnv,
+  piGlobals,
   expBinders,
   idx,
-  priors,
+  revPriors,
   revBinders,
   revDomains
 ) =>
@@ -895,15 +902,18 @@ buildBranchParamBindersLoop <- (
           ctx = cur,
           binders = reverse<Binder>(revBinders),
           domains = reverse<SemVal>(revDomains),
-          priors = priors
+          priors = reverse<SemVal>(revPriors),
+          finalEnv = curEnv
         },
         state = state
       }),
     @[eb, ...rest] =>
       let curDepth = cur.depth in
-      let @Ok(domRes) = instantiatePiDomain(state.evalCtx, expectedTy, priors)
+      let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+      let @Ok(domRes) = evalCore(innerDom, eb.type, curEnv)
         else! @Err(e) => Err(e) in
-      let @Ok(domRb) = readbackValue(domRes.ctx, domRes.value, curDepth)
+      let domCtx = exitCapturedGlobals(state.evalCtx, domRes.ctx) in
+      let @Ok(domRb) = readbackValue(domCtx, domRes.value, curDepth)
         else! @Err(e) => Err(e) in
       let effMult = if isSemUniverseCtrl(domRes.value)
         || eb.multiplicity == Erased then
@@ -928,13 +938,15 @@ buildBranchParamBindersLoop <- (
         None,
         eb.span
       ) in
+      let nv = makeSemNeutralVar(curDepth) in
       buildBranchParamBindersLoop(
         stateWithEvalCtx(state, domRb.ctx),
         nextCtx,
-        expectedTy,
+        [nv, ...curEnv],
+        piGlobals,
         rest,
         idx + 1,
-        appendList<SemVal>(priors, [makeSemNeutralVar(curDepth)]),
+        [nv, ...revPriors],
         [b, ...revBinders],
         [domRes.value, ...revDomains]
       )
@@ -2808,8 +2820,17 @@ mutual {
         state: ElabState
       } = match (elseOpt) {
         @None =>
-          let ev = safeEvaluateCore(exhRes.state, coreVal, ctx) in
-          { def = Some(ev.value), state = ev.state },
+          let lr = kernelMakeLazyValue(
+            exhRes.state.evalCtx,
+            ctx,
+            coreVal,
+            None,
+            Some(span)
+          ) in
+          {
+            def = Some(lr.value),
+            state = stateWithEvalCtx(exhRes.state, lr.ctx)
+          },
         @Some(_) => { def = None, state = exhRes.state }
       } in
       let extRes = extendContextWithSubjectAndPattern(
@@ -4203,7 +4224,13 @@ mutual {
       }
     else
       match (expectedTy) {
-        @SemPiGroup(_, _, _, _, _) =>
+        @SemPiGroup(
+          @PiGroup(expBinders, resTerm, _, _, _, _),
+          piEnv,
+          piGlobals,
+          _,
+          _
+        ) =>
           if listLenInt<SurfaceExpr>(branches) == 0 then
             elabFail<InferOut>(
               state,
@@ -4212,7 +4239,6 @@ mutual {
               span
             )
           else
-            let expBinders = semPiBindersOf(expectedTy) in
             let paramCount = listLenInt<Binder>(expBinders) in
             let @Ok(arOk) = validateBranchAritiesLoop(
               state,
@@ -4223,7 +4249,8 @@ mutual {
             let @Ok(pRes) = buildBranchParamBindersLoop(
               arOk.state,
               ctx,
-              expectedTy,
+              piEnv,
+              piGlobals,
               expBinders,
               0,
               [],
@@ -4231,12 +4258,16 @@ mutual {
               []
             )
               else! @Err(e) => Err(e) in
-            let @Ok(resTyRes) = instantiatePiResult(
+            let innerRes = enterCapturedGlobals(
               pRes.state.evalCtx,
-              expectedTy,
-              pRes.value.priors
-            )
+              piGlobals
+            ) in
+            let @Ok(resTyRaw) = evalCore(innerRes, resTerm, pRes.value.finalEnv)
               else! @Err(e) => Err(e) in
+            let resTyRes = {
+              value = resTyRaw.value,
+              ctx = exitCapturedGlobals(pRes.state.evalCtx, resTyRaw.ctx)
+            } in
             let paramCols = buildBranchParamColumnsLoop(
               pRes.value.domains,
               pRes.value.priors,

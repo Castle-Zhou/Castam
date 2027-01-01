@@ -8,6 +8,7 @@ M = import("std:map")
   CheckedProgram,
   listLenInt,
   lookupCoreDef,
+  setGlobalDef,
   registerCoreDef,
   coreTermHasMeta
 } = import("core/ast")
@@ -17,6 +18,8 @@ import impl "core/ast"
   EvalOut,
   makeEvalCtx,
   evalCtxWithGlobals,
+  evalCtxRestoreGlobalsKeepMcCache,
+  evalCtxExtendWithNewGlobals,
   evalCtxRegisterDef
 } = import("core/value")
 @{ evalCore } = import("core/nbe")
@@ -184,7 +187,11 @@ checkCoreDefinition = (ctx, def) =>
             Some(inferCore)
           )
             else! @Err(e) => Err(e) in
-          Ok({ value = def, ctx = evalCtxWithGlobals(ctx5, ctx.globals) })
+          let outCtx = if def.kind == DefRecursiveFunction then
+            evalCtxRestoreGlobalsKeepMcCache(ctx5, ctx.globals)
+          else
+            evalCtxWithGlobals(ctx5, ctx.globals) in
+          Ok({ value = def, ctx = outCtx })
       }
 
 validateMutualDefsLoop: (GlobalEnv, List(CoreDef), M.Map(String, Bool)) ->
@@ -269,7 +276,7 @@ checkMutualSigsLoop <- (ctx, pureTypeIds, defs) =>
 
 promoteMutualDef: (EvalCtx, CoreDef) -> EvalCtx
 promoteMutualDef = (ctx, def) =>
-  evalCtxWithGlobals(ctx, M.insert<String, CoreDef>(ctx.globals, def.id, def))
+  evalCtxWithGlobals(ctx, setGlobalDef(ctx.globals, def))
 
 checkMutualTypeSccBodiesLoop: (EvalCtx, List(String), List(CoreDef)) ->
   EvalOut(Unit)
@@ -486,7 +493,11 @@ checkCoreMutualDefinitions = (ctx, defs) =>
         else! @Err(e) => Err(e) in
       let @Ok(@{ ctx4 = ctx }) = checkMutualMultiplicityLoop(ctx3, defs)
         else! @Err(e) => Err(e) in
-      Ok({ value = defs, ctx = evalCtxWithGlobals(ctx4, ctx.globals) })
+      let outCtx = match (typeDefs) {
+        @[] => evalCtxRestoreGlobalsKeepMcCache(ctx4, ctx.globals),
+        _ => evalCtxWithGlobals(ctx4, ctx.globals)
+      } in
+      Ok({ value = defs, ctx = outCtx })
   }
 
 takeMutualGroup: (String, List(CoreDef), List(CoreDef)) -> {
@@ -516,7 +527,7 @@ registerCheckedList <- (ctx, defs, revChecked) =>
       let @Ok(nextEnv) = registerCoreDef(ctx.globals, def)
         else! @Err(e) => Err(e) in
       registerCheckedList(
-        evalCtxWithGlobals(ctx, nextEnv),
+        evalCtxExtendWithNewGlobals(ctx, nextEnv),
         rest,
         [def, ...revChecked]
       )
@@ -556,7 +567,7 @@ checkProgramDefsLoop <- (ctx, defs, revAcc) =>
             let @Ok(nextEnv) = registerCoreDef(ctx1.globals, checkedDef)
               else! @Err(e) => Err(e) in
             checkProgramDefsLoop(
-              evalCtxWithGlobals(ctx1, nextEnv),
+              evalCtxExtendWithNewGlobals(ctx1, nextEnv),
               tail,
               [checkedDef, ...revAcc]
             )

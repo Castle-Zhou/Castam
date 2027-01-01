@@ -27,6 +27,7 @@ Strings = import("std:string")
   CaseAlternative,
   RecEntry,
   CoreTerm,
+  GlobalEnv,
   listLenInt,
   listGetInt,
   makeBinder,
@@ -40,6 +41,8 @@ import impl "core/ast"
   SemVal,
   EvalCtx,
   MetaEntry,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   makeSemNeutralVar,
   semEnvExtend,
   unwrapSemMultiplicity,
@@ -242,19 +245,27 @@ evalArgCoresExprLoop <- (ctx, args, env) =>
       Ok({ values = [r.value, ...tail.values], ctx = tail.ctx })
   }
 
-elaborateImplicitBinderMeta: (
+elaborateImplicitBinderMetaInEnv: (
   ElabState,
   ElabCtx,
-  SemVal,
-  Binder,
   List(SemVal),
+  GlobalEnv,
+  Binder,
   Maybe(Span)
 ) -> ElabResult({ core: CoreTerm, value: SemVal })
-elaborateImplicitBinderMeta = (state, ctx, curType, binder, priorVals, span) =>
-  let @Ok(domRes) = instantiatePiDomain(state.evalCtx, curType, priorVals)
+elaborateImplicitBinderMetaInEnv = (
+  state,
+  ctx,
+  curEnv,
+  piGlobals,
+  binder,
+  span
+) =>
+  let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+  let @Ok(domRes) = evalCore(innerDom, binder.type, curEnv)
     else! @Err(e) => Err(e) in
   let @Ok(fm) = freshMeta(
-    stateWithEvalCtx(state, domRes.ctx),
+    stateWithEvalCtx(state, exitCapturedGlobals(state.evalCtx, domRes.ctx)),
     domRes.value,
     ctx,
     span,
@@ -264,36 +275,31 @@ elaborateImplicitBinderMeta = (state, ctx, curType, binder, priorVals, span) =>
   let metaVal = metaSemanticValue(fm.id, span) in
   let @Ok(stFinal) = match (binder.role) {
     @Dictionary(ifaceId, argCores) =>
-      match (curType) {
-        @SemPiGroup(_, piEnv, piGlobals, _, _) =>
-          let savedG = fm.state.evalCtx.globals in
-          let env = semEnvExtend(piEnv, priorVals) in
-          let @Ok(argValsRes) = evalArgCoresExprLoop(
-            { ...fm.state.evalCtx, globals = piGlobals },
-            argCores,
-            env
+      let savedCtx = fm.state.evalCtx in
+      let @Ok(argValsRes) = evalArgCoresExprLoop(
+        enterCapturedGlobals(savedCtx, piGlobals),
+        argCores,
+        curEnv
+      )
+        else! @Err(e) => Err(e) in
+      let stRestored = stateWithEvalCtx(
+        fm.state,
+        exitCapturedGlobals(savedCtx, argValsRes.ctx)
+      ) in
+      Ok(
+        addElabConstraint(
+          stRestored,
+          DictConstraint(
+            ifaceId,
+            argValsRes.values,
+            ctx,
+            ctx.depth,
+            fm.id,
+            span,
+            OriginImplicitArg
           )
-            else! @Err(e) => Err(e) in
-          let stRestored = stateWithEvalCtx(
-            fm.state,
-            { ...argValsRes.ctx, globals = savedG }
-          ) in
-          Ok(
-            addElabConstraint(
-              stRestored,
-              DictConstraint(
-                ifaceId,
-                argValsRes.values,
-                ctx,
-                ctx.depth,
-                fm.id,
-                span,
-                OriginImplicitArg
-              )
-            )
-          ),
-        _ => Ok(fm.state)
-      },
+        )
+      ),
     @Proof =>
       Ok(
         addElabConstraint(
@@ -316,6 +322,34 @@ elaborateImplicitBinderMeta = (state, ctx, curType, binder, priorVals, span) =>
   }
     else! @Err(e) => Err(e) in
   Ok({ value = { core = fm.core, value = metaVal }, state = stFinal })
+
+elaborateImplicitBinderMeta: (
+  ElabState,
+  ElabCtx,
+  SemVal,
+  Binder,
+  List(SemVal),
+  Maybe(Span)
+) -> ElabResult({ core: CoreTerm, value: SemVal })
+elaborateImplicitBinderMeta = (state, ctx, curType, binder, priorVals, span) =>
+  match (curType) {
+    @SemPiGroup(_, piEnv, piGlobals, _, _) =>
+      elaborateImplicitBinderMetaInEnv(
+        state,
+        ctx,
+        semEnvExtend(piEnv, priorVals),
+        piGlobals,
+        binder,
+        span
+      ),
+    _ =>
+      elabFail<{ core: CoreTerm, value: SemVal }>(
+        state,
+        "not-a-pi-group",
+        "expected SemPiGroup in elaborateImplicitBinderMeta",
+        span
+      )
+  }
 
 surfaceSpecialNameFreeP: (ElabState, ElabCtx, String) -> Bool
 surfaceSpecialNameFreeP = (state, ctx, name) =>
@@ -1413,6 +1447,66 @@ elaborateRewriteInfer = (hooks, state, ctx, proofSurf, valSurf, span) =>
       )
   }
 
+collectPiDomainsEnvLoop: (
+  EvalCtx,
+  List(Binder),
+  List(SemVal),
+  GlobalEnv,
+  Int,
+  Int,
+  Int,
+  List(SemVal),
+  List(SemVal)
+) -> Result(
+    { domains: List(SemVal), probes: List(SemVal), ctx: EvalCtx },
+    Diagnostic
+  )
+collectPiDomainsEnvLoop <- (
+  ctx,
+  piBinders,
+  curEnv,
+  piGlobals,
+  i,
+  arity,
+  depth,
+  revProbes,
+  revDoms
+) =>
+  if i >= arity then
+    Ok({
+      domains = reverse<SemVal>(revDoms),
+      probes = reverse<SemVal>(revProbes),
+      ctx = ctx
+    })
+  else
+    match (piBinders) {
+      @[] =>
+        Err({
+          phase = PhaseElab,
+          code = "pi-domain-out-of-range",
+          message = "no remaining PiGroup binder domain to instantiate",
+          span = None,
+          path = None
+        }),
+      @[b, ...restB] =>
+        let innerDom = enterCapturedGlobals(ctx, piGlobals) in
+        let @Ok(dom) = evalCore(innerDom, b.type, curEnv)
+          else! @Err(e) => Err(e) in
+        let ctxRestored = exitCapturedGlobals(ctx, dom.ctx) in
+        let nv = makeSemNeutralVar(depth + i) in
+        collectPiDomainsEnvLoop(
+          ctxRestored,
+          restB,
+          [nv, ...curEnv],
+          piGlobals,
+          i + 1,
+          arity,
+          depth,
+          [nv, ...revProbes],
+          [dom.value, ...revDoms]
+        )
+    }
+
 collectPiDomainsLoop: (
   EvalCtx,
   SemVal,
@@ -1425,21 +1519,29 @@ collectPiDomainsLoop: (
     { domains: List(SemVal), probes: List(SemVal), ctx: EvalCtx },
     Diagnostic
   )
-collectPiDomainsLoop <- (ctx, piVal, i, arity, depth, priors, revDoms) =>
-  if i >= arity then
-    Ok({ domains = reverse<SemVal>(revDoms), probes = priors, ctx = ctx })
-  else
-    let @Ok(dom) = instantiatePiDomain(ctx, piVal, priors)
-      else! @Err(e) => Err(e) in
-    collectPiDomainsLoop(
-      dom.ctx,
-      piVal,
-      i + 1,
-      arity,
-      depth,
-      appendList<SemVal>(priors, [makeSemNeutralVar(depth + i)]),
-      [dom.value, ...revDoms]
-    )
+collectPiDomainsLoop = (ctx, piVal, i, arity, depth, _priors, revDoms) =>
+  match (piVal) {
+    @SemPiGroup(@PiGroup(bs, _, _, _, _, _), piEnv, piGlobals, _, _) =>
+      collectPiDomainsEnvLoop(
+        ctx,
+        bs,
+        piEnv,
+        piGlobals,
+        i,
+        arity,
+        depth,
+        [],
+        revDoms
+      ),
+    _ =>
+      Err({
+        phase = PhaseElab,
+        code = "not-a-pi-group",
+        message = "expected SemPiGroup in collectPiDomainsLoop",
+        span = None,
+        path = None
+      })
+  }
 
 elaborateSurfaceTypeListLoop: (
   ElabHooks,
@@ -1733,6 +1835,68 @@ makeReverseIndexVarsLoop <- (i, arity, span) =>
   else
     [Var(arity - 1 - i, span), ...makeReverseIndexVarsLoop(i + 1, arity, span)]
 
+checkWfExpectedDomainsEnvLoop: (
+  ElabState,
+  List(Binder),
+  List(SemVal),
+  GlobalEnv,
+  List(SemVal),
+  Int,
+  Int,
+  List(SemVal),
+  Span
+) -> ElabResult(List(SemVal))
+checkWfExpectedDomainsEnvLoop <- (
+  state,
+  piBinders,
+  curEnv,
+  piGlobals,
+  domains,
+  i,
+  depth,
+  revExpDoms,
+  span
+) =>
+  match (domains) {
+    @[] => Ok({ value = reverse<SemVal>(revExpDoms), state = state }),
+    @[dom, ...rest] =>
+      match (piBinders) {
+        @[] =>
+          elabFail<List(SemVal)>(
+            state,
+            "pi-domain-out-of-range",
+            "no remaining PiGroup binder domain to instantiate",
+            Some(span)
+          ),
+        @[b, ...restB] =>
+          let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+          let @Ok(expDom) = evalCore(innerDom, b.type, curEnv)
+            else! @Err(e) => Err(e) in
+          let domCtx = exitCapturedGlobals(state.evalCtx, expDom.ctx) in
+          let conv = convertType(domCtx, dom, expDom.value, []) in
+          let st1 = stateWithEvalCtx(state, conv.ctx) in
+          if !conv.ok then
+            elabFail<List(SemVal)>(
+              st1,
+              "type-mismatch",
+              "wfRec expected result domain does not match indexed type",
+              Some(span)
+            )
+          else
+            checkWfExpectedDomainsEnvLoop(
+              st1,
+              restB,
+              [makeSemNeutralVar(depth + i), ...curEnv],
+              piGlobals,
+              rest,
+              i + 1,
+              depth,
+              [expDom.value, ...revExpDoms],
+              span
+            )
+      }
+  }
+
 checkWfExpectedDomainsLoop: (
   ElabState,
   SemVal,
@@ -1743,41 +1907,36 @@ checkWfExpectedDomainsLoop: (
   List(SemVal),
   Span
 ) -> ElabResult(List(SemVal))
-checkWfExpectedDomainsLoop <- (
+checkWfExpectedDomainsLoop = (
   state,
   forcedExp,
   domains,
   i,
   depth,
-  expProbes,
+  _expProbes,
   revExpDoms,
   span
 ) =>
-  match (domains) {
-    @[] => Ok({ value = reverse<SemVal>(revExpDoms), state = state }),
-    @[dom, ...rest] =>
-      let @Ok(expDom) = instantiatePiDomain(state.evalCtx, forcedExp, expProbes)
-        else! @Err(e) => Err(e) in
-      let conv = convertType(expDom.ctx, dom, expDom.value, []) in
-      let st1 = stateWithEvalCtx(state, conv.ctx) in
-      if !conv.ok then
-        elabFail<List(SemVal)>(
-          st1,
-          "type-mismatch",
-          "wfRec expected result domain does not match indexed type",
-          Some(span)
-        )
-      else
-        checkWfExpectedDomainsLoop(
-          st1,
-          forcedExp,
-          rest,
-          i + 1,
-          depth,
-          appendList<SemVal>(expProbes, [makeSemNeutralVar(depth + i)]),
-          [expDom.value, ...revExpDoms],
-          span
-        )
+  match (forcedExp) {
+    @SemPiGroup(@PiGroup(bs, _, _, _, _, _), piEnv, piGlobals, _, _) =>
+      checkWfExpectedDomainsEnvLoop(
+        state,
+        bs,
+        piEnv,
+        piGlobals,
+        domains,
+        i,
+        depth,
+        revExpDoms,
+        span
+      ),
+    _ =>
+      elabFail<List(SemVal)>(
+        state,
+        "not-a-pi-group",
+        "expected SemPiGroup in checkWfExpectedDomainsLoop",
+        Some(span)
+      )
   }
 
 elaborateWfRecCheck: (
@@ -2803,11 +2962,10 @@ elaborateRecordCheckSeqLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  ElabCtx,
-  SemVal,
-  List(RecSeqFieldInput),
-  Int,
   List(SemVal),
+  GlobalEnv,
+  List(SemVal),
+  List(RecSeqFieldInput),
   List({ name: String, binder: Binder, value: CoreTerm, span: Maybe(Span) }),
   Span
 ) -> ElabResult(
@@ -2816,12 +2974,11 @@ elaborateRecordCheckSeqLoop: (
 elaborateRecordCheckSeqLoop <- (
   hooks,
   state,
-  baseCtx,
   cur,
-  expectedTy,
+  curRecEnv,
+  recGlobals,
+  curValEnv,
   inputs,
-  idx,
-  priors,
   revSpecs,
   span
 ) =>
@@ -2834,15 +2991,12 @@ elaborateRecordCheckSeqLoop <- (
         state = state
       }),
     @[inp, ...rest] =>
-      let @Ok(domRes) = instantiateRecordFieldType(
-        state.evalCtx,
-        expectedTy,
-        idx,
-        priors
-      )
+      let innerDom = enterCapturedGlobals(state.evalCtx, recGlobals) in
+      let @Ok(domRes) = evalCore(innerDom, inp.field.type, curRecEnv)
         else! @Err(e) => Err(e) in
+      let domCtx = exitCapturedGlobals(state.evalCtx, domRes.ctx) in
       let curDepth = cur.depth in
-      let @Ok(tyRb) = readbackValue(domRes.ctx, domRes.value, curDepth)
+      let @Ok(tyRb) = readbackValue(domCtx, domRes.value, curDepth)
         else! @Err(e) => Err(e) in
       let st1 = stateWithEvalCtx(state, tyRb.ctx) in
       let fMult = if inp.field.multiplicity == Erased
@@ -2909,7 +3063,7 @@ elaborateRecordCheckSeqLoop <- (
       let priorRes = safeEvaluateCoreInEnv(
         valCoreRes.state,
         valCoreRes.value,
-        semEnvExtend(kernelEnvForContext(baseCtx), priors)
+        curValEnv
       ) in
       let nextCtx = kernelExtendLocal(
         cur,
@@ -2923,12 +3077,11 @@ elaborateRecordCheckSeqLoop <- (
       elaborateRecordCheckSeqLoop(
         hooks,
         priorRes.state,
-        baseCtx,
         nextCtx,
-        expectedTy,
+        [priorRes.value, ...curRecEnv],
+        recGlobals,
+        [priorRes.value, ...curValEnv],
         rest,
-        idx + 1,
-        appendList<SemVal>(priors, [priorRes.value]),
         [
           {
             name = inp.field.name,
@@ -2958,30 +3111,42 @@ elaborateRecordValueCheckSequential = (
   inputs,
   span
 ) =>
-  let @Ok(specsRes) = elaborateRecordCheckSeqLoop(
-    hooks,
-    state,
-    ctx,
-    ctx,
-    expectedTy,
-    inputs,
-    0,
-    [],
-    [],
-    span
-  )
-    else! @Err(e) => Err(e) in
-  let specs = specsRes.value in
-  let count = listLenInt<
-    { name: String, binder: Binder, value: CoreTerm, span: Maybe(Span) }
-  >(specs) in
-  let entries = buildRecordEntriesFromSpecsLoop(specs, count, 0) in
-  let recCore = RecordValue(entries, Some(span)) in
-  let letSpecs = mapList<
-    { name: String, binder: Binder, value: CoreTerm, span: Maybe(Span) },
-    LetWrapSpec
-  >(specs, s => { binder = s.binder, value = s.value, span = s.span }) in
-  Ok({ value = wrapRecordValueLets(letSpecs, recCore), state = specsRes.state })
+  match (expectedTy) {
+    @SemRecordType(_, recEnv, recGlobals, _, _) =>
+      let @Ok(specsRes) = elaborateRecordCheckSeqLoop(
+        hooks,
+        state,
+        ctx,
+        recEnv,
+        recGlobals,
+        kernelEnvForContext(ctx),
+        inputs,
+        [],
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let specs = specsRes.value in
+      let count = listLenInt<
+        { name: String, binder: Binder, value: CoreTerm, span: Maybe(Span) }
+      >(specs) in
+      let entries = buildRecordEntriesFromSpecsLoop(specs, count, 0) in
+      let recCore = RecordValue(entries, Some(span)) in
+      let letSpecs = mapList<
+        { name: String, binder: Binder, value: CoreTerm, span: Maybe(Span) },
+        LetWrapSpec
+      >(specs, s => { binder = s.binder, value = s.value, span = s.span }) in
+      Ok({
+        value = wrapRecordValueLets(letSpecs, recCore),
+        state = specsRes.state
+      }),
+    _ =>
+      elabFail<CoreTerm>(
+        state,
+        "not-a-record-type",
+        "expected SemRecordType in elaborateRecordValueCheckSequential",
+        Some(span)
+      )
+  }
 
 validateRecordCheckNamesLoop: (
   ElabState,
@@ -3332,30 +3497,30 @@ elaborateImplicitAppGroupLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   List(Binder),
   List(SurfaceExpr),
   Int,
   Int,
-  List(SemVal),
   List(CoreTerm),
   Span
 ) -> ElabResult({
     argIdx: Int,
     totalUserBinders: Int,
-    priorVals: List(SemVal),
+    finalEnv: List(SemVal),
     coreArgs: List(CoreTerm)
   })
 elaborateImplicitAppGroupLoop <- (
   hooks,
   state,
   ctx,
-  curTy,
+  curEnv,
+  piGlobals,
   binders,
   surfArgs,
   argIdx,
   totalUser,
-  priors,
   revArgs,
   span
 ) =>
@@ -3365,15 +3530,12 @@ elaborateImplicitAppGroupLoop <- (
         value = {
           argIdx = argIdx,
           totalUserBinders = totalUser,
-          priorVals = priors,
+          finalEnv = curEnv,
           coreArgs = reverse<CoreTerm>(revArgs)
         },
         state = state
       }),
     @[b, ...rest] =>
-      let @Ok(domRes) = instantiatePiDomain(state.evalCtx, curTy, priors)
-        else! @Err(e) => Err(e) in
-      let st1 = stateWithEvalCtx(state, domRes.ctx) in
       let isUser = match (b.role) {
         @NoneRole => True,
         _ => False
@@ -3382,6 +3544,13 @@ elaborateImplicitAppGroupLoop <- (
       if isUser && argIdx < listLenInt<SurfaceExpr>(surfArgs) then
         match (listGetInt<SurfaceExpr>(surfArgs, argIdx)) {
           @Some(argSurf) =>
+            let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+            let @Ok(domRes) = evalCore(innerDom, b.type, curEnv)
+              else! @Err(e) => Err(e) in
+            let st1 = stateWithEvalCtx(
+              state,
+              exitCapturedGlobals(state.evalCtx, domRes.ctx)
+            ) in
             let @Ok(cArg) = hooks.elaborateCheck(
               st1,
               ctx,
@@ -3395,22 +3564,22 @@ elaborateImplicitAppGroupLoop <- (
               hooks,
               ev.state,
               ctx,
-              curTy,
+              [ev.value, ...curEnv],
+              piGlobals,
               rest,
               surfArgs,
               argIdx + 1,
               nextTotal,
-              appendList<SemVal>(priors, [ev.value]),
               [cArg.value, ...revArgs],
               span
             ),
           @None =>
-            let @Ok(mRes) = elaborateImplicitBinderMeta(
-              st1,
+            let @Ok(mRes) = elaborateImplicitBinderMetaInEnv(
+              state,
               ctx,
-              curTy,
+              curEnv,
+              piGlobals,
               b,
-              priors,
               Some(span)
             )
               else! @Err(e) => Err(e) in
@@ -3418,23 +3587,23 @@ elaborateImplicitAppGroupLoop <- (
               hooks,
               mRes.state,
               ctx,
-              curTy,
+              [mRes.value.value, ...curEnv],
+              piGlobals,
               rest,
               surfArgs,
               argIdx,
               nextTotal,
-              appendList<SemVal>(priors, [mRes.value.value]),
               [mRes.value.core, ...revArgs],
               span
             )
         }
       else
-        let @Ok(mRes) = elaborateImplicitBinderMeta(
-          st1,
+        let @Ok(mRes) = elaborateImplicitBinderMetaInEnv(
+          state,
           ctx,
-          curTy,
+          curEnv,
+          piGlobals,
           b,
-          priors,
           Some(span)
         )
           else! @Err(e) => Err(e) in
@@ -3442,12 +3611,12 @@ elaborateImplicitAppGroupLoop <- (
           hooks,
           mRes.state,
           ctx,
-          curTy,
+          [mRes.value.value, ...curEnv],
+          piGlobals,
           rest,
           surfArgs,
           argIdx,
           nextTotal,
-          appendList<SemVal>(priors, [mRes.value.value]),
           [mRes.value.core, ...revArgs],
           span
         )
@@ -3491,38 +3660,47 @@ elaborateImplicitAppLoop <- (
     else
       Ok({ value = { core = curCore, type = f.value }, state = st1 })
   else
-    let bs = semPiBindersExpr(f.value) in
-    let @Ok(grp) = elaborateImplicitAppGroupLoop(
-      hooks,
-      st1,
-      ctx,
-      f.value,
-      bs,
-      surfArgs,
-      argIdx,
-      totalUser,
-      [],
-      [],
-      span
-    )
-      else! @Err(e) => Err(e) in
-    let @Ok(resTy) = instantiatePiResult(
-      grp.state.evalCtx,
-      f.value,
-      grp.value.priorVals
-    )
-      else! @Err(e) => Err(e) in
-    elaborateImplicitAppLoop(
-      hooks,
-      stateWithEvalCtx(grp.state, resTy.ctx),
-      ctx,
-      AppGroup(curCore, grp.value.coreArgs, Some(span)),
-      resTy.value,
-      surfArgs,
-      grp.value.argIdx,
-      grp.value.totalUserBinders,
-      span
-    )
+    match (f.value) {
+      @SemPiGroup(@PiGroup(bs, resTerm, _, _, _, _), piEnv, piGlobals, _, _) =>
+        let @Ok(grp) = elaborateImplicitAppGroupLoop(
+          hooks,
+          st1,
+          ctx,
+          piEnv,
+          piGlobals,
+          bs,
+          surfArgs,
+          argIdx,
+          totalUser,
+          [],
+          span
+        )
+          else! @Err(e) => Err(e) in
+        let innerRes = enterCapturedGlobals(grp.state.evalCtx, piGlobals) in
+        let @Ok(resTy) = evalCore(innerRes, resTerm, grp.value.finalEnv)
+          else! @Err(e) => Err(e) in
+        elaborateImplicitAppLoop(
+          hooks,
+          stateWithEvalCtx(
+            grp.state,
+            exitCapturedGlobals(grp.state.evalCtx, resTy.ctx)
+          ),
+          ctx,
+          AppGroup(curCore, grp.value.coreArgs, Some(span)),
+          resTy.value,
+          surfArgs,
+          grp.value.argIdx,
+          grp.value.totalUserBinders,
+          span
+        ),
+      _ =>
+        elabFail<InferOut>(
+          st1,
+          "not-a-pi-group",
+          "expected SemPiGroup in elaborateImplicitAppLoop",
+          Some(span)
+        )
+    }
 
 elaborateImplicitApplicationInfer: (
   ElabHooks,
@@ -3864,18 +4042,18 @@ elaborateExplicitLambdaCheckParamsLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   List(PatParam),
   List(Binder),
   Int,
-  List(SemVal),
   List(Binder),
   List(LambdaLeadingSpec),
   Int,
   List(String)
 ) -> ElabResult({
     ctx: ElabCtx,
-    priors: List(SemVal),
+    finalEnv: List(SemVal),
     binders: List(Binder),
     leadingSpecs: List(LambdaLeadingSpec)
   })
@@ -3883,11 +4061,11 @@ elaborateExplicitLambdaCheckParamsLoop <- (
   hooks,
   state,
   cur,
-  expectedTy,
+  curEnv,
+  piGlobals,
   params,
   expBinders,
   idx,
-  priors,
   revBinders,
   leadingSpecs,
   leadingCount,
@@ -3898,7 +4076,7 @@ elaborateExplicitLambdaCheckParamsLoop <- (
       Ok({
         value = {
           ctx = cur,
-          priors = priors,
+          finalEnv = curEnv,
           binders = reverse<Binder>(revBinders),
           leadingSpecs = leadingSpecs
         },
@@ -3910,7 +4088,7 @@ elaborateExplicitLambdaCheckParamsLoop <- (
           Ok({
             value = {
               ctx = cur,
-              priors = priors,
+              finalEnv = curEnv,
               binders = reverse<Binder>(revBinders),
               leadingSpecs = leadingSpecs
             },
@@ -3918,13 +4096,11 @@ elaborateExplicitLambdaCheckParamsLoop <- (
           }),
         @[eb, ...ebRest] =>
           let curDepth = cur.depth in
-          let @Ok(domRes) = instantiatePiDomain(
-            state.evalCtx,
-            expectedTy,
-            priors
-          )
+          let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+          let @Ok(domRes) = evalCore(innerDom, eb.type, curEnv)
             else! @Err(e) => Err(e) in
-          let @Ok(domRb) = readbackValue(domRes.ctx, domRes.value, curDepth)
+          let domCtx = exitCapturedGlobals(state.evalCtx, domRes.ctx) in
+          let @Ok(domRb) = readbackValue(domCtx, domRes.value, curDepth)
             else! @Err(e) => Err(e) in
           let st1 = stateWithEvalCtx(state, domRb.ctx) in
           let @Ok(annRes) = match (param.annotation) {
@@ -4019,11 +4195,11 @@ elaborateExplicitLambdaCheckParamsLoop <- (
             hooks,
             seenRes.state,
             nextCtx,
-            expectedTy,
+            [makeSemNeutralVar(curDepth), ...curEnv],
+            piGlobals,
             pRest,
             ebRest,
             idx + 1,
-            appendList<SemVal>(priors, [makeSemNeutralVar(curDepth)]),
             [binder, ...revBinders],
             lsRes.specs,
             lsRes.count,
@@ -4038,7 +4214,7 @@ isIdentityNeutralEnvLoop <- (revEnv, lvl) =>
     @[] => True,
     @[val, ...rest] =>
       match (val) {
-        @SemNeutral(@NeutralVar(v), @[], _, _) =>
+        @SemNeutral(_, @NeutralVar(v), @[], _, _) =>
           v == lvl && isIdentityNeutralEnvLoop(rest, lvl + 1),
         _ => False
       }
@@ -4080,7 +4256,7 @@ elaborateExplicitLambdaCheck = (
       @SemPiGroup(
         @PiGroup(expBinders, resCore, _, resMult, _, _),
         piEnv,
-        _,
+        piGlobals,
         _,
         _
       ) =>
@@ -4101,23 +4277,24 @@ elaborateExplicitLambdaCheck = (
             hooks,
             state,
             ctx,
-            expectedTy,
+            piEnv,
+            piGlobals,
             params,
             expBinders,
             0,
-            [],
             [],
             [],
             0,
             []
           )
             else! @Err(e) => Err(e) in
-          let @Ok(resTy) = instantiatePiResult(
-            pRes.state.evalCtx,
-            expectedTy,
-            pRes.value.priors
-          )
+          let innerRes = enterCapturedGlobals(pRes.state.evalCtx, piGlobals) in
+          let @Ok(resTyRaw) = evalCore(innerRes, resCore, pRes.value.finalEnv)
             else! @Err(e) => Err(e) in
+          let resTy = {
+            value = resTyRaw.value,
+            ctx = exitCapturedGlobals(pRes.state.evalCtx, resTyRaw.ctx)
+          } in
           let extBody = extendCtxWithLambdaLeadingLetsLoop(
             stateWithEvalCtx(pRes.state, resTy.ctx),
             pRes.value.ctx,
@@ -4684,39 +4861,78 @@ checkWfSelfArgsLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  SemVal,
-  List(SurfaceExpr),
+  List(Binder),
   List(SemVal),
+  GlobalEnv,
+  List(SurfaceExpr),
   List(CoreTerm)
-) -> ElabResult({ priorVals: List(SemVal), argCores: List(CoreTerm) })
-checkWfSelfArgsLoop <- (hooks, state, ctx, recTy, args, priors, revCores) =>
+) -> ElabResult({
+    finalEnv: List(SemVal),
+    remBinders: List(Binder),
+    argCores: List(CoreTerm)
+  })
+checkWfSelfArgsLoop <- (
+  hooks,
+  state,
+  ctx,
+  piBinders,
+  curEnv,
+  piGlobals,
+  args,
+  revCores
+) =>
   match (args) {
     @[] =>
       Ok({
-        value = { priorVals = priors, argCores = reverse<CoreTerm>(revCores) },
+        value = {
+          finalEnv = curEnv,
+          remBinders = piBinders,
+          argCores = reverse<CoreTerm>(revCores)
+        },
         state = state
       }),
     @[a, ...rest] =>
-      let @Ok(dom) = instantiatePiDomain(state.evalCtx, recTy, priors)
-        else! @Err(e) => Err(e) in
-      let @Ok(cArg) = hooks.elaborateCheck(
-        stateWithEvalCtx(state, dom.ctx),
-        ctx,
-        a,
-        dom.value
-      )
-        else! @Err(e) => Err(e) in
-      let stRr = resolveReadyConstraints(cArg.state) in
-      let ev = safeEvaluateCore(stRr, cArg.value, ctx) in
-      checkWfSelfArgsLoop(
-        hooks,
-        ev.state,
-        ctx,
-        recTy,
-        rest,
-        appendList<SemVal>(priors, [ev.value]),
-        [cArg.value, ...revCores]
-      )
+      match (piBinders) {
+        @[] =>
+          elabFail<
+            {
+              finalEnv: List(SemVal),
+              remBinders: List(Binder),
+              argCores: List(CoreTerm)
+            }
+          >(
+            state,
+            "pi-domain-out-of-range",
+            "no remaining PiGroup binder domain to instantiate",
+            Some(exprSpan(a))
+          ),
+        @[b, ...restB] =>
+          let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+          let @Ok(dom) = evalCore(innerDom, b.type, curEnv)
+            else! @Err(e) => Err(e) in
+          let @Ok(cArg) = hooks.elaborateCheck(
+            stateWithEvalCtx(
+              state,
+              exitCapturedGlobals(state.evalCtx, dom.ctx)
+            ),
+            ctx,
+            a,
+            dom.value
+          )
+            else! @Err(e) => Err(e) in
+          let stRr = resolveReadyConstraints(cArg.state) in
+          let ev = safeEvaluateCore(stRr, cArg.value, ctx) in
+          checkWfSelfArgsLoop(
+            hooks,
+            ev.state,
+            ctx,
+            restB,
+            [ev.value, ...curEnv],
+            piGlobals,
+            rest,
+            [cArg.value, ...revCores]
+          )
+      }
   }
 
 elaborateWfSelfCall: (
@@ -4780,71 +4996,113 @@ elaborateWfSelfCall = (hooks, state, ctx, info, fnSurf, args, span) =>
       @Some(recFound) =>
         let @Ok(fRec) = forceSem(stImpl.state.evalCtx, recFound.binding.type)
           else! @Err(e) => Err(e) in
-        let @Ok(argRes) = checkWfSelfArgsLoop(
-          hooks,
-          stateWithEvalCtx(stImpl.state, fRec.ctx),
-          ctx,
-          fRec.value,
-          args,
-          [],
-          []
-        )
-          else! @Err(e) => Err(e) in
-        let @Ok(decGoalDom) = instantiatePiDomain(
-          argRes.state.evalCtx,
-          fRec.value,
-          argRes.value.priorVals
-        )
-          else! @Err(e) => Err(e) in
-        let @Ok(fGoal) = forceSem(decGoalDom.ctx, decGoalDom.value)
-          else! @Err(e) => Err(e) in
-        let @Ok(pfMeta) = freshMeta(
-          stateWithEvalCtx(argRes.state, fGoal.ctx),
-          fGoal.value,
-          ctx,
-          Some(span),
-          Some("proof-goal")
-        )
-          else! @Err(e) => Err(e) in
-        let evList = snapshotVerificationEvidence(pfMeta.state, ctx.depth) in
-        let stCon = addElabConstraint(
-          pfMeta.state,
-          ProofConstraint(
-            fGoal.value,
-            ctx,
-            ctx.depth,
-            pfMeta.id,
-            evList,
-            None,
-            None,
-            Some(info.name),
-            Some(span),
-            OriginProofGoal
-          )
-        ) in
-        let stRr = resolveReadyConstraints(stCon) in
-        let allArgs = appendList<CoreTerm>(
-          argRes.value.argCores,
-          [pfMeta.core]
-        ) in
-        let callCore = AppGroup(
-          Var(recFound.index, Some(span)),
-          allArgs,
-          Some(span)
-        ) in
-        let @Ok(resTy) = instantiatePiResult(
-          stRr.evalCtx,
-          fRec.value,
-          appendList<SemVal>(
-            argRes.value.priorVals,
-            [metaSemanticValue(pfMeta.id, Some(span))]
-          )
-        )
-          else! @Err(e) => Err(e) in
-        Ok({
-          value = { core = callCore, type = resTy.value },
-          state = stateWithEvalCtx(stRr, resTy.ctx)
-        })
+        match (fRec.value) {
+          @SemPiGroup(
+            @PiGroup(recBinders, recResTerm, _, _, _, _),
+            recEnv,
+            recGlobals,
+            _,
+            _
+          ) =>
+            let @Ok(argRes) = checkWfSelfArgsLoop(
+              hooks,
+              stateWithEvalCtx(stImpl.state, fRec.ctx),
+              ctx,
+              recBinders,
+              recEnv,
+              recGlobals,
+              args,
+              []
+            )
+              else! @Err(e) => Err(e) in
+            match (argRes.value.remBinders) {
+              @[decBinder, ..._] =>
+                let innerDec = enterCapturedGlobals(
+                  argRes.state.evalCtx,
+                  recGlobals
+                ) in
+                let @Ok(decGoalDomRaw) = evalCore(
+                  innerDec,
+                  decBinder.type,
+                  argRes.value.finalEnv
+                )
+                  else! @Err(e) => Err(e) in
+                let decCtx = exitCapturedGlobals(
+                  argRes.state.evalCtx,
+                  decGoalDomRaw.ctx
+                ) in
+                let @Ok(fGoal) = forceSem(decCtx, decGoalDomRaw.value)
+                  else! @Err(e) => Err(e) in
+                let @Ok(pfMeta) = freshMeta(
+                  stateWithEvalCtx(argRes.state, fGoal.ctx),
+                  fGoal.value,
+                  ctx,
+                  Some(span),
+                  Some("proof-goal")
+                )
+                  else! @Err(e) => Err(e) in
+                let evList = snapshotVerificationEvidence(
+                  pfMeta.state,
+                  ctx.depth
+                ) in
+                let stCon = addElabConstraint(
+                  pfMeta.state,
+                  ProofConstraint(
+                    fGoal.value,
+                    ctx,
+                    ctx.depth,
+                    pfMeta.id,
+                    evList,
+                    None,
+                    None,
+                    Some(info.name),
+                    Some(span),
+                    OriginProofGoal
+                  )
+                ) in
+                let stRr = resolveReadyConstraints(stCon) in
+                let allArgs = appendList<CoreTerm>(
+                  argRes.value.argCores,
+                  [pfMeta.core]
+                ) in
+                let callCore = AppGroup(
+                  Var(recFound.index, Some(span)),
+                  allArgs,
+                  Some(span)
+                ) in
+                let innerRes = enterCapturedGlobals(stRr.evalCtx, recGlobals) in
+                let @Ok(resTyRaw) = evalCore(
+                  innerRes,
+                  recResTerm,
+                  [
+                    metaSemanticValue(pfMeta.id, Some(span)),
+                    ...argRes.value.finalEnv
+                  ]
+                )
+                  else! @Err(e) => Err(e) in
+                Ok({
+                  value = { core = callCore, type = resTyRaw.value },
+                  state = stateWithEvalCtx(
+                    stRr,
+                    exitCapturedGlobals(stRr.evalCtx, resTyRaw.ctx)
+                  )
+                }),
+              @[] =>
+                elabFail<InferOut>(
+                  argRes.state,
+                  "pi-domain-out-of-range",
+                  "missing decreasing proof binder for recursive call",
+                  Some(span)
+                )
+            },
+          _ =>
+            elabFail<InferOut>(
+              stateWithEvalCtx(stImpl.state, fRec.ctx),
+              "not-a-pi-group",
+              "expected SemPiGroup for well-founded recursive binder",
+              Some(span)
+            )
+        }
     }
 
 makeEphemeralPlaceholdersLoop: (EvalCtx, Int, Int, Maybe(Span)) -> {
@@ -4880,26 +5138,26 @@ checkAppArgsLoop: (
   ElabHooks,
   ElabState,
   ElabCtx,
-  SemVal,
+  List(SemVal),
+  GlobalEnv,
   List(SurfaceExpr),
   List(Binder),
-  List(SemVal),
   List(CoreTerm)
-) -> ElabResult({ priorVals: List(SemVal), coreArgs: List(CoreTerm) })
+) -> ElabResult({ finalEnv: List(SemVal), coreArgs: List(CoreTerm) })
 checkAppArgsLoop <- (
   hooks,
   state,
   ctx,
-  fnTy,
+  curEnv,
+  piGlobals,
   args,
   binders,
-  priors,
   revCores
 ) =>
   match (args) {
     @[] =>
       Ok({
-        value = { priorVals = priors, coreArgs = reverse<CoreTerm>(revCores) },
+        value = { finalEnv = curEnv, coreArgs = reverse<CoreTerm>(revCores) },
         state = state
       }),
     @[a, ...ar] =>
@@ -4907,15 +5165,19 @@ checkAppArgsLoop <- (
         @[] =>
           Ok({
             value = {
-              priorVals = priors,
+              finalEnv = curEnv,
               coreArgs = reverse<CoreTerm>(revCores)
             },
             state = state
           }),
         @[b, ...br] =>
-          let @Ok(dom) = instantiatePiDomain(state.evalCtx, fnTy, priors)
+          let innerDom = enterCapturedGlobals(state.evalCtx, piGlobals) in
+          let @Ok(dom) = evalCore(innerDom, b.type, curEnv)
             else! @Err(e) => Err(e) in
-          let st1 = stateWithEvalCtx(state, dom.ctx) in
+          let st1 = stateWithEvalCtx(
+            state,
+            exitCapturedGlobals(state.evalCtx, dom.ctx)
+          ) in
           let savedMult = st1.expectedMultiplicity in
           let @Ok(cArg) = hooks.elaborateCheck(
             { ...st1, expectedMultiplicity = b.multiplicity },
@@ -4931,10 +5193,10 @@ checkAppArgsLoop <- (
             hooks,
             ev.state,
             ctx,
-            fnTy,
+            [ev.value, ...curEnv],
+            piGlobals,
             ar,
             br,
-            appendList<SemVal>(priors, [ev.value]),
             [cArg.value, ...revCores]
           )
       }
@@ -5439,39 +5701,70 @@ elaborateApplicationInferWithHints = (
                               Some(span)
                             )
                           else
-                            let @Ok(argsRes) = checkAppArgsLoop(
-                              hooks,
-                              stHint2,
-                              ctx,
-                              fFnTy.value,
-                              args,
-                              binders,
-                              [],
-                              []
-                            )
-                              else! @Err(e) => Err(e) in
-                            let stRr = resolveReadyConstraints(argsRes.state) in
-                            let resultCore = AppGroup(
-                              inst.core,
-                              argsRes.value.coreArgs,
-                              Some(span)
-                            ) in
-                            let @Ok(resTy) = instantiatePiResult(
-                              stRr.evalCtx,
-                              fFnTy.value,
-                              argsRes.value.priorVals
-                            )
-                              else! @Err(e) => Err(e) in
-                            let stEv = recordVerificationEvidenceForAppCore(
-                              stateWithEvalCtx(stRr, resTy.ctx),
-                              ctx,
-                              resultCore,
-                              Some(span)
-                            ) in
-                            Ok({
-                              value = { core = resultCore, type = resTy.value },
-                              state = stEv
-                            }),
+                            match (fFnTy.value) {
+                              @SemPiGroup(
+                                @PiGroup(_, fnResTerm, _, _, _, _),
+                                fnPiEnv,
+                                fnPiGlobals,
+                                _,
+                                _
+                              ) =>
+                                let @Ok(argsRes) = checkAppArgsLoop(
+                                  hooks,
+                                  stHint2,
+                                  ctx,
+                                  fnPiEnv,
+                                  fnPiGlobals,
+                                  args,
+                                  binders,
+                                  []
+                                )
+                                  else! @Err(e) => Err(e) in
+                                let stRr = resolveReadyConstraints(
+                                  argsRes.state
+                                ) in
+                                let resultCore = AppGroup(
+                                  inst.core,
+                                  argsRes.value.coreArgs,
+                                  Some(span)
+                                ) in
+                                let innerRes = enterCapturedGlobals(
+                                  stRr.evalCtx,
+                                  fnPiGlobals
+                                ) in
+                                let @Ok(resTyRaw) = evalCore(
+                                  innerRes,
+                                  fnResTerm,
+                                  argsRes.value.finalEnv
+                                )
+                                  else! @Err(e) => Err(e) in
+                                let stEv = recordVerificationEvidenceForAppCore(
+                                  stateWithEvalCtx(
+                                    stRr,
+                                    exitCapturedGlobals(
+                                      stRr.evalCtx,
+                                      resTyRaw.ctx
+                                    )
+                                  ),
+                                  ctx,
+                                  resultCore,
+                                  Some(span)
+                                ) in
+                                Ok({
+                                  value = {
+                                    core = resultCore,
+                                    type = resTyRaw.value
+                                  },
+                                  state = stEv
+                                }),
+                              _ =>
+                                elabFail<InferOut>(
+                                  stHint2,
+                                  "not-a-function",
+                                  "cannot apply non-function expression",
+                                  Some(span)
+                                )
+                            },
                         _ =>
                           elabFail<InferOut>(
                             st1,

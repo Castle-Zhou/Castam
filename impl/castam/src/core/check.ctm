@@ -14,6 +14,7 @@ M = import("std:map")
   CaseAlternative,
   RecEntry,
   CoreTerm,
+  GlobalEnv,
   binderRoleSameKind,
   listLenInt,
   listGetInt,
@@ -578,61 +579,69 @@ checkRecEntriesPositivity <- (entries, types, targets, ctx) =>
 
 checkAccRelDomainsLoop: (
   EvalCtx,
-  SemVal,
+  List(Binder),
+  List(SemVal),
+  GlobalEnv,
   List(SemVal),
   Int,
   Int,
   Int,
-  List(SemVal),
   Maybe(Span)
 ) -> EvalOut(List(SemVal))
 checkAccRelDomainsLoop <- (
   ctx,
-  relType,
+  piBinders,
+  curEnv,
+  piGlobals,
   domains,
   arity,
   depth,
   i,
-  prior,
   span
 ) =>
-  if i >= 2 * arity then
-    Ok({ value = prior, ctx = ctx })
-  else
-    let expectedDom = match (listGetInt<SemVal>(domains, i % arity)) {
-      @Some(d) => d,
-      @None => makeSemNeutralVar(0)
-    } in
-    let @Ok(@{ actualDom = value, ctx1 = ctx }) = instantiatePiDomain(
-      ctx,
-      relType,
-      prior
-    )
-      else! @Err(e) => Err(e) in
-    let conv = convertType(ctx1, actualDom, expectedDom, []) in
-    if !conv.ok then
-      Err(
-        kernelErr(
-          "invalid-acc-relation",
-          "Acc relation domain does not match indexed type",
+  match (piBinders) {
+    @[] => Ok({ value = curEnv, ctx = ctx }),
+    @[binder, ...restB] =>
+      let expectedDom = match (listGetInt<SemVal>(domains, i % arity)) {
+        @Some(d) => d,
+        @None => makeSemNeutralVar(0)
+      } in
+      let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+      let @Ok(@{ actualDom = value, ctx1 = ctx }) = evalCore(
+        innerCtx,
+        binder.type,
+        curEnv
+      )
+        else! @Err(e) => Err(e) in
+      let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+      let conv = convertType(ctxRestored, actualDom, expectedDom, []) in
+      if !conv.ok then
+        Err(
+          kernelErr(
+            "invalid-acc-relation",
+            "Acc relation domain does not match indexed type",
+            span
+          )
+        )
+      else
+        checkAccRelDomainsLoop(
+          conv.ctx,
+          restB,
+          [makeSemNeutralVar(depth + i), ...curEnv],
+          piGlobals,
+          domains,
+          arity,
+          depth,
+          i + 1,
           span
         )
-      )
-    else
-      checkAccRelDomainsLoop(
-        conv.ctx,
-        relType,
-        domains,
-        arity,
-        depth,
-        i + 1,
-        appendList<SemVal>(prior, [makeSemNeutralVar(depth + i)]),
-        span
-      )
+  }
 
 checkDomainsAgainstPiLoop: (
   EvalCtx,
-  SemVal,
+  List(Binder),
+  List(SemVal),
+  GlobalEnv,
   List(SemVal),
   Int,
   Int,
@@ -643,39 +652,57 @@ checkDomainsAgainstPiLoop: (
 ) -> EvalOut(List(SemVal))
 checkDomainsAgainstPiLoop <- (
   ctx,
-  piType,
+  piBinders,
+  curEnv,
+  piGlobals,
   domains,
   baseLevel,
   i,
-  prior,
+  revPrior,
   errCode,
   errMsg,
   span
 ) =>
   match (domains) {
-    @[] => Ok({ value = prior, ctx = ctx }),
+    @[] => Ok({ value = reverse<SemVal>(revPrior), ctx = ctx }),
     @[dom, ...rest] =>
-      let @Ok(@{ actualDom = value, ctx1 = ctx }) = instantiatePiDomain(
-        ctx,
-        piType,
-        prior
-      )
-        else! @Err(e) => Err(e) in
-      let conv = convertType(ctx1, actualDom, dom, []) in
-      if !conv.ok then
-        Err(kernelErr(errCode, errMsg, span))
-      else
-        checkDomainsAgainstPiLoop(
-          conv.ctx,
-          piType,
-          rest,
-          baseLevel,
-          i + 1,
-          appendList<SemVal>(prior, [makeSemNeutralVar(baseLevel + i)]),
-          errCode,
-          errMsg,
-          span
-        )
+      match (piBinders) {
+        @[] =>
+          Err(
+            kernelErr(
+              "pi-domain-out-of-range",
+              "no remaining PiGroup binder domain to instantiate",
+              span
+            )
+          ),
+        @[binder, ...restB] =>
+          let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+          let @Ok(@{ actualDom = value, ctx1 = ctx }) = evalCore(
+            innerCtx,
+            binder.type,
+            curEnv
+          )
+            else! @Err(e) => Err(e) in
+          let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+          let conv = convertType(ctxRestored, actualDom, dom, []) in
+          if !conv.ok then
+            Err(kernelErr(errCode, errMsg, span))
+          else
+            let nv = makeSemNeutralVar(baseLevel + i) in
+            checkDomainsAgainstPiLoop(
+              conv.ctx,
+              restB,
+              [nv, ...curEnv],
+              piGlobals,
+              rest,
+              baseLevel,
+              i + 1,
+              [nv, ...revPrior],
+              errCode,
+              errMsg,
+              span
+            )
+      }
   }
 
 makeIndexedVarTypes: (List(SemVal), Int, Int) -> List(Pair(Int, SemVal))
@@ -850,35 +877,50 @@ mutual {
   checkAppArgsLoop: (
     EvalCtx,
     KernelContext,
-    SemVal,
-    List(CoreTerm),
-    List(SemVal)
+    List(Binder),
+    List(SemVal),
+    GlobalEnv,
+    List(CoreTerm)
   ) -> EvalOut(List(SemVal))
-  checkAppArgsLoop <- (ctx, kctx, fnType, args, priorValues) =>
+  checkAppArgsLoop <- (ctx, kctx, piBinders, curEnv, piGlobals, args) =>
     match (args) {
-      @[] => Ok({ value = priorValues, ctx = ctx }),
+      @[] => Ok({ value = curEnv, ctx = ctx }),
       @[arg, ...rest] =>
-        let @Ok(@{ dom = value, ctx1 = ctx }) = instantiatePiDomain(
-          ctx,
-          fnType,
-          priorValues
-        )
-          else! @Err(e) => Err(e) in
-        let @Ok(@{ ctx2 = ctx }) = checkCore(ctx1, kctx, arg, dom)
-          else! @Err(e) => Err(e) in
-        let @Ok(@{ argVal = value, ctx3 = ctx }) = kernelEvaluateType(
-          ctx2,
-          kctx,
-          arg
-        )
-          else! @Err(e) => Err(e) in
-        checkAppArgsLoop(
-          ctx3,
-          kctx,
-          fnType,
-          rest,
-          appendList<SemVal>(priorValues, [argVal])
-        )
+        match (piBinders) {
+          @[] =>
+            Err(
+              kernelErr(
+                "pi-domain-out-of-range",
+                "no remaining PiGroup binder domain to instantiate",
+                coreTermSpan(arg)
+              )
+            ),
+          @[binder, ...restB] =>
+            let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+            let @Ok(@{ dom = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              binder.type,
+              curEnv
+            )
+              else! @Err(e) => Err(e) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+            let @Ok(@{ ctx2 = ctx }) = checkCore(ctxRestored, kctx, arg, dom)
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ argVal = value, ctx3 = ctx }) = kernelEvaluateType(
+              ctx2,
+              kctx,
+              arg
+            )
+              else! @Err(e) => Err(e) in
+            checkAppArgsLoop(
+              ctx3,
+              kctx,
+              restB,
+              [argVal, ...curEnv],
+              piGlobals,
+              rest
+            )
+        }
     }
 
   inferAppGroup: (
@@ -894,7 +936,7 @@ mutual {
     let @Ok(@{ fnType = value, ctx2 = ctx }) = forceSem(ctx1, rawFnTy)
       else! @Err(e) => Err(e) in
     match (fnType) {
-      @SemPiGroup(piTerm, _, _, _, _) =>
+      @SemPiGroup(piTerm, piEnv, piGlobals, _, _) =>
         let binders = piBindersOf(piTerm) in
         let expectedLen = listLenInt<Binder>(binders) in
         let actualLen = listLenInt<CoreTerm>(args) in
@@ -910,15 +952,23 @@ mutual {
             )
           )
         else
-          let @Ok(@{ priorValues = value, ctx3 = ctx }) = checkAppArgsLoop(
+          let @Ok(@{ finalEnv = value, ctx3 = ctx }) = checkAppArgsLoop(
             ctx2,
             kctx,
-            fnType,
-            args,
-            []
+            binders,
+            piEnv,
+            piGlobals,
+            args
           )
             else! @Err(e) => Err(e) in
-          instantiatePiResult(ctx3, fnType, priorValues),
+          let resInner = enterCapturedGlobals(ctx3, piGlobals) in
+          let @Ok(@{ resVal = value, ctx4 = ctx }) = evalCore(
+            resInner,
+            piResultOf(piTerm),
+            finalEnv
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = resVal, ctx = exitCapturedGlobals(ctx3, ctx4) }),
       _ =>
         let errSpan = match (span) {
           @Some(_) => span,
@@ -1145,13 +1195,14 @@ mutual {
     let outerDepth = kctx.depth in
     let @Ok(@{ ctx4 = ctx }) = checkCore(ctx3, kctx, valTerm, bTy)
       else! @Err(e) => Err(e) in
-    let valSem = kernelMakeLazyValue(
+    let lazyRes = kernelMakeLazyValue(
       ctx4,
       kctx,
       valTerm,
       binder.name,
       binder.span
     ) in
+    let valSem = lazyRes.value in
     let innerCtx = kernelExtendLocal(
       kctx,
       binder.name,
@@ -1162,7 +1213,7 @@ mutual {
       binder.span
     ) in
     let @Ok(@{ bodyTy = value, ctx5 = ctx }) = inferCore(
-      ctx4,
+      lazyRes.ctx,
       innerCtx,
       bodyTerm
     )
@@ -3219,8 +3270,9 @@ mutual {
       let @Ok(@{ relTy = value, ctx2 = ctx }) = forceSem(ctx1, rawRelTy)
         else! @Err(e) => Err(e) in
       match (relTy) {
-        @SemPiGroup(piTerm, _, _, _, _) =>
-          if listLenInt<Binder>(piBindersOf(piTerm)) != 2 * arity then
+        @SemPiGroup(piTerm, piEnv, piGlobals, _, _) =>
+          let piBinders = piBindersOf(piTerm) in
+          if listLenInt<Binder>(piBinders) != 2 * arity then
             Err(
               kernelErr(
                 "invalid-acc-relation",
@@ -3229,24 +3281,30 @@ mutual {
               )
             )
           else
-            let @Ok(@{ prior = value, ctx3 = ctx }) = checkAccRelDomainsLoop(
+            let @Ok(@{ finalEnv = value, ctx3 = ctx }) = checkAccRelDomainsLoop(
               ctx2,
-              relTy,
+              piBinders,
+              piEnv,
+              piGlobals,
               domains,
               arity,
               kctx.depth,
               0,
-              [],
               span
             )
               else! @Err(e) => Err(e) in
-            let @Ok(@{ rawRes = value, ctx4 = ctx }) = instantiatePiResult(
-              ctx3,
-              relTy,
-              prior
+            let resInner = enterCapturedGlobals(ctx3, piGlobals) in
+            let @Ok(@{ rawRes = value, ctx4 = ctx }) = evalCore(
+              resInner,
+              piResultOf(piTerm),
+              finalEnv
             )
               else! @Err(e) => Err(e) in
-            let @Ok(@{ resTy = value, ctx5 = ctx }) = forceSem(ctx4, rawRes)
+            let ctx4Restored = exitCapturedGlobals(ctx3, ctx4) in
+            let @Ok(@{ resTy = value, ctx5 = ctx }) = forceSem(
+              ctx4Restored,
+              rawRes
+            )
               else! @Err(e) => Err(e) in
             match (resTy) {
               @SemUniverse(_, _, _, _) =>
@@ -3436,8 +3494,9 @@ mutual {
       let @Ok(@{ belowTy = value, ctx5 = ctx }) = forceSem(ctx4, rawBelowTy)
         else! @Err(e) => Err(e) in
       match (belowTy) {
-        @SemPiGroup(piTerm, _, _, _, _) =>
-          if listLenInt<Binder>(piBindersOf(piTerm)) != arity + 1 then
+        @SemPiGroup(piTerm, belowEnv, belowGlobals, _, _) =>
+          let belowBinders = piBindersOf(piTerm) in
+          if listLenInt<Binder>(belowBinders) != arity + 1 then
             Err(
               kernelErr(
                 "invalid-acc-intro",
@@ -3451,7 +3510,9 @@ mutual {
               @{ yNeutrals = value, ctx6 = ctx }
             ) = checkDomainsAgainstPiLoop(
               ctx5,
-              belowTy,
+              belowBinders,
+              belowEnv,
+              belowGlobals,
               domains,
               depth,
               0,
@@ -3643,7 +3704,7 @@ mutual {
           let @Ok(@{ stepTy = value, ctx5 = ctx }) = forceSem(ctx4, rawStepTy)
             else! @Err(e) => Err(e) in
           match (stepTy) {
-            @SemPiGroup(stepPiTerm, _, _, _, _) =>
+            @SemPiGroup(stepPiTerm, stepEnv, stepGlobals, _, _) =>
               let stepBinders = piBindersOf(stepPiTerm) in
               if listLenInt<Binder>(stepBinders) != arity + 1 then
                 Err(
@@ -3671,7 +3732,9 @@ mutual {
                   @{ xNeutrals = value, ctx6 = ctx }
                 ) = checkDomainsAgainstPiLoop(
                   ctx5,
-                  stepTy,
+                  stepBinders,
+                  stepEnv,
+                  stepGlobals,
                   domains,
                   depth,
                   0,
@@ -3691,7 +3754,7 @@ mutual {
                 )
                   else! @Err(e) => Err(e) in
                 match (recTy) {
-                  @SemPiGroup(recPiTerm, _, _, _, _) =>
+                  @SemPiGroup(recPiTerm, recEnv, recGlobals, _, _) =>
                     let recBinders = piBindersOf(recPiTerm) in
                     if listLenInt<Binder>(recBinders) != arity + 1 then
                       Err(
@@ -3706,7 +3769,9 @@ mutual {
                         @{ yNeutrals = value, ctx9 = ctx }
                       ) = checkDomainsAgainstPiLoop(
                         ctx8,
-                        recTy,
+                        recBinders,
+                        recEnv,
+                        recGlobals,
                         domains,
                         depth + arity,
                         0,
@@ -4019,39 +4084,37 @@ mutual {
     EvalCtx,
     KernelContext,
     KernelContext,
-    SemVal,
+    List(SemVal),
+    GlobalEnv,
     List(Binder),
-    List(Binder),
-    List(SemVal)
-  ) -> EvalOut({ kctx: KernelContext, priorValues: List(SemVal) })
+    List(Binder)
+  ) -> EvalOut({ kctx: KernelContext, finalEnv: List(SemVal) })
   checkLamBindersLoop <- (
     ctx,
     outerCtx,
     curCtx,
-    expectedPi,
+    curEnv,
+    piGlobals,
     expBinders,
-    lamBinders,
-    priorValues
+    lamBinders
   ) =>
     match (expBinders) {
-      @[] =>
-        Ok({ value = { kctx = curCtx, priorValues = priorValues }, ctx = ctx }),
+      @[] => Ok({ value = { kctx = curCtx, finalEnv = curEnv }, ctx = ctx }),
       @[eb, ...restE] =>
         match (lamBinders) {
           @[] =>
-            Ok({
-              value = { kctx = curCtx, priorValues = priorValues },
-              ctx = ctx
-            }),
+            Ok({ value = { kctx = curCtx, finalEnv = curEnv }, ctx = ctx }),
           @[lb, ...restL] =>
-            let @Ok(@{ dom = value, ctx1 = ctx }) = instantiatePiDomain(
-              ctx,
-              expectedPi,
-              priorValues
+            let innerCtx = enterCapturedGlobals(ctx, piGlobals) in
+            let @Ok(@{ dom = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              eb.type,
+              curEnv
             )
               else! @Err(e) => Err(e) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
             let @Ok(@{ uTy = value, ctx2 = ctx }) = inferCore(
-              ctx1,
+              ctxRestored,
               curCtx,
               lb.type
             )
@@ -4101,10 +4164,10 @@ mutual {
                 conv.ctx,
                 outerCtx,
                 nextCtx,
-                expectedPi,
+                [makeSemNeutralVar(newLevel), ...curEnv],
+                piGlobals,
                 restE,
-                restL,
-                appendList<SemVal>(priorValues, [makeSemNeutralVar(newLevel)])
+                restL
               )
         }
     }
@@ -4118,41 +4181,50 @@ mutual {
     SemVal
   ) -> EvalOut(Unit)
   checkLamGroup <- (ctx, kctx, lamBinders, body, span, expectedPi) =>
-    let expBinders: List(Binder) = match (expectedPi) {
-      @SemPiGroup(piTerm, _, _, _, _) => piBindersOf(piTerm),
-      _ => []
-    } in
-    let expLen = listLenInt<Binder>(expBinders) in
-    let lamLen = listLenInt<Binder>(lamBinders) in
-    if expLen != lamLen then
-      Err(
-        kernelErr(
-          "arity-mismatch",
-          "lambda has "
-            + show(lamLen)
-            + " parameter(s), expected "
-            + show(expLen),
-          span
+    match (expectedPi) {
+      @SemPiGroup(piTerm, piEnv, piGlobals, _, _) =>
+        let expBinders = piBindersOf(piTerm) in
+        let expLen = listLenInt<Binder>(expBinders) in
+        let lamLen = listLenInt<Binder>(lamBinders) in
+        if expLen != lamLen then
+          Err(
+            kernelErr(
+              "arity-mismatch",
+              "lambda has "
+                + show(lamLen)
+                + " parameter(s), expected "
+                + show(expLen),
+              span
+            )
+          )
+        else
+          let @Ok(@{ res = value, ctx1 = ctx }) = checkLamBindersLoop(
+            ctx,
+            kctx,
+            kctx,
+            piEnv,
+            piGlobals,
+            expBinders,
+            lamBinders
+          )
+            else! @Err(e) => Err(e) in
+          let resInner = enterCapturedGlobals(ctx1, piGlobals) in
+          let @Ok(@{ resTy = value, ctx2 = ctx }) = evalCore(
+            resInner,
+            piResultOf(piTerm),
+            res.finalEnv
+          )
+            else! @Err(e) => Err(e) in
+          checkCore(exitCapturedGlobals(ctx1, ctx2), res.kctx, body, resTy),
+      _ =>
+        Err(
+          kernelErr(
+            "not-a-pi-group",
+            "expected SemPiGroup in checkLamGroup",
+            span
+          )
         )
-      )
-    else
-      let @Ok(@{ res = value, ctx1 = ctx }) = checkLamBindersLoop(
-        ctx,
-        kctx,
-        kctx,
-        expectedPi,
-        expBinders,
-        lamBinders,
-        []
-      )
-        else! @Err(e) => Err(e) in
-      let @Ok(@{ resTy = value, ctx2 = ctx }) = instantiatePiResult(
-        ctx1,
-        expectedPi,
-        res.priorValues
-      )
-        else! @Err(e) => Err(e) in
-      checkCore(ctx2, res.kctx, body, resTy)
+    }
 
   checkRecordNamesMatch: (List(Key), List(RecordEntry)) ->
     Result(Unit, Diagnostic)
@@ -4182,45 +4254,60 @@ mutual {
   checkRecordEntriesLoop: (
     EvalCtx,
     KernelContext,
-    SemVal,
-    List(RecordEntry),
-    Int,
-    List(SemVal)
+    List(Key),
+    List(SemVal),
+    GlobalEnv,
+    List(RecordEntry)
   ) -> EvalOut(Unit)
-  checkRecordEntriesLoop <- (
-    ctx,
-    kctx,
-    expectedRec,
-    entries,
-    idx,
-    priorValues
-  ) =>
+  checkRecordEntriesLoop <- (ctx, kctx, fields, curEnv, recGlobals, entries) =>
     match (entries) {
       @[] => Ok({ value = {}, ctx = ctx }),
       @[e, ...rest] =>
-        let @Ok(@{ fieldTy = value, ctx1 = ctx }) = instantiateRecordFieldType(
-          ctx,
-          expectedRec,
-          idx,
-          priorValues
-        )
-          else! @Err(err) => Err(err) in
-        let @Ok(@{ ctx2 = ctx }) = checkCore(ctx1, kctx, e.value, fieldTy)
-          else! @Err(err) => Err(err) in
-        let @Ok(@{ entryVal = value, ctx3 = ctx }) = kernelEvaluateType(
-          ctx2,
-          kctx,
-          e.value
-        )
-          else! @Err(err) => Err(err) in
-        checkRecordEntriesLoop(
-          ctx3,
-          kctx,
-          expectedRec,
-          rest,
-          idx + 1,
-          appendList<SemVal>(priorValues, [entryVal])
-        )
+        match (fields) {
+          @[] =>
+            Err(
+              kernelErr(
+                "field-index-out-of-range",
+                "record field index is out of range",
+                e.span
+              )
+            ),
+          @[field, ...restF] =>
+            let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+            let @Ok(@{ fieldTy = value, ctx1 = ctx }) = evalCore(
+              innerCtx,
+              field.type,
+              curEnv
+            )
+              else! @Err(err) => Err(err) in
+            let ctxRestored = exitCapturedGlobals(ctx, ctx1) in
+            let @Ok(@{ ctx2 = ctx }) = checkCore(
+              ctxRestored,
+              kctx,
+              e.value,
+              fieldTy
+            )
+              else! @Err(err) => Err(err) in
+            match (rest) {
+              @[] => Ok({ value = {}, ctx = ctx2 }),
+              _ =>
+                let lazyRes = kernelMakeLazyValue(
+                  ctx2,
+                  kctx,
+                  e.value,
+                  Some(e.name),
+                  e.span
+                ) in
+                checkRecordEntriesLoop(
+                  lazyRes.ctx,
+                  kctx,
+                  restF,
+                  [lazyRes.value, ...curEnv],
+                  recGlobals,
+                  rest
+                )
+            }
+        }
     }
 
   checkRecordValue: (
@@ -4231,27 +4318,42 @@ mutual {
     SemVal
   ) -> EvalOut(Unit)
   checkRecordValue <- (ctx, kctx, entries, span, expectedRec) =>
-    let fields: List(Key) = match (expectedRec) {
-      @SemRecordType(recTerm, _, _, _, _) => recordKeysOf(recTerm),
-      _ => []
-    } in
-    let fLen = listLenInt<Key>(fields) in
-    let eLen = listLenInt<RecordEntry>(entries) in
-    if fLen != eLen then
-      Err(
-        kernelErr(
-          "record-field-mismatch",
-          "record value has "
-            + show(eLen)
-            + " field(s), expected "
-            + show(fLen),
-          span
+    match (expectedRec) {
+      @SemRecordType(recTerm, recEnv, recGlobals, _, _) =>
+        let fields = recordKeysOf(recTerm) in
+        let fLen = listLenInt<Key>(fields) in
+        let eLen = listLenInt<RecordEntry>(entries) in
+        if fLen != eLen then
+          Err(
+            kernelErr(
+              "record-field-mismatch",
+              "record value has "
+                + show(eLen)
+                + " field(s), expected "
+                + show(fLen),
+              span
+            )
+          )
+        else
+          let @Ok(_) = checkRecordNamesMatch(fields, entries)
+            else! @Err(e) => Err(e) in
+          checkRecordEntriesLoop(
+            ctx,
+            kctx,
+            fields,
+            recEnv,
+            recGlobals,
+            entries
+          ),
+      _ =>
+        Err(
+          kernelErr(
+            "not-a-record-type",
+            "expected SemRecordType in checkRecordValue",
+            span
+          )
         )
-      )
-    else
-      let @Ok(_) = checkRecordNamesMatch(fields, entries)
-        else! @Err(e) => Err(e) in
-      checkRecordEntriesLoop(ctx, kctx, expectedRec, entries, 0, [])
+    }
 
   checkLet: (EvalCtx, KernelContext, Binder, CoreTerm, CoreTerm, SemVal) ->
     EvalOut(Unit)
@@ -4273,7 +4375,7 @@ mutual {
       else! @Err(e) => Err(e) in
     let @Ok(@{ ctx4 = ctx }) = checkCore(ctx3, kctx, valTerm, bTy)
       else! @Err(e) => Err(e) in
-    let valSem = kernelMakeLazyValue(
+    let lazyRes = kernelMakeLazyValue(
       ctx4,
       kctx,
       valTerm,
@@ -4286,10 +4388,10 @@ mutual {
       bTy,
       binder.multiplicity,
       binder.visibility,
-      Some(valSem),
+      Some(lazyRes.value),
       binder.span
     ) in
-    checkCore(ctx4, innerCtx, bodyTerm, expectedType)
+    checkCore(lazyRes.ctx, innerCtx, bodyTerm, expectedType)
 
   checkCore: (EvalCtx, KernelContext, CoreTerm, SemVal) -> EvalOut(Unit)
   checkCore <- (ctx, kctx, term, expectedType) =>

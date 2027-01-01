@@ -25,6 +25,8 @@ import impl "core/ast"
   SemNeutralHead,
   EvalCtx,
   EvalOut,
+  enterCapturedGlobals,
+  allocateLazyId,
   makeSemNeutralVar,
   semTypeAttachSource
 } = import("core/value")
@@ -58,6 +60,8 @@ KernelBinding = {
 KernelContext = {
   bindings: List(KernelBinding),
   depth: Int,
+  env: SemEnv,
+  varTypes: List(Pair(Int, SemVal)),
   allowedDefinitionIds: List(String),
   typePositionGlobalEnv: Maybe(GlobalEnv)
 }
@@ -69,6 +73,8 @@ emptyKernelContext: () -> KernelContext
 emptyKernelContext = () => {
   bindings = [],
   depth = 0,
+  env = [],
+  varTypes = [],
   allowedDefinitionIds = [],
   typePositionGlobalEnv = None
 }
@@ -77,23 +83,39 @@ makeKernelContext: (List(String), Maybe(GlobalEnv)) -> KernelContext
 makeKernelContext = (allowedIds, typePosEnv) => {
   bindings = [],
   depth = 0,
+  env = [],
+  varTypes = [],
   allowedDefinitionIds = allowedIds,
   typePositionGlobalEnv = typePosEnv
 }
 
-kernelContextVarTypesLoop: (List(KernelBinding), Int) -> List(Pair(Int, SemVal))
-kernelContextVarTypesLoop <- (bindings, level) =>
+rebuildEnvAndVarTypesLoop: (
+  List(KernelBinding),
+  Int,
+  SemEnv,
+  List(Pair(Int, SemVal))
+) -> { env: SemEnv, varTypes: List(Pair(Int, SemVal)) }
+rebuildEnvAndVarTypesLoop <- (bindings, level, revEnv, revVarTypes) =>
   match (bindings) {
-    @[] => [],
-    @[b, ...rest] => [
-      { first = level, second = b.type },
-      ...kernelContextVarTypesLoop(rest, level - 1)
-    ]
+    @[] => {
+      env = reverse<SemVal>(revEnv),
+      varTypes = reverse<Pair(Int, SemVal)>(revVarTypes)
+    },
+    @[b, ...rest] =>
+      let val = match (b.definition) {
+        @Some(d) => d,
+        @None => makeSemNeutralVar(level)
+      } in
+      rebuildEnvAndVarTypesLoop(
+        rest,
+        level - 1,
+        [val, ...revEnv],
+        [{ first = level, second = b.type }, ...revVarTypes]
+      )
   }
 
 kernelContextVariableTypes: KernelContext -> List(Pair(Int, SemVal))
-kernelContextVariableTypes = kctx =>
-  kernelContextVarTypesLoop(kctx.bindings, kctx.depth - 1)
+kernelContextVariableTypes = kctx => kctx.varTypes
 
 kernelExtendDict: (
   KernelContext,
@@ -127,7 +149,17 @@ kernelExtendDict = (
     dictionaryArguments = dictArgs,
     span = span
   } in
-  { ...kctx, bindings = [binding, ...kctx.bindings], depth = kctx.depth + 1 }
+  let val = match (defVal) {
+    @Some(d) => d,
+    @None => makeSemNeutralVar(kctx.depth)
+  } in
+  {
+    ...kctx,
+    bindings = [binding, ...kctx.bindings],
+    depth = kctx.depth + 1,
+    env = [val, ...kctx.env],
+    varTypes = [{ first = kctx.depth, second = ty }, ...kctx.varTypes]
+  }
 
 kernelExtendLocal: (
   KernelContext,
@@ -175,21 +207,8 @@ kernelEnvForDepthLoop <- level =>
 kernelEnvForDepth: Int -> SemEnv
 kernelEnvForDepth = depth => kernelEnvForDepthLoop(depth - 1)
 
-kernelEnvForContextLoop: (List(KernelBinding), Int) -> SemEnv
-kernelEnvForContextLoop <- (bindings, level) =>
-  match (bindings) {
-    @[] => [],
-    @[b, ...rest] =>
-      let val = match (b.definition) {
-        @Some(d) => d,
-        @None => makeSemNeutralVar(level)
-      } in
-      [val, ...kernelEnvForContextLoop(rest, level - 1)]
-  }
-
 kernelEnvForContext: KernelContext -> SemEnv
-kernelEnvForContext = kctx =>
-  kernelEnvForContextLoop(kctx.bindings, kctx.depth - 1)
+kernelEnvForContext = kctx => kctx.env
 
 kernelEvaluateType: (EvalCtx, KernelContext, CoreTerm) -> EvalOut(SemVal)
 kernelEvaluateType = (ctx, kctx, term) =>
@@ -201,9 +220,22 @@ kernelMakeLazyValue: (
   CoreTerm,
   Maybe(String),
   Maybe(Span)
-) -> SemVal
+) -> { value: SemVal, ctx: EvalCtx }
 kernelMakeLazyValue = (ctx, kctx, term, name, span) =>
-  SemLazy(term, kernelEnvForContext(kctx), ctx.globals, name, None, None, span)
+  let alloc = allocateLazyId(ctx) in
+  {
+    value = SemLazy(
+      alloc.id,
+      term,
+      kernelEnvForContext(kctx),
+      alloc.ctx.globals,
+      name,
+      None,
+      None,
+      span
+    ),
+    ctx = alloc.ctx
+  }
 
 kernelPrimitiveType: (EvalCtx, String) -> EvalOut(SemVal)
 kernelPrimitiveType = (ctx, id) => evalCore(ctx, Global(id, None), [])
@@ -219,16 +251,12 @@ kernelResolveProjectedGlobalId: (EvalCtx, CoreTerm, GlobalEnv) -> Maybe(String)
 kernelResolveProjectedGlobalId = (ctx, node, gEnv) =>
   match (node) {
     @Projection(_, _, _) =>
-      let tmpCtx: EvalCtx = {
-        ...ctx,
-        globals = gEnv,
-        globalCache = M.empty<String, SemVal>()
-      } in
+      let tmpCtx = enterCapturedGlobals(ctx, gEnv) in
       match (evalCore(tmpCtx, node, [])) {
         @Err(_) => None,
         @Ok(r) =>
           match (r.value) {
-            @SemNeutral(@NeutralGlobal(id), @[], _, _) => Some(id),
+            @SemNeutral(_, @NeutralGlobal(id), @[], _, _) => Some(id),
             _ => None
           }
       },
@@ -413,53 +441,46 @@ kernelResolveChoiceValue: (EvalCtx, SemVal) -> {
   ctx: EvalCtx
 }
 kernelResolveChoiceValue = (ctx, val) =>
-  match (forceSem(ctx, val)) {
-    @Err(_) => { choice = None, ctx = ctx },
-    @Ok(@{ forced = value, ctx1 = ctx }) =>
-      match (forced) {
-        @SemChoiceType(_, _, _, _, _, _) => {
-          choice = Some(forced),
-          ctx = ctx1
-        },
-        @SemNeutral(@NeutralGlobal(id), @[], _, _) =>
-          match (lookupCoreDef(ctx1.globals, id)) {
-            @None => { choice = None, ctx = ctx1 },
-            @Some(def) =>
-              let isChoiceKind = def.kind == DefInductive
-                || def.kind == DefNominal in
-              if !isChoiceKind then
-                { choice = None, ctx = ctx1 }
-              else
-                match (def.body) {
-                  @Some(body) =>
-                    match (body) {
-                      @Choice(_, _, _) =>
-                        match (evalCore(ctx1, body, [])) {
-                          @Err(_) => { choice = None, ctx = ctx1 },
-                          @Ok(@{ chVal = value, ctx2 = ctx }) =>
-                            let withNominal = match (chVal) {
-                              @SemChoiceType(t, e, g, _, src, sp) =>
-                                SemChoiceType(t, e, g, Some(id), src, sp),
-                              other => other
-                            } in
-                            let withSource = semTypeAttachSource(
-                              withNominal,
-                              id,
-                              [],
-                              definitionSourceExpandableP(def),
-                              Some(def.kind),
-                              [],
-                              None
-                            ) in
-                            { choice = Some(withSource), ctx = ctx2 }
-                        },
-                      _ => { choice = None, ctx = ctx1 }
+  match (val) {
+    @SemChoiceType(_, _, _, _, _, _) => { choice = Some(val), ctx = ctx },
+    @SemNeutral(_, @NeutralGlobal(id), @[], _, _) =>
+      match (lookupCoreDef(ctx.globals, id)) {
+        @None => { choice = None, ctx = ctx },
+        @Some(def) =>
+          let isChoiceKind = def.kind == DefInductive
+            || def.kind == DefNominal in
+          if !isChoiceKind then
+            { choice = None, ctx = ctx }
+          else
+            match (def.body) {
+              @Some(body) =>
+                match (body) {
+                  @Choice(_, _, _) =>
+                    match (evalCore(ctx, body, [])) {
+                      @Err(_) => { choice = None, ctx = ctx },
+                      @Ok(@{ chVal = value, ctx2 = ctx }) =>
+                        let withNominal = match (chVal) {
+                          @SemChoiceType(t, e, g, _, src, sp) =>
+                            SemChoiceType(t, e, g, Some(id), src, sp),
+                          other => other
+                        } in
+                        let withSource = semTypeAttachSource(
+                          withNominal,
+                          id,
+                          [],
+                          definitionSourceExpandableP(def),
+                          Some(def.kind),
+                          [],
+                          None
+                        ) in
+                        { choice = Some(withSource), ctx = ctx2 }
                     },
-                  @None => { choice = None, ctx = ctx1 }
-                }
-          },
-        _ => { choice = None, ctx = ctx1 }
-      }
+                  _ => { choice = None, ctx = ctx }
+                },
+              @None => { choice = None, ctx = ctx }
+            }
+      },
+    _ => { choice = None, ctx = ctx }
   }
 
 bindingsToRefineEntries: List(KernelBinding) -> List(RefineEntry)
@@ -496,10 +517,19 @@ kernelRefineContext = (ctx, kctx, targetLevel, rep) =>
     targetLevel,
     rep
   ) in
+  let newBindings = applyRefineEntriesToBindings(kctx.bindings, r.entries) in
+  let rebuilt = rebuildEnvAndVarTypesLoop(
+    newBindings,
+    kctx.depth - 1,
+    [],
+    []
+  ) in
   {
     kctx = {
       ...kctx,
-      bindings = applyRefineEntriesToBindings(kctx.bindings, r.entries)
+      bindings = newBindings,
+      env = rebuilt.env,
+      varTypes = rebuilt.varTypes
     },
     ctx = r.ctx
   }
@@ -516,10 +546,19 @@ kernelFamilyRefineContext = (ctx, kctx, substs) =>
     kctx.depth,
     substs
   ) in
+  let newBindings = applyRefineEntriesToBindings(kctx.bindings, r.entries) in
+  let rebuilt = rebuildEnvAndVarTypesLoop(
+    newBindings,
+    kctx.depth - 1,
+    [],
+    []
+  ) in
   {
     kctx = {
       ...kctx,
-      bindings = applyRefineEntriesToBindings(kctx.bindings, r.entries)
+      bindings = newBindings,
+      env = rebuilt.env,
+      varTypes = rebuilt.varTypes
     },
     ctx = r.ctx
   }

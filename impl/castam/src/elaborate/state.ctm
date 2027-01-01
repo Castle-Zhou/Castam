@@ -53,6 +53,7 @@ import impl "core/ast"
   EvalCtx,
   makeEvalCtx,
   evalCtxWithGlobals,
+  evalCtxExtendWithNewGlobals,
   evalCtxRegisterDef,
   evalCtxLookupMeta,
   evalCtxInsertMeta,
@@ -473,6 +474,12 @@ stateWithGlobals: (ElabState, GlobalEnv) -> ElabState
 stateWithGlobals = (state, globals) => {
   ...state,
   evalCtx = evalCtxWithGlobals(state.evalCtx, globals)
+}
+
+stateExtendWithNewGlobals: (ElabState, GlobalEnv) -> ElabState
+stateExtendWithNewGlobals = (state, globals) => {
+  ...state,
+  evalCtx = evalCtxExtendWithNewGlobals(state.evalCtx, globals)
 }
 
 stateRegisterDef: (ElabState, CoreDef) -> ElabState
@@ -905,33 +912,31 @@ reservedSurfaceNames: List(String) = appendList<String>(
 )
 
 surfaceKeywordNames: List(String) = [
-  "let",
-  "in",
-  "if",
-  "then",
-  "else",
-  "match",
-  "choice",
-  "newtype",
-  "interface",
-  "impl",
-  "mutual",
-  "import",
-  "export",
-  "oracle",
-  "total",
-  "erase",
-  "linear",
   "affine",
   "as",
-  "where",
+  "choice",
+  "decide",
   "do",
-  "proof",
-  "ensures",
-  "decreases",
+  "else",
+  "erase",
+  "export",
+  "if",
+  "impl",
+  "import",
   "impossible",
-  "unique",
-  "rewrite"
+  "in",
+  "interface",
+  "let",
+  "linear",
+  "match",
+  "mutual",
+  "newtype",
+  "oracle",
+  "proof",
+  "rewrite",
+  "then",
+  "total",
+  "where"
 ]
 
 surfaceKeywordNameP: String -> Bool
@@ -1037,6 +1042,7 @@ export {
   restoreElabState,
   stateWithEvalCtx,
   stateWithGlobals,
+  stateExtendWithNewGlobals,
   stateRegisterDef,
   stateRegisterName,
   lookupSurfaceGlobal,

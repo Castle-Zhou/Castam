@@ -1,4 +1,5 @@
 M = import("std:map")
+Strings = import("std:string")
 @{ Span, Diagnostic } = import("frontend/span")
 @{
   Multiplicity,
@@ -12,6 +13,7 @@ M = import("std:map")
   RecEntry,
   CoreTerm,
   CoreDef,
+  GlobalEnv,
   listLenInt,
   listGetInt,
   coreTermSpan,
@@ -24,6 +26,7 @@ import impl "core/ast"
   SemNeutralHead,
   SemSpineFrame,
   SemVal,
+  McCachedLeaf,
   EvalCtx,
   EvalOut,
   enterCapturedGlobals,
@@ -32,6 +35,9 @@ import impl "core/ast"
   makeSemNeutralVar,
   unwrapSemMultiplicity,
   unwrapSemNewtype,
+  semTypeOrigin,
+  semTypeSourceHead,
+  semTypeSourceArgs,
   semChoiceSourceGlobalId,
   semChoiceSourceArgs
 } = import("core/value")
@@ -328,6 +334,25 @@ isSemUniverseForced = (ctx, val) =>
 showMaybeStr: Maybe(String) -> String
 showMaybeStr = @None => "none" <| @Some(s) => "some:" + s
 
+mcSpanKey: Maybe(Span) -> String
+mcSpanKey =
+  @None => "_"
+  <| @Some(sp) =>
+    show(sp.startLine)
+      + ":"
+      + show(sp.startColumn)
+      + "-"
+      + show(sp.endLine)
+      + ":"
+      + show(sp.endColumn)
+
+mcMultTag: Multiplicity -> String
+mcMultTag =
+  @Default => "D"
+  <| @Affine => "A"
+  <| @Linear => "L"
+  <| @Erased => "E"
+
 mutual {
   mcTypeKeyList: (EvalCtx, List(SemVal), Int) -> { key: String, ctx: EvalCtx }
   mcTypeKeyList <- (ctx, vals, depth) =>
@@ -367,7 +392,7 @@ mutual {
         @Ok(@{ forced = value, ctx1 = ctx }) =>
           match (forced) {
             @SemUniverse(_, _, _, _) => { key = ":universe", ctx = ctx1 },
-            @SemNeutral(head, spine, _, _) =>
+            @SemNeutral(_, head, spine, _, _) =>
               let hKey = match (head) {
                 @NeutralVar(lvl) => "var:" + show(lvl),
                 @NeutralGlobal(id) => "global:" + id,
@@ -378,21 +403,62 @@ mutual {
                 key = "neutral(" + hKey + "|" + sRes.key + ")",
                 ctx = sRes.ctx
               },
-            @SemRecordType(term, env, _, _, _) =>
-              let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
-              {
-                key = "record(" + show(term) + "|" + envRes.key + ")",
-                ctx = envRes.ctx
+            @SemRecordType(term, _, _, _, span) =>
+              match (semTypeSourceHead(forced)) {
+                @Some(src) =>
+                  let projs = Strings.join(src.projections, ".") in
+                  let argsRes = mcTypeKeyList(
+                    ctx1,
+                    semTypeSourceArgs(forced),
+                    depth + 1
+                  ) in
+                  {
+                    key = "rec("
+                      + src.globalId
+                      + "|"
+                      + projs
+                      + "|"
+                      + argsRes.key
+                      + ")",
+                    ctx = argsRes.ctx
+                  },
+                @None =>
+                  let fieldNames = Strings.join(
+                    mapList<Key, String>(recordKeysOf(term), k => k.name),
+                    ","
+                  ) in
+                  {
+                    key = "rec-anon("
+                      + fieldNames
+                      + "@"
+                      + mcSpanKey(span)
+                      + ")",
+                    ctx = ctx1
+                  }
               },
-            @SemChoiceType(term, env, _, nomId, _, _) =>
+            @SemChoiceType(_, _, _, nomId, _, span) =>
               let srcId = semChoiceSourceGlobalId(forced) in
               if isNone(srcId) && isNone(nomId) then
-                let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
+                let ctorNames = Strings.join(
+                  mapList<ConstructorSpec, String>(
+                    semChoiceConstructorSpecs(forced),
+                    s => s.name
+                  ),
+                  ","
+                ) in
                 {
-                  key = "choice-anon(" + show(term) + "|" + envRes.key + ")",
-                  ctx = envRes.ctx
+                  key = "choice-anon("
+                    + ctorNames
+                    + "@"
+                    + mcSpanKey(span)
+                    + ")",
+                  ctx = ctx1
                 }
               else
+                let projs = match (semTypeOrigin(forced)) {
+                  @Some(origin) => Strings.join(origin.projections, "."),
+                  @None => ""
+                } in
                 let argsRes = mcTypeKeyList(
                   ctx1,
                   semChoiceSourceArgs(forced),
@@ -401,6 +467,8 @@ mutual {
                 {
                   key = "choice("
                     + showMaybeStr(srcId)
+                    + "|"
+                    + projs
                     + "|"
                     + showMaybeStr(nomId)
                     + "|"
@@ -412,7 +480,7 @@ mutual {
               mcTypeKeyStr(ctx1, under, depth + 1),
             @SemMultiplicityType(m, inner, _, _, _) =>
               let r = mcTypeKeyStr(ctx1, inner, depth + 1) in
-              { key = "mult(" + show(m) + "|" + r.key + ")", ctx = r.ctx },
+              { key = "mult(" + mcMultTag(m) + "|" + r.key + ")", ctx = r.ctx },
             @SemPiGroup(_, _, _, _, _) => { key = ":pi", ctx = ctx1 },
             @SemEqualType(_, _, _, _, _, _) => { key = ":equal", ctx = ctx1 },
             @SemAccType(_, _, _, _, _, _) => { key = ":acc", ctx = ctx1 },
@@ -421,70 +489,352 @@ mutual {
       }
 }
 
+mcNoCycleDepth: Int = 999999
+
+mcMinInt: (Int, Int) -> Int
+mcMinInt = (a, b) => if a < b then a else b
+
+mcCachedLeavesEmpty: List(McCachedLeaf) -> Bool
+mcCachedLeavesEmpty = @[] => True <| _ => False
+
+mcFieldsToSegs: List(String) -> List(McPathSeg)
+mcFieldsToSegs <- fs =>
+  match (fs) {
+    @[] => [],
+    @[f, ...rest] => [SegField(f), ...mcFieldsToSegs(rest)]
+  }
+
+mcMaterializeLeaves: (List(McPathSeg), List(McCachedLeaf)) -> List(McLeaf)
+mcMaterializeLeaves = (prefix, cached) =>
+  match (cached) {
+    @[] => [],
+    _ =>
+      mapList<McCachedLeaf, McLeaf>(
+        cached,
+        c => {
+          path = appendList<McPathSeg>(prefix, mcFieldsToSegs(c.fields)),
+          mult = c.mult
+        }
+      )
+  }
+
+mcJoinCachedLeaves: List(McCachedLeaf) -> Multiplicity
+mcJoinCachedLeaves = leaves =>
+  foldl<McCachedLeaf, Multiplicity>(
+    leaves,
+    Default,
+    (acc, l) => mcJoin(acc, l.mult)
+  )
+
+mcGlobalDefResolvedP: (EvalCtx, String) -> Bool
+mcGlobalDefResolvedP = (ctx, id) =>
+  match (lookupCoreDef(ctx.globals, id)) {
+    @Some(def) => def.kind == DefOracle || isSome(def.body),
+    @None => False
+  }
+
 mutual {
-  mcFieldRestriction: (
+  mcCacheKeyList: (EvalCtx, List(SemVal), Bool, Int) -> {
+    keyOpt: Maybe(String),
+    ctx: EvalCtx
+  }
+  mcCacheKeyList <- (ctx, vals, allowNeutralVar, depth) =>
+    match (vals) {
+      @[] => { keyOpt = Some(""), ctx = ctx },
+      @[v, ...rest] =>
+        let r1 = mcCacheKey(ctx, v, allowNeutralVar, depth) in
+        match (r1.keyOpt) {
+          @None => { keyOpt = None, ctx = r1.ctx },
+          @Some(k1) =>
+            let r2 = mcCacheKeyList(r1.ctx, rest, allowNeutralVar, depth) in
+            match (r2.keyOpt) {
+              @None => { keyOpt = None, ctx = r2.ctx },
+              @Some(k2) => { keyOpt = Some(k1 + "," + k2), ctx = r2.ctx }
+            }
+        }
+    }
+
+  mcCacheKeySpine: (EvalCtx, List(SemSpineFrame), Bool, Int) -> {
+    keyOpt: Maybe(String),
+    ctx: EvalCtx
+  }
+  mcCacheKeySpine <- (ctx, spine, allowNeutralVar, depth) =>
+    match (spine) {
+      @[] => { keyOpt = Some(""), ctx = ctx },
+      @[frame, ...rest] =>
+        let r1: { keyOpt: Maybe(String), ctx: EvalCtx } = match (frame) {
+          @SpineApp(args) =>
+            let ar = mcCacheKeyList(ctx, args, allowNeutralVar, depth) in
+            match (ar.keyOpt) {
+              @None => { keyOpt = None, ctx = ar.ctx },
+              @Some(ak) => { keyOpt = Some("(" + ak + ")"), ctx = ar.ctx }
+            },
+          @SpineProj(k) => { keyOpt = Some("." + k), ctx = ctx }
+        } in
+        match (r1.keyOpt) {
+          @None => r1,
+          @Some(k1) =>
+            let r2 = mcCacheKeySpine(r1.ctx, rest, allowNeutralVar, depth) in
+            match (r2.keyOpt) {
+              @None => { keyOpt = None, ctx = r2.ctx },
+              @Some(k2) => { keyOpt = Some(k1 + k2), ctx = r2.ctx }
+            }
+        }
+    }
+
+  mcCacheKey: (EvalCtx, SemVal, Bool, Int) -> {
+    keyOpt: Maybe(String),
+    ctx: EvalCtx
+  }
+  mcCacheKey <- (ctx, val, allowNeutralVar, depth) =>
+    if depth > 16 then
+      { keyOpt = None, ctx = ctx }
+    else
+      match (forceSem(ctx, val)) {
+        @Err(_) => { keyOpt = None, ctx = ctx },
+        @Ok(@{ forced = value, ctx1 = ctx }) =>
+          match (forced) {
+            @SemUniverse(_, _, _, _) => { keyOpt = Some(":U"), ctx = ctx1 },
+            @SemEqualType(_, _, _, _, _, _) => {
+              keyOpt = Some(":Eq"),
+              ctx = ctx1
+            },
+            @SemAccType(_, _, _, _, _, _) => {
+              keyOpt = Some(":Acc"),
+              ctx = ctx1
+            },
+            @SemPiGroup(piTerm, _, _, _, _) => {
+              keyOpt = Some(":Pi:" + mcMultTag(piGroupMultOf(piTerm))),
+              ctx = ctx1
+            },
+            @SemMultiplicityType(m, inner, _, _, _) =>
+              let r = mcCacheKey(ctx1, inner, allowNeutralVar, depth + 1) in
+              match (r.keyOpt) {
+                @None => r,
+                @Some(ik) => {
+                  keyOpt = Some("M(" + mcMultTag(m) + "|" + ik + ")"),
+                  ctx = r.ctx
+                }
+              },
+            @SemNewtypeType(_, _, _, _, under, _, _) =>
+              mcCacheKey(ctx1, under, allowNeutralVar, depth + 1),
+            @SemNeutral(_, head, spine, _, _) =>
+              match (head) {
+                @NeutralGlobal(id) =>
+                  if !mcGlobalDefResolvedP(ctx1, id) then
+                    { keyOpt = None, ctx = ctx1 }
+                  else
+                    let sRes = mcCacheKeySpine(
+                      ctx1,
+                      spine,
+                      allowNeutralVar,
+                      depth + 1
+                    ) in
+                    match (sRes.keyOpt) {
+                      @None => sRes,
+                      @Some(sk) => {
+                        keyOpt = Some("G(" + id + "|" + sk + ")"),
+                        ctx = sRes.ctx
+                      }
+                    },
+                @NeutralVar(lvl) =>
+                  if !allowNeutralVar then
+                    { keyOpt = None, ctx = ctx1 }
+                  else
+                    let sRes = mcCacheKeySpine(
+                      ctx1,
+                      spine,
+                      allowNeutralVar,
+                      depth + 1
+                    ) in
+                    match (sRes.keyOpt) {
+                      @None => sRes,
+                      @Some(sk) => {
+                        keyOpt = Some("V(" + show(lvl) + "|" + sk + ")"),
+                        ctx = sRes.ctx
+                      }
+                    },
+                @NeutralBlocked(_) => { keyOpt = None, ctx = ctx1 }
+              },
+            @SemRecordType(_, env, _, _, span) =>
+              match (semTypeOrigin(forced)) {
+                @Some(origin) =>
+                  let projs = Strings.join(origin.projections, ".") in
+                  let envRes = mcCacheKeyList(
+                    ctx1,
+                    env,
+                    allowNeutralVar,
+                    depth + 1
+                  ) in
+                  match (envRes.keyOpt) {
+                    @None => envRes,
+                    @Some(ek) => {
+                      keyOpt = Some(
+                        "R("
+                          + origin.globalId
+                          + "|"
+                          + projs
+                          + "|"
+                          + mcSpanKey(span)
+                          + "|"
+                          + ek
+                          + ")"
+                      ),
+                      ctx = envRes.ctx
+                    }
+                  },
+                @None => { keyOpt = None, ctx = ctx1 }
+              },
+            @SemChoiceType(_, env, _, nomId, _, span) =>
+              match (semTypeOrigin(forced)) {
+                @Some(origin) =>
+                  let projs = Strings.join(origin.projections, ".") in
+                  let envRes = mcCacheKeyList(
+                    ctx1,
+                    env,
+                    allowNeutralVar,
+                    depth + 1
+                  ) in
+                  match (envRes.keyOpt) {
+                    @None => envRes,
+                    @Some(ek) => {
+                      keyOpt = Some(
+                        "C("
+                          + origin.globalId
+                          + "|"
+                          + projs
+                          + "|"
+                          + showMaybeStr(nomId)
+                          + "|"
+                          + mcSpanKey(span)
+                          + "|"
+                          + ek
+                          + ")"
+                      ),
+                      ctx = envRes.ctx
+                    }
+                  },
+                @None =>
+                  match (nomId) {
+                    @Some(nid) =>
+                      match (env) {
+                        @[] => {
+                          keyOpt = Some(
+                            "CN(" + nid + "|" + mcSpanKey(span) + ")"
+                          ),
+                          ctx = ctx1
+                        },
+                        _ => { keyOpt = None, ctx = ctx1 }
+                      },
+                    @None => { keyOpt = None, ctx = ctx1 }
+                  }
+              },
+            _ => { keyOpt = None, ctx = ctx1 }
+          }
+      }
+}
+
+McLeavesCoreOut = {
+  leaves: List(McCachedLeaf),
+  minVisited: Int,
+  cacheable: Bool,
+  ctx: EvalCtx
+}
+
+mutual {
+  mcFieldRestrictionCore: (
     EvalCtx,
     SemVal,
     Multiplicity,
-    M.Map(String, Bool),
+    M.Map(String, Int),
     Int
-  ) -> { mult: Multiplicity, ctx: EvalCtx }
-  mcFieldRestriction <- (ctx, fieldType, inherited, visited, depth) =>
-    let r = mcTypeLeaves(ctx, fieldType, [], Default, visited, depth + 1) in
-    let joined = mcJoinAll(
-      mapList<McLeaf, Multiplicity>(r.leaves, l => l.mult)
+  ) -> { mult: Multiplicity, minVisited: Int, cacheable: Bool, ctx: EvalCtx }
+  mcFieldRestrictionCore <- (ctx, fieldType, inherited, visited, depth) =>
+    let r = mcTypeLeavesCore(
+      ctx,
+      fieldType,
+      Default,
+      visited,
+      False,
+      depth + 1
     ) in
-    { mult = mcCombine(inherited, joined), ctx = r.ctx }
+    let joined = mcJoinCachedLeaves(r.leaves) in
+    {
+      mult = mcCombine(inherited, joined),
+      minVisited = r.minVisited,
+      cacheable = r.cacheable,
+      ctx = r.ctx
+    }
 
-  mcRecordFieldsLeavesLoop: (
+  mcRecordFieldsLeavesCore: (
     EvalCtx,
     List(Key),
     List(SemVal),
-    List(McPathSeg),
     Multiplicity,
-    M.Map(String, Bool),
+    M.Map(String, Int),
     Int,
-    List(McLeaf)
-  ) -> { leaves: List(McLeaf), ctx: EvalCtx }
-  mcRecordFieldsLeavesLoop <- (
+    List(McCachedLeaf),
+    Int,
+    Bool
+  ) -> McLeavesCoreOut
+  mcRecordFieldsLeavesCore <- (
     ctx,
     fields,
     curEnv,
-    prefix,
     inherited,
     visited,
     depth,
-    revAcc
+    revAcc,
+    minVis,
+    cacheable
   ) =>
     match (fields) {
-      @[] => { leaves = reverse<McLeaf>(revAcc), ctx = ctx },
+      @[] => {
+        leaves = reverse<McCachedLeaf>(revAcc),
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[field, ...rest] =>
-        let fieldPrefix = appendList<McPathSeg>(
-          prefix,
-          [SegField(field.name)]
-        ) in
-        let evalRes: { tyOpt: Maybe(SemVal), ctx: EvalCtx } = match (
-          evalCore(ctx, field.type, curEnv)
-        ) {
-          @Ok(r) => { tyOpt = Some(r.value), ctx = r.ctx },
-          @Err(_) => { tyOpt = None, ctx = ctx }
+        let evalRes: {
+          tyOpt: Maybe(SemVal),
+          okEval: Bool,
+          ctx: EvalCtx
+        } = match (evalCore(ctx, field.type, curEnv)) {
+          @Ok(r) => { tyOpt = Some(r.value), okEval = True, ctx = r.ctx },
+          @Err(_) => { tyOpt = None, okEval = False, ctx = ctx }
         } in
         let univRes: { isUniv: Bool, ctx: EvalCtx } = match (evalRes.tyOpt) {
           @Some(ft) => isSemUniverseForced(evalRes.ctx, ft),
           @None => { isUniv = False, ctx = evalRes.ctx }
         } in
+        let baseCache = cacheable && evalRes.okEval in
         let stepRes: {
-          revAcc: List(McLeaf),
+          revAcc: List(McCachedLeaf),
+          minVis: Int,
+          cacheable: Bool,
           ctx: EvalCtx
         } = if field.multiplicity == Erased || univRes.isUniv then
-          { revAcc = revAcc, ctx = univRes.ctx }
+          {
+            revAcc = revAcc,
+            minVis = minVis,
+            cacheable = baseCache,
+            ctx = univRes.ctx
+          }
         else
           let combined = mcCombine(inherited, field.multiplicity) in
           if combined == Erased then
-            { revAcc = revAcc, ctx = univRes.ctx }
+            {
+              revAcc = revAcc,
+              minVis = minVis,
+              cacheable = baseCache,
+              ctx = univRes.ctx
+            }
           else if field.multiplicity != Default then
             {
-              revAcc = [{ path = fieldPrefix, mult = combined }, ...revAcc],
+              revAcc = [{ fields = [field.name], mult = combined }, ...revAcc],
+              minVis = minVis,
+              cacheable = baseCache,
               ctx = univRes.ctx
             }
           else
@@ -493,54 +843,84 @@ mutual {
                 if inherited != Default then
                   {
                     revAcc = [
-                      { path = fieldPrefix, mult = inherited },
+                      { fields = [field.name], mult = inherited },
                       ...revAcc
                     ],
+                    minVis = minVis,
+                    cacheable = False,
                     ctx = univRes.ctx
                   }
                 else
-                  { revAcc = revAcc, ctx = univRes.ctx },
+                  {
+                    revAcc = revAcc,
+                    minVis = minVis,
+                    cacheable = False,
+                    ctx = univRes.ctx
+                  },
               @Some(ft) =>
-                let nested = mcTypeLeaves(
+                let nested = mcTypeLeavesCore(
                   univRes.ctx,
                   ft,
-                  fieldPrefix,
                   inherited,
                   visited,
+                  False,
                   depth + 1
                 ) in
-                let nextRev = foldl<McLeaf, List(McLeaf)>(
-                  nested.leaves,
-                  revAcc,
-                  (acc, leaf) => [leaf, ...acc]
-                ) in
-                { revAcc = nextRev, ctx = nested.ctx }
+                let nextRev = match (nested.leaves) {
+                  @[] => revAcc,
+                  _ =>
+                    foldl<McCachedLeaf, List(McCachedLeaf)>(
+                      nested.leaves,
+                      revAcc,
+                      (acc, leaf) => [
+                        {
+                          fields = [field.name, ...leaf.fields],
+                          mult = leaf.mult
+                        },
+                        ...acc
+                      ]
+                    )
+                } in
+                {
+                  revAcc = nextRev,
+                  minVis = mcMinInt(minVis, nested.minVisited),
+                  cacheable = baseCache && nested.cacheable,
+                  ctx = nested.ctx
+                }
             } in
         let alloc = allocateSyntheticLevels(stepRes.ctx, 1) in
         let nextEnv = [makeSemNeutralVar(alloc.base), ...curEnv] in
-        mcRecordFieldsLeavesLoop(
+        mcRecordFieldsLeavesCore(
           alloc.ctx,
           rest,
           nextEnv,
-          prefix,
           inherited,
           visited,
           depth,
-          stepRes.revAcc
+          stepRes.revAcc,
+          stepRes.minVis,
+          stepRes.cacheable
         )
     }
 
-  mcChoicePayloadsMultLoop: (
+  mcChoicePayloadsMultCore: (
     EvalCtx,
     ConstructorSpec,
     List(SemVal),
     Int,
     Multiplicity,
     Multiplicity,
-    M.Map(String, Bool),
-    Int
-  ) -> { combined: Multiplicity, ctx: EvalCtx }
-  mcChoicePayloadsMultLoop <- (
+    M.Map(String, Int),
+    Int,
+    Int,
+    Bool
+  ) -> {
+    combined: Multiplicity,
+    minVisited: Int,
+    cacheable: Bool,
+    ctx: EvalCtx
+  }
+  mcChoicePayloadsMultCore <- (
     ctx,
     spec,
     payloadTypes,
@@ -548,30 +928,54 @@ mutual {
     inherited,
     combined,
     visited,
-    depth
+    depth,
+    minVis,
+    cacheable
   ) =>
     match (payloadTypes) {
-      @[] => { combined = combined, ctx = ctx },
+      @[] => {
+        combined = combined,
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[pt, ...rest] =>
         let pm = coreConstructorPayloadMultiplicity(spec, idx) in
         let uRes = isSemUniverseForced(ctx, pt) in
         let step: {
           combined: Multiplicity,
+          minVis: Int,
+          cacheable: Bool,
           ctx: EvalCtx
         } = if uRes.isUniv || pm == Erased then
-          { combined = combined, ctx = uRes.ctx }
+          {
+            combined = combined,
+            minVis = minVis,
+            cacheable = cacheable,
+            ctx = uRes.ctx
+          }
         else if pm != Default then
-          { combined = mcCombine(combined, pm), ctx = uRes.ctx }
+          {
+            combined = mcCombine(combined, pm),
+            minVis = minVis,
+            cacheable = cacheable,
+            ctx = uRes.ctx
+          }
         else
-          let fr = mcFieldRestriction(
+          let fr = mcFieldRestrictionCore(
             uRes.ctx,
             pt,
             inherited,
             visited,
             depth
           ) in
-          { combined = mcJoin(combined, fr.mult), ctx = fr.ctx } in
-        mcChoicePayloadsMultLoop(
+          {
+            combined = mcJoin(combined, fr.mult),
+            minVis = mcMinInt(minVis, fr.minVisited),
+            cacheable = cacheable && fr.cacheable,
+            ctx = fr.ctx
+          } in
+        mcChoicePayloadsMultCore(
           step.ctx,
           spec,
           rest,
@@ -579,39 +983,56 @@ mutual {
           inherited,
           step.combined,
           visited,
-          depth
+          depth,
+          step.minVis,
+          step.cacheable
         )
     }
 
-  mcChoiceSpecsMultLoop: (
+  mcChoiceSpecsMultCore: (
     EvalCtx,
     SemVal,
     List(ConstructorSpec),
     Multiplicity,
     Multiplicity,
-    M.Map(String, Bool),
-    Int
-  ) -> { combined: Multiplicity, ctx: EvalCtx }
-  mcChoiceSpecsMultLoop <- (
+    M.Map(String, Int),
+    Int,
+    Int,
+    Bool
+  ) -> {
+    combined: Multiplicity,
+    minVisited: Int,
+    cacheable: Bool,
+    ctx: EvalCtx
+  }
+  mcChoiceSpecsMultCore <- (
     ctx,
     choiceVal,
     specs,
     inherited,
     combined,
     visited,
-    depth
+    depth,
+    minVis,
+    cacheable
   ) =>
     match (specs) {
-      @[] => { combined = combined, ctx = ctx },
+      @[] => {
+        combined = combined,
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[spec, ...rest] =>
         let ptsRes: {
           pts: List(SemVal),
+          okEval: Bool,
           ctx: EvalCtx
         } = match (evalChoicePayloadTypes(ctx, choiceVal, spec)) {
-          @Ok(r) => { pts = r.value, ctx = r.ctx },
-          @Err(_) => { pts = [], ctx = ctx }
+          @Ok(r) => { pts = r.value, okEval = True, ctx = r.ctx },
+          @Err(_) => { pts = [], okEval = False, ctx = ctx }
         } in
-        let step = mcChoicePayloadsMultLoop(
+        let step = mcChoicePayloadsMultCore(
           ptsRes.ctx,
           spec,
           ptsRes.pts,
@@ -619,117 +1040,410 @@ mutual {
           inherited,
           combined,
           visited,
-          depth
+          depth,
+          minVis,
+          cacheable && ptsRes.okEval
         ) in
-        mcChoiceSpecsMultLoop(
+        mcChoiceSpecsMultCore(
           step.ctx,
           choiceVal,
           rest,
           inherited,
           step.combined,
           visited,
-          depth
+          depth,
+          step.minVisited,
+          step.cacheable
         )
     }
 
-  mcTypeLeaves: (
+  mcTypeLeavesCore: (
     EvalCtx,
     SemVal,
-    List(McPathSeg),
     Multiplicity,
-    M.Map(String, Bool),
+    M.Map(String, Int),
+    Bool,
     Int
-  ) -> { leaves: List(McLeaf), ctx: EvalCtx }
-  mcTypeLeaves <- (ctx, tyVal, prefix, inherited, visited, depth) =>
-    if depth > 48 then
-      { leaves = [], ctx = ctx }
+  ) -> McLeavesCoreOut
+  mcTypeLeavesCore <- (ctx, tyVal, inherited, visited, visitedEmpty, depth) =>
+    if inherited == Erased then
+      { leaves = [], minVisited = mcNoCycleDepth, cacheable = True, ctx = ctx }
+    else if depth > 48 then
+      { leaves = [], minVisited = mcNoCycleDepth, cacheable = False, ctx = ctx }
     else
       match (forceSem(ctx, tyVal)) {
-        @Err(_) => { leaves = [], ctx = ctx },
+        @Err(_) => {
+          leaves = [],
+          minVisited = mcNoCycleDepth,
+          cacheable = False,
+          ctx = ctx
+        },
         @Ok(@{ forced = value, ctx1 = ctx }) =>
           match (forced) {
-            @SemUniverse(_, _, _, _) => { leaves = [], ctx = ctx1 },
-            @SemEqualType(_, _, _, _, _, _) => { leaves = [], ctx = ctx1 },
-            @SemAccType(_, _, _, _, _, _) => { leaves = [], ctx = ctx1 },
+            @SemUniverse(_, _, _, _) => {
+              leaves = [],
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
+            @SemEqualType(_, _, _, _, _, _) => {
+              leaves = [],
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
+            @SemAccType(_, _, _, _, _, _) => {
+              leaves = [],
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
             @SemMultiplicityType(m, inner, _, _, _) =>
               let combined = mcCombine(inherited, m) in
               if combined == Erased then
-                { leaves = [], ctx = ctx1 }
+                {
+                  leaves = [],
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ctx1
+                }
               else
-                mcTypeLeaves(ctx1, inner, prefix, combined, visited, depth + 1),
+                mcTypeLeavesCore(
+                  ctx1,
+                  inner,
+                  combined,
+                  visited,
+                  visitedEmpty,
+                  depth + 1
+                ),
             @SemNewtypeType(_, _, _, _, under, _, _) =>
-              mcTypeLeaves(ctx1, under, prefix, inherited, visited, depth + 1),
+              mcTypeLeavesCore(
+                ctx1,
+                under,
+                inherited,
+                visited,
+                visitedEmpty,
+                depth + 1
+              ),
             @SemPiGroup(piTerm, _, _, _, _) =>
               let combined = mcCombine(inherited, piGroupMultOf(piTerm)) in
               if combined == Default || combined == Erased then
-                { leaves = [], ctx = ctx1 }
-              else
-                { leaves = [{ path = prefix, mult = combined }], ctx = ctx1 },
-            @SemRecordType(recTerm, env, globals, _, _) =>
-              let kRes = mcTypeKeyStr(ctx1, forced, 0) in
-              if M.member<String, Bool>(visited, kRes.key) then
-                if inherited != Default then
-                  {
-                    leaves = [{ path = prefix, mult = inherited }],
-                    ctx = kRes.ctx
-                  }
-                else
-                  { leaves = [], ctx = kRes.ctx }
-              else
-                let nextVisited = M.insert<String, Bool>(
-                  visited,
-                  kRes.key,
-                  True
-                ) in
-                let capCtx = enterCapturedGlobals(kRes.ctx, globals) in
-                let r = mcRecordFieldsLeavesLoop(
-                  capCtx,
-                  recordKeysOf(recTerm),
-                  env,
-                  prefix,
-                  inherited,
-                  nextVisited,
-                  depth,
-                  []
-                ) in
                 {
-                  leaves = r.leaves,
-                  ctx = exitCapturedGlobals(kRes.ctx, r.ctx)
+                  leaves = [],
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ctx1
+                }
+              else
+                {
+                  leaves = [{ fields = [], mult = combined }],
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ctx1
                 },
-            @SemChoiceType(_, _, _, _, _, _) =>
-              let kRes = mcTypeKeyStr(ctx1, forced, 0) in
-              if M.member<String, Bool>(visited, kRes.key) then
-                { leaves = [], ctx = kRes.ctx }
+            @SemMeta(_, _, _, _) =>
+              let leaves: List(
+                McCachedLeaf
+              ) = if inherited == Default then
+                []
               else
-                let nextVisited = M.insert<String, Bool>(
-                  visited,
-                  kRes.key,
-                  True
-                ) in
-                let r = mcChoiceSpecsMultLoop(
-                  kRes.ctx,
-                  forced,
-                  semChoiceConstructorSpecs(forced),
-                  inherited,
-                  inherited,
-                  nextVisited,
-                  depth
-                ) in
-                if r.combined != Default && r.combined != Erased then
-                  {
-                    leaves = [{ path = prefix, mult = r.combined }],
-                    ctx = r.ctx
+                [{ fields = [], mult = inherited }] in
+              {
+                leaves = leaves,
+                minVisited = mcNoCycleDepth,
+                cacheable = False,
+                ctx = ctx1
+              },
+            @SemBlockedCase(_, _, _, _, _) =>
+              let leaves: List(
+                McCachedLeaf
+              ) = if inherited == Default then
+                []
+              else
+                [{ fields = [], mult = inherited }] in
+              {
+                leaves = leaves,
+                minVisited = mcNoCycleDepth,
+                cacheable = False,
+                ctx = ctx1
+              },
+            @SemBlockedRewrite(_, _, _, _, _) =>
+              let leaves: List(
+                McCachedLeaf
+              ) = if inherited == Default then
+                []
+              else
+                [{ fields = [], mult = inherited }] in
+              {
+                leaves = leaves,
+                minVisited = mcNoCycleDepth,
+                cacheable = False,
+                ctx = ctx1
+              },
+            @SemBlockedWfRec(_, _, _, _, _) =>
+              let leaves: List(
+                McCachedLeaf
+              ) = if inherited == Default then
+                []
+              else
+                [{ fields = [], mult = inherited }] in
+              {
+                leaves = leaves,
+                minVisited = mcNoCycleDepth,
+                cacheable = False,
+                ctx = ctx1
+              },
+            @SemNeutral(_, head, _, _, _) =>
+              let leaves: List(
+                McCachedLeaf
+              ) = if inherited == Default then
+                []
+              else
+                [{ fields = [], mult = inherited }] in
+              let okCache = match (head) {
+                @NeutralGlobal(id) => mcGlobalDefResolvedP(ctx1, id),
+                @NeutralVar(_) => True,
+                @NeutralBlocked(_) => False
+              } in
+              {
+                leaves = leaves,
+                minVisited = mcNoCycleDepth,
+                cacheable = okCache,
+                ctx = ctx1
+              },
+            @SemRecordType(recTerm, env, globals, _, _) =>
+              let ckRes = mcCacheKey(ctx1, forced, True, 0) in
+              let cachedHit: Maybe(List(McCachedLeaf)) = match (ckRes.keyOpt) {
+                @Some(cKey) =>
+                  let fullKey = mcMultTag(inherited) + ":" + cKey in
+                  match (
+                    M.lookup<String, List(McCachedLeaf)>(
+                      ckRes.ctx.mcLeavesCache,
+                      fullKey
+                    )
+                  ) {
+                    @Some(hit) =>
+                      if visitedEmpty
+                        || inherited == Default && mcCachedLeavesEmpty(hit) then
+                        Some(hit)
+                      else
+                        None,
+                    @None => None
+                  },
+                @None => None
+              } in
+              match (cachedHit) {
+                @Some(hit) => {
+                  leaves = hit,
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ckRes.ctx
+                },
+                @None =>
+                  let vkRes: {
+                    key: String,
+                    ctx: EvalCtx
+                  } = match (ckRes.keyOpt) {
+                    @Some(cKey) => { key = cKey, ctx = ckRes.ctx },
+                    @None => mcTypeKeyStr(ckRes.ctx, forced, 0)
+                  } in
+                  match (M.lookup<String, Int>(visited, vkRes.key)) {
+                    @Some(vDepth) =>
+                      let leaves: List(
+                        McCachedLeaf
+                      ) = if inherited != Default then
+                        [{ fields = [], mult = inherited }]
+                      else
+                        [] in
+                      {
+                        leaves = leaves,
+                        minVisited = vDepth,
+                        cacheable = True,
+                        ctx = vkRes.ctx
+                      },
+                    @None =>
+                      let nextVisited = M.insert<String, Int>(
+                        visited,
+                        vkRes.key,
+                        depth
+                      ) in
+                      let capCtx = enterCapturedGlobals(vkRes.ctx, globals) in
+                      let r = mcRecordFieldsLeavesCore(
+                        capCtx,
+                        recordKeysOf(recTerm),
+                        env,
+                        inherited,
+                        nextVisited,
+                        depth,
+                        [],
+                        mcNoCycleDepth,
+                        True
+                      ) in
+                      let restoredCtx = exitCapturedGlobals(vkRes.ctx, r.ctx) in
+                      let finalCtx = match (ckRes.keyOpt) {
+                        @Some(cKey) =>
+                          if r.cacheable && r.minVisited >= depth then
+                            let fullKey = mcMultTag(inherited) + ":" + cKey in
+                            {
+                              ...restoredCtx,
+                              mcLeavesCache = M.insert<
+                                String,
+                                List(McCachedLeaf)
+                              >(restoredCtx.mcLeavesCache, fullKey, r.leaves)
+                            }
+                          else
+                            restoredCtx,
+                        @None => restoredCtx
+                      } in
+                      {
+                        leaves = r.leaves,
+                        minVisited = r.minVisited,
+                        cacheable = r.cacheable,
+                        ctx = finalCtx
+                      }
                   }
-                else
-                  { leaves = [], ctx = r.ctx },
+              },
+            @SemChoiceType(_, _, _, _, _, _) =>
+              let ckRes = mcCacheKey(ctx1, forced, True, 0) in
+              let cachedHit: Maybe(List(McCachedLeaf)) = match (ckRes.keyOpt) {
+                @Some(cKey) =>
+                  let fullKey = mcMultTag(inherited) + ":" + cKey in
+                  match (
+                    M.lookup<String, List(McCachedLeaf)>(
+                      ckRes.ctx.mcLeavesCache,
+                      fullKey
+                    )
+                  ) {
+                    @Some(hit) =>
+                      if visitedEmpty
+                        || inherited == Default && mcCachedLeavesEmpty(hit) then
+                        Some(hit)
+                      else
+                        None,
+                    @None => None
+                  },
+                @None => None
+              } in
+              match (cachedHit) {
+                @Some(hit) => {
+                  leaves = hit,
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ckRes.ctx
+                },
+                @None =>
+                  let vkRes: {
+                    key: String,
+                    ctx: EvalCtx
+                  } = match (ckRes.keyOpt) {
+                    @Some(cKey) => { key = cKey, ctx = ckRes.ctx },
+                    @None => mcTypeKeyStr(ckRes.ctx, forced, 0)
+                  } in
+                  match (M.lookup<String, Int>(visited, vkRes.key)) {
+                    @Some(vDepth) => {
+                      leaves = [],
+                      minVisited = vDepth,
+                      cacheable = True,
+                      ctx = vkRes.ctx
+                    },
+                    @None =>
+                      let nextVisited = M.insert<String, Int>(
+                        visited,
+                        vkRes.key,
+                        depth
+                      ) in
+                      let r = mcChoiceSpecsMultCore(
+                        vkRes.ctx,
+                        forced,
+                        semChoiceConstructorSpecs(forced),
+                        inherited,
+                        inherited,
+                        nextVisited,
+                        depth,
+                        mcNoCycleDepth,
+                        True
+                      ) in
+                      let leaves: List(
+                        McCachedLeaf
+                      ) = if r.combined != Default && r.combined != Erased then
+                        [{ fields = [], mult = r.combined }]
+                      else
+                        [] in
+                      let finalCtx = match (ckRes.keyOpt) {
+                        @Some(cKey) =>
+                          if r.cacheable && r.minVisited >= depth then
+                            let fullKey = mcMultTag(inherited) + ":" + cKey in
+                            {
+                              ...r.ctx,
+                              mcLeavesCache = M.insert<
+                                String,
+                                List(McCachedLeaf)
+                              >(r.ctx.mcLeavesCache, fullKey, leaves)
+                            }
+                          else
+                            r.ctx,
+                        @None => r.ctx
+                      } in
+                      {
+                        leaves = leaves,
+                        minVisited = r.minVisited,
+                        cacheable = r.cacheable,
+                        ctx = finalCtx
+                      }
+                  }
+              },
             _ =>
-              if inherited == Default || inherited == Erased then
-                { leaves = [], ctx = ctx1 }
+              let leaves: List(
+                McCachedLeaf
+              ) = if inherited == Default then
+                []
               else
-                { leaves = [{ path = prefix, mult = inherited }], ctx = ctx1 }
+                [{ fields = [], mult = inherited }] in
+              {
+                leaves = leaves,
+                minVisited = mcNoCycleDepth,
+                cacheable = True,
+                ctx = ctx1
+              }
           }
       }
 }
+
+mcVisitedBoolToInt: M.Map(String, Bool) -> {
+  visited: M.Map(String, Int),
+  empty: Bool
+}
+mcVisitedBoolToInt = m =>
+  match (M.toList<String, Bool>(m)) {
+    @[] => { visited = M.empty<String, Int>(), empty = True },
+    entries =>
+      let intMap = foldl<Pair(String, Bool), M.Map(String, Int)>(
+        entries,
+        M.empty<String, Int>(),
+        (acc, p) => M.insert<String, Int>(acc, p.first, 0)
+      ) in
+      { visited = intMap, empty = False }
+  }
+
+mcTypeLeaves: (
+  EvalCtx,
+  SemVal,
+  List(McPathSeg),
+  Multiplicity,
+  M.Map(String, Bool),
+  Int
+) -> { leaves: List(McLeaf), ctx: EvalCtx }
+mcTypeLeaves = (ctx, tyVal, prefix, inherited, visited, depth) =>
+  let conv = mcVisitedBoolToInt(visited) in
+  let r = mcTypeLeavesCore(
+    ctx,
+    tyVal,
+    inherited,
+    conv.visited,
+    conv.empty,
+    depth
+  ) in
+  { leaves = mcMaterializeLeaves(prefix, r.leaves), ctx = r.ctx }
 
 mcBindingLeaves: (EvalCtx, Multiplicity, Maybe(SemVal), Int) -> {
   leaves: List(McLeaf),
@@ -747,12 +1461,12 @@ mcBindingLeaves = (ctx, effective, tyOpt, rootId) =>
         else
           { leaves = [], ctx = ctx },
       @Some(ty) =>
-        let r = mcTypeLeaves(
+        let r = mcTypeLeavesCore(
           ctx,
           ty,
-          prefix,
           effective,
-          M.empty<String, Bool>(),
+          M.empty<String, Int>(),
+          True,
           0
         ) in
         match (r.leaves) {
@@ -761,7 +1475,7 @@ mcBindingLeaves = (ctx, effective, tyOpt, rootId) =>
               { leaves = [{ path = prefix, mult = effective }], ctx = r.ctx }
             else
               { leaves = [], ctx = r.ctx },
-          ls => { leaves = ls, ctx = r.ctx }
+          ls => { leaves = mcMaterializeLeaves(prefix, ls), ctx = r.ctx }
         }
     }
 
@@ -1073,18 +1787,15 @@ mcRequiredResultMultiplicity = (ctx, tyOpt) =>
         if outer.mult != Default then
           outer
         else
-          let lr = mcTypeLeaves(
+          let lr = mcTypeLeavesCore(
             outer.ctx,
             ty,
-            [SegRoot(0)],
             Default,
-            M.empty<String, Bool>(),
+            M.empty<String, Int>(),
+            True,
             0
           ) in
-          let joined = mcJoinAll(
-            mapList<McLeaf, Multiplicity>(lr.leaves, l => l.mult)
-          ) in
-          { mult = joined, ctx = lr.ctx }
+          { mult = mcJoinCachedLeaves(lr.leaves), ctx = lr.ctx }
   }
 
 mcEvalBinderType: (McState, McContext, Binder) -> {
@@ -1204,15 +1915,19 @@ mcGlobalLeaves = (ctx, id) =>
       match (evalCore(ctx, def.signature, [])) {
         @Err(_) => { leaves = [], typeOpt = None, ctx = ctx },
         @Ok(@{ ty = value, ctx1 = ctx }) =>
-          let r = mcTypeLeaves(
+          let r = mcTypeLeavesCore(
             ctx1,
             ty,
-            [SegGlobal(id)],
             Default,
-            M.empty<String, Bool>(),
+            M.empty<String, Int>(),
+            True,
             0
           ) in
-          { leaves = r.leaves, typeOpt = Some(ty), ctx = r.ctx }
+          {
+            leaves = mcMaterializeLeaves([SegGlobal(id)], r.leaves),
+            typeOpt = Some(ty),
+            ctx = r.ctx
+          }
       }
   }
 
@@ -1466,27 +2181,29 @@ mutual {
   mcExtendLamBindersLoop: (
     McState,
     McContext,
-    SemVal,
+    List(Binder),
+    List(SemVal),
+    GlobalEnv,
     List(Binder),
     Int,
     Int,
-    List(SemVal),
     List(McRoot),
     Maybe(Span)
   ) -> {
     mctx: McContext,
     roots: List(McRoot),
-    priorValues: List(SemVal),
+    finalEnv: List(SemVal),
     state: McState
   }
   mcExtendLamBindersLoop <- (
     st,
     curCtx,
-    expPi,
+    expBinders,
+    curEnv,
+    piGlobals,
     binders,
     baseDepth,
     idx,
-    priorValues,
     revRoots,
     lamSpan
   ) =>
@@ -1494,16 +2211,28 @@ mutual {
       @[] => {
         mctx = curCtx,
         roots = reverse<McRoot>(revRoots),
-        priorValues = priorValues,
+        finalEnv = curEnv,
         state = st
       },
       @[b, ...rest] =>
         let domRes: {
           domOpt: Maybe(SemVal),
           ctx: EvalCtx
-        } = match (instantiatePiDomain(st.evalCtx, expPi, priorValues)) {
-          @Ok(r) => { domOpt = Some(r.value), ctx = r.ctx },
-          @Err(_) => { domOpt = None, ctx = st.evalCtx }
+        } = match (expBinders) {
+          @[eb, ..._] =>
+            let innerCtx = enterCapturedGlobals(st.evalCtx, piGlobals) in
+            match (evalCore(innerCtx, eb.type, curEnv)) {
+              @Ok(r) => {
+                domOpt = Some(r.value),
+                ctx = exitCapturedGlobals(st.evalCtx, r.ctx)
+              },
+              @Err(_) => { domOpt = None, ctx = st.evalCtx }
+            },
+          @[] => { domOpt = None, ctx = st.evalCtx }
+        } in
+        let restExp: List(Binder) = match (expBinders) {
+          @[_, ...r] => r,
+          @[] => []
         } in
         let bSpan = match (b.span) {
           @Some(_) => b.span,
@@ -1521,11 +2250,12 @@ mutual {
         mcExtendLamBindersLoop(
           ext.state,
           ext.mctx,
-          expPi,
+          restExp,
+          [makeSemNeutralVar(baseDepth + idx), ...curEnv],
+          piGlobals,
           rest,
           baseDepth,
           idx + 1,
-          appendList<SemVal>(priorValues, [makeSemNeutralVar(baseDepth + idx)]),
           [ext.root, ...revRoots],
           lamSpan
         )
@@ -1567,8 +2297,13 @@ mutual {
     match (expRes.expValOpt) {
       @Some(expPi) =>
         match (expPi) {
-          @SemPiGroup(piTerm, _, _, _, _) =>
-            let expBinders = piGroupBindersOf(piTerm) in
+          @SemPiGroup(
+            @PiGroup(expBinders, piResTerm, _, piResMult, _, _),
+            piEnv,
+            piGlobals,
+            _,
+            _
+          ) =>
             if listLenInt<Binder>(lamBinders)
               != listLenInt<Binder>(expBinders) then
               Ok({
@@ -1579,35 +2314,34 @@ mutual {
               let extRes = mcExtendLamBindersLoop(
                 expRes.state,
                 mctx,
-                expPi,
+                expBinders,
+                piEnv,
+                piGlobals,
                 lamBinders,
                 mctx.kernel.depth,
                 0,
-                [],
                 [],
                 span
               ) in
               let resTyRes: {
                 resTyOpt: Maybe(SemVal),
                 ctx: EvalCtx
-              } = match (
-                instantiatePiResult(
-                  extRes.state.evalCtx,
-                  expPi,
-                  extRes.priorValues
-                )
-              ) {
-                @Ok(r) => { resTyOpt = Some(r.value), ctx = r.ctx },
+              } = let innerRes = enterCapturedGlobals(
+                extRes.state.evalCtx,
+                piGlobals
+              ) in
+              match (evalCore(innerRes, piResTerm, extRes.finalEnv)) {
+                @Ok(r) => {
+                  resTyOpt = Some(r.value),
+                  ctx = exitCapturedGlobals(extRes.state.evalCtx, r.ctx)
+                },
                 @Err(_) => { resTyOpt = None, ctx = extRes.state.evalCtx }
               } in
               let outerRes = mcRequiredResultMultiplicity(
                 resTyRes.ctx,
                 resTyRes.resTyOpt
               ) in
-              let resultMult = mcCombine(
-                piGroupResMultOf(piTerm),
-                outerRes.mult
-              ) in
+              let resultMult = mcCombine(piResMult, outerRes.mult) in
               let erRes: {
                 erased: Bool,
                 ctx: EvalCtx
@@ -1681,42 +2415,41 @@ mutual {
   mcAnalyzeTypedArgsLoop: (
     McState,
     McContext,
-    SemVal,
+    List(SemVal),
+    GlobalEnv,
     List(Binder),
     List(CoreTerm),
     Bool,
-    List(SemVal),
+    Int,
     List(McUsageEntry)
-  ) -> McOut({ usage: List(McUsageEntry), priorValues: List(SemVal) })
+  ) -> McOut({ usage: List(McUsageEntry), finalEnv: List(SemVal) })
   mcAnalyzeTypedArgsLoop <- (
     st,
     mctx,
-    fnType,
+    curEnv,
+    piGlobals,
     binders,
     args,
     runtimeP,
-    priorValues,
+    idx,
     usage
   ) =>
     match (binders) {
-      @[] =>
-        Ok({
-          value = { usage = usage, priorValues = priorValues },
-          state = st
-        }),
+      @[] => Ok({ value = { usage = usage, finalEnv = curEnv }, state = st }),
       @[b, ...restB] =>
         match (args) {
           @[] =>
-            Ok({
-              value = { usage = usage, priorValues = priorValues },
-              state = st
-            }),
+            Ok({ value = { usage = usage, finalEnv = curEnv }, state = st }),
           @[arg, ...restA] =>
             let domRes: {
               domOpt: Maybe(SemVal),
               ctx: EvalCtx
-            } = match (instantiatePiDomain(st.evalCtx, fnType, priorValues)) {
-              @Ok(r) => { domOpt = Some(r.value), ctx = r.ctx },
+            } = let innerCtx = enterCapturedGlobals(st.evalCtx, piGlobals) in
+            match (evalCore(innerCtx, b.type, curEnv)) {
+              @Ok(r) => {
+                domOpt = Some(r.value),
+                ctx = exitCapturedGlobals(st.evalCtx, r.ctx)
+              },
               @Err(_) => { domOpt = None, ctx = st.evalCtx }
             } in
             let reqRes: {
@@ -1756,22 +2489,15 @@ mutual {
               else! @Err(e) => Err(e) in
             let @Ok(merged) = mcUsageMergeSequential(usage, aRes.usage)
               else! @Err(e) => Err(e) in
-            let nextPrior = appendList<SemVal>(
-              priorValues,
-              [
-                makeSemNeutralVar(
-                  mctx.kernel.depth + listLenInt<SemVal>(priorValues)
-                )
-              ]
-            ) in
             mcAnalyzeTypedArgsLoop(
               st2,
               mctx,
-              fnType,
+              [makeSemNeutralVar(mctx.kernel.depth + idx), ...curEnv],
+              piGlobals,
               restB,
               restA,
               runtimeP,
-              nextPrior,
+              idx + 1,
               merged
             )
         }
@@ -1822,60 +2548,92 @@ mutual {
           else! @Err(e) => Err(e) in
         Ok({ value = { actual = Default, usage = usage }, state = st2 }),
       @Some(fnPi) =>
-        let piTerm = match (fnPi) {
-          @SemPiGroup(pt, _, _, _, _) => pt,
-          _ => fnTerm
-        } in
-        let @Ok(@{ fRes = value, st1 = state }) = mcAnalyze(
-          forcedFnTy.state,
-          mctx,
-          fnTerm,
-          runtimeP,
-          Some(fnPi)
-        )
-          else! @Err(e) => Err(e) in
-        let @Ok(@{ argsRes = value, st2 = state }) = mcAnalyzeTypedArgsLoop(
-          st1,
-          mctx,
-          fnPi,
-          piGroupBindersOf(piTerm),
-          args,
-          runtimeP,
-          [],
-          fRes.usage
-        )
-          else! @Err(e) => Err(e) in
-        let resTyRes: {
-          resTyOpt: Maybe(SemVal),
-          ctx: EvalCtx
-        } = match (
-          instantiatePiResult(st2.evalCtx, fnPi, argsRes.priorValues)
-        ) {
-          @Ok(r) => { resTyOpt = Some(r.value), ctx = r.ctx },
-          @Err(_) => { resTyOpt = None, ctx = st2.evalCtx }
-        } in
-        let effRes = piGroupResMultOf(piTerm) in
-        let rmRes: {
-          mult: Multiplicity,
-          ctx: EvalCtx
-        } = if effRes != Default then
-          { mult = effRes, ctx = resTyRes.ctx }
-        else
-          mcRequiredResultMultiplicity(resTyRes.ctx, resTyRes.resTyOpt) in
-        let actualMult = if rmRes.mult == Erased then Default else rmRes.mult in
-        Ok({
-          value = { actual = actualMult, usage = argsRes.usage },
-          state = { ...st2, evalCtx = rmRes.ctx }
-        })
+        match (fnPi) {
+          @SemPiGroup(
+            @PiGroup(piBinders, piResTerm, _, effRes, _, _),
+            piEnv,
+            piGlobals,
+            _,
+            _
+          ) =>
+            let @Ok(@{ fRes = value, st1 = state }) = mcAnalyze(
+              forcedFnTy.state,
+              mctx,
+              fnTerm,
+              runtimeP,
+              Some(fnPi)
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ argsRes = value, st2 = state }) = mcAnalyzeTypedArgsLoop(
+              st1,
+              mctx,
+              piEnv,
+              piGlobals,
+              piBinders,
+              args,
+              runtimeP,
+              0,
+              fRes.usage
+            )
+              else! @Err(e) => Err(e) in
+            let resTyRes: {
+              resTyOpt: Maybe(SemVal),
+              ctx: EvalCtx
+            } = if listLenInt<Binder>(piBinders)
+              != listLenInt<CoreTerm>(args) then
+              { resTyOpt = None, ctx = st2.evalCtx }
+            else
+              let innerRes = enterCapturedGlobals(st2.evalCtx, piGlobals) in
+              match (evalCore(innerRes, piResTerm, argsRes.finalEnv)) {
+                @Ok(r) => {
+                  resTyOpt = Some(r.value),
+                  ctx = exitCapturedGlobals(st2.evalCtx, r.ctx)
+                },
+                @Err(_) => { resTyOpt = None, ctx = st2.evalCtx }
+              } in
+            let rmRes: {
+              mult: Multiplicity,
+              ctx: EvalCtx
+            } = if effRes != Default then
+              { mult = effRes, ctx = resTyRes.ctx }
+            else
+              mcRequiredResultMultiplicity(resTyRes.ctx, resTyRes.resTyOpt) in
+            let actualMult = if rmRes.mult == Erased then
+              Default
+            else
+              rmRes.mult in
+            Ok({
+              value = { actual = actualMult, usage = argsRes.usage },
+              state = { ...st2, evalCtx = rmRes.ctx }
+            }),
+          _ =>
+            let @Ok(@{ fRes = value, st1 = state }) = mcAnalyze(
+              forcedFnTy.state,
+              mctx,
+              fnTerm,
+              runtimeP,
+              None
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ usage = value, st2 = state }) = mcAnalyzeUntypedArgsLoop(
+              st1,
+              mctx,
+              args,
+              runtimeP,
+              fRes.usage
+            )
+              else! @Err(e) => Err(e) in
+            Ok({ value = { actual = Default, usage = usage }, state = st2 })
+        }
     }
 
   mcAnalyzeRecordEntriesLoop: (
     McState,
     McContext,
-    SemVal,
+    List(SemVal),
+    GlobalEnv,
     List(Key),
     List(RecordEntry),
-    Int,
     Bool,
     List(McUsageEntry),
     List(Multiplicity)
@@ -1883,10 +2641,10 @@ mutual {
   mcAnalyzeRecordEntriesLoop <- (
     st,
     mctx,
-    recType,
+    curEnv,
+    recGlobals,
     fields,
     entries,
-    idx,
     runtimeP,
     usage,
     actuals
@@ -1898,7 +2656,17 @@ mutual {
           @[] =>
             Ok({ value = { usage = usage, actuals = actuals }, state = st }),
           @[entry, ...restE] =>
-            let ftRes = mcRecordFieldType(st.evalCtx, recType, idx) in
+            let ftRes: {
+              typeOpt: Maybe(SemVal),
+              ctx: EvalCtx
+            } = let innerCtx = enterCapturedGlobals(st.evalCtx, recGlobals) in
+            match (evalCore(innerCtx, field.type, curEnv)) {
+              @Ok(r) => {
+                typeOpt = Some(r.value),
+                ctx = exitCapturedGlobals(st.evalCtx, r.ctx)
+              },
+              @Err(_) => { typeOpt = None, ctx = st.evalCtx }
+            } in
             let reqRes: {
               mult: Multiplicity,
               ctx: EvalCtx
@@ -1941,13 +2709,14 @@ mutual {
               [eRes.actual, ...actuals]
             else
               actuals in
+            let alloc = allocateSyntheticLevels(st2.evalCtx, 1) in
             mcAnalyzeRecordEntriesLoop(
-              st2,
+              { ...st2, evalCtx = alloc.ctx },
               mctx,
-              recType,
+              [makeSemNeutralVar(alloc.base), ...curEnv],
+              recGlobals,
               restF,
               restE,
-              idx + 1,
               runtimeP,
               merged,
               nextActuals
@@ -1972,55 +2741,66 @@ mutual {
           state = rtRes.state
         }),
       @Some(recType) =>
-        let fields: List(Key) = match (recType) {
-          @SemRecordType(rt, _, _, _, _) => recordKeysOf(rt),
-          _ => []
-        } in
-        match (fields) {
-          @[] =>
+        match (recType) {
+          @SemRecordType(rt, recEnv, recGlobals, _, _) =>
+            let fields = recordKeysOf(rt) in
+            match (fields) {
+              @[] =>
+                Ok({
+                  value = {
+                    actual = if runtimeP then Default else Erased,
+                    usage = []
+                  },
+                  state = rtRes.state
+                }),
+              _ =>
+                let @Ok(
+                  @{ loopRes = value, st1 = state }
+                ) = mcAnalyzeRecordEntriesLoop(
+                  rtRes.state,
+                  mctx,
+                  recEnv,
+                  recGlobals,
+                  fields,
+                  entries,
+                  runtimeP,
+                  [],
+                  []
+                )
+                  else! @Err(e) => Err(e) in
+                if !runtimeP then
+                  Ok({
+                    value = { actual = Erased, usage = loopRes.usage },
+                    state = st1
+                  })
+                else
+                  let outerTarget = match (expOpt) {
+                    @Some(_) => expOpt,
+                    @None => Some(recType)
+                  } in
+                  let outer = mcSemanticOuterMultiplicityOpt(
+                    st1.evalCtx,
+                    outerTarget
+                  ) in
+                  Ok({
+                    value = {
+                      actual = mcCombine(
+                        mcJoinAll(loopRes.actuals),
+                        outer.mult
+                      ),
+                      usage = loopRes.usage
+                    },
+                    state = { ...st1, evalCtx = outer.ctx }
+                  })
+            },
+          _ =>
             Ok({
               value = {
                 actual = if runtimeP then Default else Erased,
                 usage = []
               },
               state = rtRes.state
-            }),
-          _ =>
-            let @Ok(
-              @{ loopRes = value, st1 = state }
-            ) = mcAnalyzeRecordEntriesLoop(
-              rtRes.state,
-              mctx,
-              recType,
-              fields,
-              entries,
-              0,
-              runtimeP,
-              [],
-              []
-            )
-              else! @Err(e) => Err(e) in
-            if !runtimeP then
-              Ok({
-                value = { actual = Erased, usage = loopRes.usage },
-                state = st1
-              })
-            else
-              let outerTarget = match (expOpt) {
-                @Some(_) => expOpt,
-                @None => Some(recType)
-              } in
-              let outer = mcSemanticOuterMultiplicityOpt(
-                st1.evalCtx,
-                outerTarget
-              ) in
-              Ok({
-                value = {
-                  actual = mcCombine(mcJoinAll(loopRes.actuals), outer.mult),
-                  usage = loopRes.usage
-                },
-                state = { ...st1, evalCtx = outer.ctx }
-              })
+            })
         }
     }
 
@@ -2224,20 +3004,15 @@ mutual {
           ctx: EvalCtx
         } = match (btRes.typeOpt) {
           @Some(bt) =>
-            let lr = mcTypeLeaves(
+            let lr = mcTypeLeavesCore(
               st2.evalCtx,
               bt,
-              [SegRoot(0)],
               Default,
-              M.empty<String, Bool>(),
+              M.empty<String, Int>(),
+              True,
               0
             ) in
-            {
-              mult = mcJoinAll(
-                mapList<McLeaf, Multiplicity>(lr.leaves, l => l.mult)
-              ),
-              ctx = lr.ctx
-            },
+            { mult = mcJoinCachedLeaves(lr.leaves), ctx = lr.ctx },
           @None => { mult = Default, ctx = st2.evalCtx }
         } in
         if reqRes.mult == Default
@@ -2255,17 +3030,17 @@ mutual {
     else
       Ok(st2)
       else! @Err(e) => Err(e) in
-    let valDef = Some(
-      kernelMakeLazyValue(
-        st3.evalCtx,
-        mctx.kernel,
-        valTerm,
-        binder.name,
-        binder.span
-      )
+    let lazyRes = kernelMakeLazyValue(
+      st3.evalCtx,
+      mctx.kernel,
+      valTerm,
+      binder.name,
+      binder.span
     ) in
+    let st3b = { ...st3, evalCtx = lazyRes.ctx } in
+    let valDef = Some(lazyRes.value) in
     let ext = mcContextExtend(
-      st3,
+      st3b,
       mctx,
       binder.name,
       btRes.typeOpt,
@@ -2902,48 +3677,82 @@ listTakeSem <- (xs, n) =>
       @[x, ...rest] => [x, ...listTakeSem(rest, n - 1)]
     }
 
+UnresCoreOut = { ok: Bool, minVisited: Int, cacheable: Bool, ctx: EvalCtx }
+
 mutual {
   unrestrictedRecordFieldsLoop: (
     EvalCtx,
     KernelContext,
-    SemVal,
+    List(SemVal),
+    GlobalEnv,
     List(Key),
+    M.Map(String, Int),
     Int,
-    M.Map(String, Bool),
-    Int
-  ) -> { ok: Bool, ctx: EvalCtx }
+    Int,
+    Bool
+  ) -> UnresCoreOut
   unrestrictedRecordFieldsLoop <- (
     ctx,
     kctx,
-    recVal,
+    curEnv,
+    recGlobals,
     fields,
-    idx,
     visited,
-    depth
+    depth,
+    minVis,
+    cacheable
   ) =>
     match (fields) {
-      @[] => { ok = True, ctx = ctx },
+      @[] => {
+        ok = True,
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[field, ...rest] =>
-        let ftRes = mcRecordFieldType(ctx, recVal, idx) in
+        let ftRes: {
+          typeOpt: Maybe(SemVal),
+          ctx: EvalCtx
+        } = let innerCtx = enterCapturedGlobals(ctx, recGlobals) in
+        match (evalCore(innerCtx, field.type, curEnv)) {
+          @Ok(r) => {
+            typeOpt = Some(r.value),
+            ctx = exitCapturedGlobals(ctx, r.ctx)
+          },
+          @Err(_) => { typeOpt = None, ctx = ctx }
+        } in
         let uRes: { isUniv: Bool, ctx: EvalCtx } = match (ftRes.typeOpt) {
           @Some(ft) => isSemUniverseForced(ftRes.ctx, ft),
           @None => { isUniv = False, ctx = ftRes.ctx }
         } in
         if field.multiplicity == Erased || uRes.isUniv then
+          let alloc = allocateSyntheticLevels(uRes.ctx, 1) in
           unrestrictedRecordFieldsLoop(
-            uRes.ctx,
+            alloc.ctx,
             kctx,
-            recVal,
+            [makeSemNeutralVar(alloc.base), ...curEnv],
+            recGlobals,
             rest,
-            idx + 1,
             visited,
-            depth
+            depth,
+            minVis,
+            cacheable
           )
         else if field.multiplicity != Default then
-          { ok = False, ctx = uRes.ctx }
+          {
+            ok = False,
+            minVisited = minVis,
+            cacheable = cacheable,
+            ctx = uRes.ctx
+          }
         else
           match (ftRes.typeOpt) {
-            @None => { ok = False, ctx = uRes.ctx },
+            @None => {
+              ok = False,
+              minVisited = minVis,
+              cacheable = False,
+              ctx = uRes.ctx
+            },
             @Some(ft) =>
               let r = unrestrictedConcreteLoop(
                 uRes.ctx,
@@ -2952,17 +3761,27 @@ mutual {
                 visited,
                 depth + 1
               ) in
+              let nextMin = mcMinInt(minVis, r.minVisited) in
+              let nextCache = cacheable && r.cacheable in
               if !r.ok then
-                r
+                {
+                  ok = False,
+                  minVisited = nextMin,
+                  cacheable = nextCache,
+                  ctx = r.ctx
+                }
               else
+                let alloc = allocateSyntheticLevels(r.ctx, 1) in
                 unrestrictedRecordFieldsLoop(
-                  r.ctx,
+                  alloc.ctx,
                   kctx,
-                  recVal,
+                  [makeSemNeutralVar(alloc.base), ...curEnv],
+                  recGlobals,
                   rest,
-                  idx + 1,
                   visited,
-                  depth
+                  depth,
+                  nextMin,
+                  nextCache
                 )
           }
     }
@@ -2970,35 +3789,48 @@ mutual {
   unrestrictedChoiceArgsLoop: (
     EvalCtx,
     KernelContext,
-    Maybe(SemVal),
+    Maybe({ binders: List(Binder), env: List(SemVal), globals: GlobalEnv }),
     List(SemVal),
-    List(SemVal),
+    M.Map(String, Int),
     Int,
-    M.Map(String, Bool),
-    Int
-  ) -> { ok: Bool, ctx: EvalCtx }
+    Int,
+    Bool
+  ) -> UnresCoreOut
   unrestrictedChoiceArgsLoop <- (
     ctx,
     kctx,
-    sigValOpt,
-    allArgs,
+    sigStepOpt,
     remArgs,
-    idx,
     visited,
-    depth
+    depth,
+    minVis,
+    cacheable
   ) =>
     match (remArgs) {
-      @[] => { ok = True, ctx = ctx },
+      @[] => {
+        ok = True,
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[arg, ...rest] =>
-        let stepRes: { ok: Bool, ctx: EvalCtx } = match (sigValOpt) {
-          @Some(sigVal) =>
-            match (sigVal) {
-              @SemPiGroup(_, _, _, _, _) =>
-                let prior = listTakeSem(allArgs, idx) in
-                match (instantiatePiDomain(ctx, sigVal, prior)) {
+        let stepRes: {
+          res: UnresCoreOut,
+          nextSig: Maybe({
+            binders: List(Binder),
+            env: List(SemVal),
+            globals: GlobalEnv
+          })
+        } = match (sigStepOpt) {
+          @Some(sigStep) =>
+            match (sigStep.binders) {
+              @[b, ...restB] =>
+                let innerCtx = enterCapturedGlobals(ctx, sigStep.globals) in
+                match (evalCore(innerCtx, b.type, sigStep.env)) {
                   @Ok(r) =>
-                    let uRes = isSemUniverseForced(r.ctx, r.value) in
-                    if uRes.isUniv then
+                    let ctxRestored = exitCapturedGlobals(ctx, r.ctx) in
+                    let uRes = isSemUniverseForced(ctxRestored, r.value) in
+                    let rOut = if uRes.isUniv then
                       unrestrictedConcreteLoop(
                         uRes.ctx,
                         kctx,
@@ -3013,25 +3845,59 @@ mutual {
                         r.value,
                         visited,
                         depth + 1
-                      ),
-                  @Err(_) => { ok = False, ctx = ctx }
+                      ) in
+                    {
+                      res = rOut,
+                      nextSig = Some({
+                        binders = restB,
+                        env = [arg, ...sigStep.env],
+                        globals = sigStep.globals
+                      })
+                    },
+                  @Err(_) => {
+                    res = {
+                      ok = False,
+                      minVisited = mcNoCycleDepth,
+                      cacheable = False,
+                      ctx = ctx
+                    },
+                    nextSig = None
+                  }
                 },
-              _ => unrestrictedConcreteLoop(ctx, kctx, arg, visited, depth + 1)
+              @[] => {
+                res = {
+                  ok = False,
+                  minVisited = mcNoCycleDepth,
+                  cacheable = False,
+                  ctx = ctx
+                },
+                nextSig = None
+              }
             },
-          @None => unrestrictedConcreteLoop(ctx, kctx, arg, visited, depth + 1)
+          @None => {
+            res = unrestrictedConcreteLoop(ctx, kctx, arg, visited, depth + 1),
+            nextSig = None
+          }
         } in
-        if !stepRes.ok then
-          stepRes
+        let nextMin = mcMinInt(minVis, stepRes.res.minVisited) in
+        let nextCache = cacheable && stepRes.res.cacheable in
+        if !stepRes.res.ok then
+          {
+            ok = False,
+            minVisited = nextMin,
+            cacheable = nextCache,
+            ctx = stepRes.res.ctx
+          }
         else
           unrestrictedChoiceArgsLoop(
-            stepRes.ctx,
+            stepRes.res.ctx,
             kctx,
-            sigValOpt,
-            allArgs,
+            stepRes.nextSig,
             rest,
-            idx + 1,
             visited,
-            depth
+            depth,
+            nextMin,
+            nextCache
           )
     }
 
@@ -3041,9 +3907,11 @@ mutual {
     ConstructorSpec,
     List(SemVal),
     Int,
-    M.Map(String, Bool),
-    Int
-  ) -> { ok: Bool, ctx: EvalCtx }
+    M.Map(String, Int),
+    Int,
+    Int,
+    Bool
+  ) -> UnresCoreOut
   unrestrictedChoicePayloadsLoop <- (
     ctx,
     kctx,
@@ -3051,10 +3919,17 @@ mutual {
     payloadTypes,
     idx,
     visited,
-    depth
+    depth,
+    minVis,
+    cacheable
   ) =>
     match (payloadTypes) {
-      @[] => { ok = True, ctx = ctx },
+      @[] => {
+        ok = True,
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[pt, ...rest] =>
         let pm = coreConstructorPayloadMultiplicity(spec, idx) in
         let uRes = isSemUniverseForced(ctx, pt) in
@@ -3066,10 +3941,17 @@ mutual {
             rest,
             idx + 1,
             visited,
-            depth
+            depth,
+            minVis,
+            cacheable
           )
         else if pm != Default then
-          { ok = False, ctx = uRes.ctx }
+          {
+            ok = False,
+            minVisited = minVis,
+            cacheable = cacheable,
+            ctx = uRes.ctx
+          }
         else
           let r = unrestrictedConcreteLoop(
             uRes.ctx,
@@ -3078,8 +3960,15 @@ mutual {
             visited,
             depth + 1
           ) in
+          let nextMin = mcMinInt(minVis, r.minVisited) in
+          let nextCache = cacheable && r.cacheable in
           if !r.ok then
-            r
+            {
+              ok = False,
+              minVisited = nextMin,
+              cacheable = nextCache,
+              ctx = r.ctx
+            }
           else
             unrestrictedChoicePayloadsLoop(
               r.ctx,
@@ -3088,7 +3977,9 @@ mutual {
               rest,
               idx + 1,
               visited,
-              depth
+              depth,
+              nextMin,
+              nextCache
             )
     }
 
@@ -3097,26 +3988,36 @@ mutual {
     KernelContext,
     SemVal,
     List(ConstructorSpec),
-    M.Map(String, Bool),
-    Int
-  ) -> { ok: Bool, ctx: EvalCtx }
+    M.Map(String, Int),
+    Int,
+    Int,
+    Bool
+  ) -> UnresCoreOut
   unrestrictedChoiceSpecsLoop <- (
     ctx,
     kctx,
     choiceVal,
     specs,
     visited,
-    depth
+    depth,
+    minVis,
+    cacheable
   ) =>
     match (specs) {
-      @[] => { ok = True, ctx = ctx },
+      @[] => {
+        ok = True,
+        minVisited = minVis,
+        cacheable = cacheable,
+        ctx = ctx
+      },
       @[spec, ...rest] =>
         let ptsRes: {
           pts: List(SemVal),
+          okEval: Bool,
           ctx: EvalCtx
         } = match (evalChoicePayloadTypes(ctx, choiceVal, spec)) {
-          @Ok(r) => { pts = r.value, ctx = r.ctx },
-          @Err(_) => { pts = [], ctx = ctx }
+          @Ok(r) => { pts = r.value, okEval = True, ctx = r.ctx },
+          @Err(_) => { pts = [], okEval = False, ctx = ctx }
         } in
         let r = unrestrictedChoicePayloadsLoop(
           ptsRes.ctx,
@@ -3125,7 +4026,9 @@ mutual {
           ptsRes.pts,
           0,
           visited,
-          depth
+          depth,
+          minVis,
+          cacheable && ptsRes.okEval
         ) in
         if !r.ok then
           r
@@ -3136,7 +4039,9 @@ mutual {
             choiceVal,
             rest,
             visited,
-            depth
+            depth,
+            r.minVisited,
+            r.cacheable
           )
     }
 
@@ -3144,141 +4049,327 @@ mutual {
     EvalCtx,
     KernelContext,
     SemVal,
-    M.Map(String, Bool),
+    M.Map(String, Int),
     Int
-  ) -> { ok: Bool, ctx: EvalCtx }
+  ) -> UnresCoreOut
   unrestrictedConcreteLoop <- (ctx, kctx, rawVal, visited, depth) =>
     if depth > 32 then
-      { ok = False, ctx = ctx }
+      { ok = False, minVisited = mcNoCycleDepth, cacheable = False, ctx = ctx }
     else
       match (forceSem(ctx, rawVal)) {
-        @Err(_) => { ok = False, ctx = ctx },
+        @Err(_) => {
+          ok = False,
+          minVisited = mcNoCycleDepth,
+          cacheable = False,
+          ctx = ctx
+        },
         @Ok(@{ forced = value, ctx1 = ctx }) =>
           let val = unwrapSemNewtype(forced) in
-          let kRes = mcTypeKeyStr(ctx1, val, 0) in
-          let ctx2 = kRes.ctx in
           match (val) {
-            @SemUniverse(_, _, _, _) => { ok = True, ctx = ctx2 },
+            @SemUniverse(_, _, _, _) => {
+              ok = True,
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
             @SemMultiplicityType(m, inner, _, _, _) =>
               if m != Default then
-                { ok = False, ctx = ctx2 }
-              else
-                unrestrictedConcreteLoop(ctx2, kctx, inner, visited, depth + 1),
-            @SemNewtypeType(_, _, _, _, under, _, _) =>
-              unrestrictedConcreteLoop(ctx2, kctx, under, visited, depth + 1),
-            _ =>
-              if M.member<String, Bool>(visited, kRes.key) then
-                { ok = True, ctx = ctx2 }
-              else
-                match (val) {
-                  @SemNeutral(head, spine, _, _) =>
-                    match (head) {
-                      @NeutralGlobal(id) =>
-                        match (lookupCoreDef(ctx2.globals, id)) {
-                          @Some(def) =>
-                            if def.unrestrictedP then
-                              { ok = True, ctx = ctx2 }
-                            else
-                              match (spine) {
-                                @[] => { ok = False, ctx = ctx2 },
-                                _ =>
-                                  let red = unfoldNeutralGlobalApplication(
-                                    ctx2,
-                                    val
-                                  ) in
-                                  match (red.unfolded) {
-                                    @Some(reducedVal) =>
-                                      unrestrictedConcreteLoop(
-                                        red.ctx,
-                                        kctx,
-                                        reducedVal,
-                                        M.insert<String, Bool>(
-                                          visited,
-                                          kRes.key,
-                                          True
-                                        ),
-                                        depth + 1
-                                      ),
-                                    @None => { ok = False, ctx = red.ctx }
-                                  }
-                              },
-                          @None => { ok = False, ctx = ctx2 }
-                        },
-                      @NeutralVar(_) =>
-                        let lr = lookupUnrestrictedDictLoop(
-                          ctx2,
-                          kctx.bindings,
-                          val
-                        ) in
-                        { ok = lr.found, ctx = lr.ctx },
-                      @NeutralBlocked(_) => { ok = False, ctx = ctx2 }
-                    },
-                  @SemRecordType(recTerm, _, _, _, _) =>
-                    let nextVisited = M.insert<String, Bool>(
-                      visited,
-                      kRes.key,
-                      True
-                    ) in
-                    unrestrictedRecordFieldsLoop(
-                      ctx2,
-                      kctx,
-                      val,
-                      recordKeysOf(recTerm),
-                      0,
-                      nextVisited,
-                      depth
-                    ),
-                  @SemChoiceType(_, _, _, _, _, _) =>
-                    let nextVisited = M.insert<String, Bool>(
-                      visited,
-                      kRes.key,
-                      True
-                    ) in
-                    let sigRes: {
-                      sigOpt: Maybe(SemVal),
-                      ctx: EvalCtx
-                    } = match (semChoiceSourceGlobalId(val)) {
-                      @None => { sigOpt = None, ctx = ctx2 },
-                      @Some(sid) =>
-                        match (lookupCoreDef(ctx2.globals, sid)) {
-                          @None => { sigOpt = None, ctx = ctx2 },
-                          @Some(def) =>
-                            match (evalCore(ctx2, def.signature, [])) {
-                              @Ok(r) => { sigOpt = Some(r.value), ctx = r.ctx },
-                              @Err(_) => { sigOpt = None, ctx = ctx2 }
-                            }
-                        }
-                    } in
-                    let srcArgs = semChoiceSourceArgs(val) in
-                    let argsRes = unrestrictedChoiceArgsLoop(
-                      sigRes.ctx,
-                      kctx,
-                      sigRes.sigOpt,
-                      srcArgs,
-                      srcArgs,
-                      0,
-                      nextVisited,
-                      depth
-                    ) in
-                    if !argsRes.ok then
-                      argsRes
-                    else
-                      unrestrictedChoiceSpecsLoop(
-                        argsRes.ctx,
-                        kctx,
-                        val,
-                        semChoiceConstructorSpecs(val),
-                        nextVisited,
-                        depth
-                      ),
-                  @SemPiGroup(piTerm, _, _, _, _) => {
-                    ok = piGroupMultOf(piTerm) == Default,
-                    ctx = ctx2
-                  },
-                  @SemEqualType(_, _, _, _, _, _) => { ok = False, ctx = ctx2 },
-                  @SemAccType(_, _, _, _, _, _) => { ok = False, ctx = ctx2 },
-                  _ => { ok = False, ctx = ctx2 }
+                {
+                  ok = False,
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ctx1
                 }
+              else
+                unrestrictedConcreteLoop(ctx1, kctx, inner, visited, depth + 1),
+            @SemNewtypeType(_, _, _, _, under, _, _) =>
+              unrestrictedConcreteLoop(ctx1, kctx, under, visited, depth + 1),
+            @SemPiGroup(piTerm, _, _, _, _) => {
+              ok = piGroupMultOf(piTerm) == Default,
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
+            @SemEqualType(_, _, _, _, _, _) => {
+              ok = False,
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
+            @SemAccType(_, _, _, _, _, _) => {
+              ok = False,
+              minVisited = mcNoCycleDepth,
+              cacheable = True,
+              ctx = ctx1
+            },
+            @SemMeta(_, _, _, _) => {
+              ok = False,
+              minVisited = mcNoCycleDepth,
+              cacheable = False,
+              ctx = ctx1
+            },
+            _ =>
+              let ckRes = mcCacheKey(ctx1, val, False, 0) in
+              let cachedOpt: Maybe(Bool) = match (ckRes.keyOpt) {
+                @Some(cKey) =>
+                  M.lookup<String, Bool>(ckRes.ctx.mcUnrestrictedCache, cKey),
+                @None => None
+              } in
+              match (cachedOpt) {
+                @Some(hitOk) => {
+                  ok = hitOk,
+                  minVisited = mcNoCycleDepth,
+                  cacheable = True,
+                  ctx = ckRes.ctx
+                },
+                @None =>
+                  let vkRes: {
+                    key: String,
+                    ctx: EvalCtx
+                  } = match (ckRes.keyOpt) {
+                    @Some(cKey) => { key = cKey, ctx = ckRes.ctx },
+                    @None => mcTypeKeyStr(ckRes.ctx, val, 0)
+                  } in
+                  let ctx2 = vkRes.ctx in
+                  match (M.lookup<String, Int>(visited, vkRes.key)) {
+                    @Some(vDepth) => {
+                      ok = True,
+                      minVisited = vDepth,
+                      cacheable = True,
+                      ctx = ctx2
+                    },
+                    @None =>
+                      match (val) {
+                        @SemNeutral(_, head, spine, _, _) =>
+                          match (head) {
+                            @NeutralGlobal(id) =>
+                              match (lookupCoreDef(ctx2.globals, id)) {
+                                @Some(def) =>
+                                  if def.unrestrictedP then
+                                    {
+                                      ok = True,
+                                      minVisited = mcNoCycleDepth,
+                                      cacheable = True,
+                                      ctx = ctx2
+                                    }
+                                  else
+                                    match (spine) {
+                                      @[] => {
+                                        ok = False,
+                                        minVisited = mcNoCycleDepth,
+                                        cacheable = def.kind == DefOracle
+                                          || isSome(def.body),
+                                        ctx = ctx2
+                                      },
+                                      _ =>
+                                        let red = unfoldNeutralGlobalApplication(
+                                          ctx2,
+                                          val
+                                        ) in
+                                        match (red.unfolded) {
+                                          @Some(reducedVal) =>
+                                            let r = unrestrictedConcreteLoop(
+                                              red.ctx,
+                                              kctx,
+                                              reducedVal,
+                                              M.insert<String, Int>(
+                                                visited,
+                                                vkRes.key,
+                                                depth
+                                              ),
+                                              depth + 1
+                                            ) in
+                                            let finalCtx = match (
+                                              ckRes.keyOpt
+                                            ) {
+                                              @Some(cKey) =>
+                                                if r.cacheable
+                                                  && r.minVisited >= depth then
+                                                  {
+                                                    ...r.ctx,
+                                                    mcUnrestrictedCache = M.insert<
+                                                      String,
+                                                      Bool
+                                                    >(
+                                                      r.ctx.mcUnrestrictedCache,
+                                                      cKey,
+                                                      r.ok
+                                                    )
+                                                  }
+                                                else
+                                                  r.ctx,
+                                              @None => r.ctx
+                                            } in
+                                            { ...r, ctx = finalCtx },
+                                          @None => {
+                                            ok = False,
+                                            minVisited = mcNoCycleDepth,
+                                            cacheable = False,
+                                            ctx = red.ctx
+                                          }
+                                        }
+                                    },
+                                @None => {
+                                  ok = False,
+                                  minVisited = mcNoCycleDepth,
+                                  cacheable = False,
+                                  ctx = ctx2
+                                }
+                              },
+                            @NeutralVar(_) =>
+                              let lr = lookupUnrestrictedDictLoop(
+                                ctx2,
+                                kctx.bindings,
+                                val
+                              ) in
+                              {
+                                ok = lr.found,
+                                minVisited = mcNoCycleDepth,
+                                cacheable = False,
+                                ctx = lr.ctx
+                              },
+                            @NeutralBlocked(_) => {
+                              ok = False,
+                              minVisited = mcNoCycleDepth,
+                              cacheable = False,
+                              ctx = ctx2
+                            }
+                          },
+                        @SemRecordType(recTerm, recEnv, recGlobals, _, _) =>
+                          let nextVisited = M.insert<String, Int>(
+                            visited,
+                            vkRes.key,
+                            depth
+                          ) in
+                          let r = unrestrictedRecordFieldsLoop(
+                            ctx2,
+                            kctx,
+                            recEnv,
+                            recGlobals,
+                            recordKeysOf(recTerm),
+                            nextVisited,
+                            depth,
+                            mcNoCycleDepth,
+                            True
+                          ) in
+                          let finalCtx = match (ckRes.keyOpt) {
+                            @Some(cKey) =>
+                              if r.cacheable && r.minVisited >= depth then
+                                {
+                                  ...r.ctx,
+                                  mcUnrestrictedCache = M.insert<String, Bool>(
+                                    r.ctx.mcUnrestrictedCache,
+                                    cKey,
+                                    r.ok
+                                  )
+                                }
+                              else
+                                r.ctx,
+                            @None => r.ctx
+                          } in
+                          { ...r, ctx = finalCtx },
+                        @SemChoiceType(_, _, _, _, _, _) =>
+                          let nextVisited = M.insert<String, Int>(
+                            visited,
+                            vkRes.key,
+                            depth
+                          ) in
+                          let sigRes: {
+                            sigOpt: Maybe(SemVal),
+                            okSig: Bool,
+                            ctx: EvalCtx
+                          } = match (semChoiceSourceGlobalId(val)) {
+                            @None => {
+                              sigOpt = None,
+                              okSig = True,
+                              ctx = ctx2
+                            },
+                            @Some(sid) =>
+                              match (lookupCoreDef(ctx2.globals, sid)) {
+                                @None => {
+                                  sigOpt = None,
+                                  okSig = False,
+                                  ctx = ctx2
+                                },
+                                @Some(def) =>
+                                  match (evalCore(ctx2, def.signature, [])) {
+                                    @Ok(r) => {
+                                      sigOpt = Some(r.value),
+                                      okSig = True,
+                                      ctx = r.ctx
+                                    },
+                                    @Err(_) => {
+                                      sigOpt = None,
+                                      okSig = False,
+                                      ctx = ctx2
+                                    }
+                                  }
+                              }
+                          } in
+                          let srcArgs = semChoiceSourceArgs(val) in
+                          let sigStepOpt: Maybe({
+                            binders: List(Binder),
+                            env: List(SemVal),
+                            globals: GlobalEnv
+                          }) = match (sigRes.sigOpt) {
+                            @Some(
+                              @SemPiGroup(sigPiTerm, sigEnv, sigGlobals, _, _)
+                            ) =>
+                              Some({
+                                binders = piGroupBindersOf(sigPiTerm),
+                                env = sigEnv,
+                                globals = sigGlobals
+                              }),
+                            _ => None
+                          } in
+                          let argsRes = unrestrictedChoiceArgsLoop(
+                            sigRes.ctx,
+                            kctx,
+                            sigStepOpt,
+                            srcArgs,
+                            nextVisited,
+                            depth,
+                            mcNoCycleDepth,
+                            sigRes.okSig
+                          ) in
+                          let res = if !argsRes.ok then
+                            argsRes
+                          else
+                            unrestrictedChoiceSpecsLoop(
+                              argsRes.ctx,
+                              kctx,
+                              val,
+                              semChoiceConstructorSpecs(val),
+                              nextVisited,
+                              depth,
+                              argsRes.minVisited,
+                              argsRes.cacheable
+                            ) in
+                          let finalCtx = match (ckRes.keyOpt) {
+                            @Some(cKey) =>
+                              if res.cacheable && res.minVisited >= depth then
+                                {
+                                  ...res.ctx,
+                                  mcUnrestrictedCache = M.insert<String, Bool>(
+                                    res.ctx.mcUnrestrictedCache,
+                                    cKey,
+                                    res.ok
+                                  )
+                                }
+                              else
+                                res.ctx,
+                            @None => res.ctx
+                          } in
+                          { ...res, ctx = finalCtx },
+                        _ => {
+                          ok = False,
+                          minVisited = mcNoCycleDepth,
+                          cacheable = False,
+                          ctx = ctx2
+                        }
+                      }
+                  }
+              }
           }
       }
 }
@@ -3288,13 +4379,7 @@ unrestrictedTypeP: (EvalCtx, KernelContext, SemVal) -> {
   ctx: EvalCtx
 }
 unrestrictedTypeP = (ctx, kctx, val) =>
-  let r = unrestrictedConcreteLoop(
-    ctx,
-    kctx,
-    val,
-    M.empty<String, Bool>(),
-    0
-  ) in
+  let r = unrestrictedConcreteLoop(ctx, kctx, val, M.empty<String, Int>(), 0) in
   { unrestricted = r.ok, ctx = r.ctx }
 
 export {

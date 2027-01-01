@@ -14,12 +14,15 @@ Strings = import("std:string")
   GlobalEnv,
   listLenInt,
   listGetInt,
-  lookupCoreDef
+  lookupCoreDef,
+  setGlobalDef
 } = import("core/ast")
 import impl "core/ast"
 @{
   SemVal,
   EvalCtx,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
   makeSemNeutralVar,
   allocateSyntheticLevels
 } = import("core/value")
@@ -98,12 +101,21 @@ TotalityCtx = {
   nodes: M.Map(String, TotalNode),
   edges: List(TotalEdge),
   globalEnv: GlobalEnv,
+  groupOverrides: M.Map(String, CoreDef),
   currentNode: Maybe(TotalNode),
   failure: Maybe(TotalFailure),
   nodeFailures: M.Map(String, TotalFailure),
   groupRecordIds: M.Map(String, Bool),
   definitionId: Maybe(String)
 }
+
+totalLookupCoreDef: (GlobalEnv, M.Map(String, CoreDef), String) ->
+  Maybe(CoreDef)
+totalLookupCoreDef = (globalEnv, overrides, id) =>
+  match (M.lookup<String, CoreDef>(overrides, id)) {
+    @Some(d) => Some(d),
+    @None => lookupCoreDef(globalEnv, id)
+  }
 
 emptyFrame: TotalFrame = {
   relations = [],
@@ -320,7 +332,7 @@ totalCheckExternalGlobal = (tctx, id, span) =>
     @Some(n) => Some(n.key),
     @None => None
   } in
-  match (lookupCoreDef(tctx.globalEnv, id)) {
+  match (totalLookupCoreDef(tctx.globalEnv, tctx.groupOverrides, id)) {
     @None =>
       totalRecordFailure(
         tctx,
@@ -1377,12 +1389,21 @@ analyzeHelperDelegationArgsLoop <- (
       }
   }
 
-totalVerifyStructuralDictForwarding: (GlobalEnv, String, String, Int) -> {
-  ok: Bool,
-  calledSpecs: List(CalledSpec)
-}
-totalVerifyStructuralDictForwarding = (globalEnv, baseId, field, dictArgIdx) =>
-  match (lookupCoreDef(globalEnv, baseId)) {
+totalVerifyStructuralDictForwarding: (
+  GlobalEnv,
+  M.Map(String, CoreDef),
+  String,
+  String,
+  Int
+) -> { ok: Bool, calledSpecs: List(CalledSpec) }
+totalVerifyStructuralDictForwarding = (
+  globalEnv,
+  groupOverrides,
+  baseId,
+  field,
+  dictArgIdx
+) =>
+  match (totalLookupCoreDef(globalEnv, groupOverrides, baseId)) {
     @None => { ok = False, calledSpecs = [] },
     @Some(baseDef) =>
       if !baseDef.pureP || !baseDef.totalP then
@@ -1424,7 +1445,9 @@ totalVerifyStructuralDictForwarding = (globalEnv, baseId, field, dictArgIdx) =>
                       let hf = totalFlattenApplication(methodBody) in
                       match (hf.head) {
                         @Global(hid, _) =>
-                          match (lookupCoreDef(globalEnv, hid)) {
+                          match (
+                            totalLookupCoreDef(globalEnv, groupOverrides, hid)
+                          ) {
                             @Some(hdef) =>
                               if hdef.pureP && hdef.totalP then
                                 match (hdef.body) {
@@ -1515,6 +1538,7 @@ totalDecomposeDictArg = (term, groupIds) =>
 
 combineInnerCalledSpecsLoop: (
   GlobalEnv,
+  M.Map(String, CoreDef),
   String,
   Int,
   List(CalledSpec),
@@ -1522,6 +1546,7 @@ combineInnerCalledSpecsLoop: (
 ) -> { ok: Bool, specs: List(CalledSpec) }
 combineInnerCalledSpecsLoop <- (
   globalEnv,
+  groupOverrides,
   innerId,
   iidx,
   calledSpecs,
@@ -1532,6 +1557,7 @@ combineInnerCalledSpecsLoop <- (
     @[spec, ...rest] =>
       let v = totalVerifyStructuralDictForwarding(
         globalEnv,
+        groupOverrides,
         innerId,
         spec.field,
         iidx
@@ -1553,11 +1579,19 @@ combineInnerCalledSpecsLoop <- (
             ) in
             [{ field = ss.field, outerIndices = mapped }, ...acc]
         ) in
-        combineInnerCalledSpecsLoop(globalEnv, innerId, iidx, rest, nextAcc)
+        combineInnerCalledSpecsLoop(
+          globalEnv,
+          groupOverrides,
+          innerId,
+          iidx,
+          rest,
+          nextAcc
+        )
   }
 
 checkInnerDictArgsLoop: (
   GlobalEnv,
+  M.Map(String, CoreDef),
   M.Map(String, Bool),
   String,
   List(CoreTerm),
@@ -1567,6 +1601,7 @@ checkInnerDictArgsLoop: (
 ) -> { ok: Bool, work: List(Pair(Int, List(CalledSpec))) }
 checkInnerDictArgsLoop <- (
   globalEnv,
+  groupOverrides,
   groupIds,
   innerId,
   innerArgs,
@@ -1581,6 +1616,7 @@ checkInnerDictArgsLoop <- (
         > 0 then
         let c = combineInnerCalledSpecsLoop(
           globalEnv,
+          groupOverrides,
           innerId,
           iidx,
           calledSpecs,
@@ -1591,6 +1627,7 @@ checkInnerDictArgsLoop <- (
         else
           checkInnerDictArgsLoop(
             globalEnv,
+            groupOverrides,
             groupIds,
             innerId,
             rest,
@@ -1601,6 +1638,7 @@ checkInnerDictArgsLoop <- (
       else
         checkInnerDictArgsLoop(
           globalEnv,
+          groupOverrides,
           groupIds,
           innerId,
           rest,
@@ -1749,6 +1787,7 @@ mutual {
                 @Global(innerId, _) =>
                   let chk = checkInnerDictArgsLoop(
                     tctx.globalEnv,
+                    tctx.groupOverrides,
                     tctx.groupRecordIds,
                     innerId,
                     flat.args,
@@ -1807,6 +1846,7 @@ mutual {
           > 0 then
           let ver = totalVerifyStructuralDictForwarding(
             tctx.globalEnv,
+            tctx.groupOverrides,
             baseId,
             field,
             bidx
@@ -2189,60 +2229,55 @@ totalRelCompose = (later, earlier) =>
   else
     RelLeq
 
-matrixCellAt: (List(List(TotalRel)), Int, Int) -> TotalRel
-matrixCellAt = (mat, row, col) =>
-  match (listGetInt<List(TotalRel)>(mat, row)) {
-    @None => RelUnknown,
-    @Some(r) =>
-      match (listGetInt<TotalRel>(r, col)) {
-        @Some(v) => v,
-        @None => RelUnknown
-      }
-  }
-
-composeCellLoop: (
-  List(TotalRel),
-  List(List(TotalRel)),
-  Int,
-  Int,
-  Int,
+composeCellWalk: (List(TotalRel), List(List(TotalRel)), Int, TotalRel) ->
   TotalRel
-) -> TotalRel
-composeCellLoop <- (laterRow, earlier, midIdx, midArity, srcIdx, best) =>
-  if midIdx >= midArity then
-    best
+composeCellWalk <- (laterRow, earlierRows, srcIdx, best) =>
+  if best == RelLess then
+    RelLess
   else
-    let lr = match (listGetInt<TotalRel>(laterRow, midIdx)) {
-      @Some(v) => v,
-      @None => RelUnknown
-    } in
-    let er = matrixCellAt(earlier, midIdx, srcIdx) in
-    let res = totalRelCompose(lr, er) in
-    let nextBest = if totalRelationBetterP(res, best) then res else best in
-    composeCellLoop(laterRow, earlier, midIdx + 1, midArity, srcIdx, nextBest)
+    match (laterRow) {
+      @[] => best,
+      @[lr, ...lrRest] =>
+        match (earlierRows) {
+          @[] => best,
+          @[erRow, ...erRest] =>
+            if lr == RelUnknown then
+              composeCellWalk(lrRest, erRest, srcIdx, best)
+            else
+              let er = match (listGetInt<TotalRel>(erRow, srcIdx)) {
+                @Some(v) => v,
+                @None => RelUnknown
+              } in
+              let res = totalRelCompose(lr, er) in
+              let nextBest = if totalRelationBetterP(res, best) then
+                res
+              else
+                best in
+              composeCellWalk(lrRest, erRest, srcIdx, nextBest)
+        }
+    }
 
-composeRowLoop: (List(TotalRel), List(List(TotalRel)), Int, Int, Int) ->
+composeRowLoop: (List(TotalRel), List(List(TotalRel)), Int, Int) ->
   List(TotalRel)
-composeRowLoop <- (laterRow, earlier, midArity, srcIdx, srcArity) =>
+composeRowLoop <- (laterRow, earlier, srcIdx, srcArity) =>
   if srcIdx >= srcArity then
     []
   else
     [
-      composeCellLoop(laterRow, earlier, 0, midArity, srcIdx, RelUnknown),
-      ...composeRowLoop(laterRow, earlier, midArity, srcIdx + 1, srcArity)
+      composeCellWalk(laterRow, earlier, srcIdx, RelUnknown),
+      ...composeRowLoop(laterRow, earlier, srcIdx + 1, srcArity)
     ]
 
 totalMatrixCompose: (List(List(TotalRel)), List(List(TotalRel))) ->
   List(List(TotalRel))
 totalMatrixCompose = (later, earlier) =>
-  let midArity = listLenInt<List(TotalRel)>(earlier) in
   let srcArity = match (earlier) {
     @[firstRow, ..._] => listLenInt<TotalRel>(firstRow),
     @[] => 0
   } in
   mapList<List(TotalRel), List(TotalRel)>(
     later,
-    laterRow => composeRowLoop(laterRow, earlier, midArity, 0, srcArity)
+    laterRow => composeRowLoop(laterRow, earlier, 0, srcArity)
   )
 
 eqRelList: (List(TotalRel), List(TotalRel)) -> Bool
@@ -2289,61 +2324,209 @@ totalMatrixDiagonalStrictLoop <- (rows, idx) =>
 totalMatrixStrictP: List(List(TotalRel)) -> Bool
 totalMatrixStrictP = mat => totalMatrixDiagonalStrictLoop(mat, 0)
 
-SctEntry = { from: String, to: String, matrix: List(List(TotalRel)) }
+SctMatrix = List(List(TotalRel))
 
-sctEntryEq: (SctEntry, SctEntry) -> Bool
-sctEntryEq = (a, b) =>
-  a.from == b.from && a.to == b.to && eqMatrix(a.matrix, b.matrix)
+SctEntry = { from: String, to: String, matrix: SctMatrix }
 
-sctHasEntry: (List(SctEntry), SctEntry) -> Bool
-sctHasEntry <- (xs, target) =>
-  match (xs) {
-    @[] => False,
-    @[x, ...rest] =>
-      if sctEntryEq(x, target) then True else sctHasEntry(rest, target)
-  }
-
-sctComposePairsLoop: (List(SctEntry), List(SctEntry), List(SctEntry), Bool) -> {
-  entries: List(SctEntry),
-  changed: Bool
+SctStore = {
+  byFrom: M.Map(String, List(SctEntry)),
+  byTo: M.Map(String, List(SctEntry)),
+  byPair: M.Map(String, M.Map(String, List(SctMatrix))),
+  all: List(SctEntry),
+  count: Int
 }
-sctComposePairsLoop <- (firsts, allSecond, curEntries, changed) =>
-  match (firsts) {
-    @[] => { entries = curEntries, changed = changed },
-    @[f, ...fRest] =>
-      let res = foldl<SctEntry, { entries: List(SctEntry), changed: Bool }>(
-        allSecond,
-        { entries = curEntries, changed = changed },
-        (acc, s) =>
-          if f.to == s.from then
-            let comp: SctEntry = {
-              from = f.from,
-              to = s.to,
-              matrix = totalMatrixCompose(s.matrix, f.matrix)
-            } in
-            if sctHasEntry(acc.entries, comp) then
-              acc
-            else
-              { entries = [comp, ...acc.entries], changed = True }
-          else
-            acc
-      ) in
-      sctComposePairsLoop(fRest, allSecond, res.entries, res.changed)
+
+emptySctStore: () -> SctStore
+emptySctStore = () => {
+  byFrom = M.empty<String, List(SctEntry)>(),
+  byTo = M.empty<String, List(SctEntry)>(),
+  byPair = M.empty<String, M.Map(String, List(SctMatrix))>(),
+  all = [],
+  count = 0
+}
+
+sctMatrixListHas: (List(SctMatrix), SctMatrix) -> Bool
+sctMatrixListHas <- (ms, target) =>
+  match (ms) {
+    @[] => False,
+    @[m, ...rest] =>
+      if eqMatrix(m, target) then True else sctMatrixListHas(rest, target)
   }
 
-sctClosureLoop: (List(SctEntry), Int) -> {
+sctStoreAdd: (SctStore, SctEntry) -> { store: SctStore, added: Bool }
+sctStoreAdd = (store, entry) =>
+  let innerMap = match (
+    M.lookup<String, M.Map(String, List(SctMatrix))>(store.byPair, entry.from)
+  ) {
+    @Some(im) => im,
+    @None => M.empty<String, List(SctMatrix)>()
+  } in
+  let existingMats = match (
+    M.lookup<String, List(SctMatrix)>(innerMap, entry.to)
+  ) {
+    @Some(ms) => ms,
+    @None => []
+  } in
+  if sctMatrixListHas(existingMats, entry.matrix) then
+    { store = store, added = False }
+  else
+    let nextInner = M.insert<String, List(SctMatrix)>(
+      innerMap,
+      entry.to,
+      [entry.matrix, ...existingMats]
+    ) in
+    let nextByPair = M.insert<String, M.Map(String, List(SctMatrix))>(
+      store.byPair,
+      entry.from,
+      nextInner
+    ) in
+    let fromList = match (
+      M.lookup<String, List(SctEntry)>(store.byFrom, entry.from)
+    ) {
+      @Some(xs) => [entry, ...xs],
+      @None => [entry]
+    } in
+    let toList = match (
+      M.lookup<String, List(SctEntry)>(store.byTo, entry.to)
+    ) {
+      @Some(xs) => [entry, ...xs],
+      @None => [entry]
+    } in
+    {
+      store = {
+        byFrom = M.insert<String, List(SctEntry)>(
+          store.byFrom,
+          entry.from,
+          fromList
+        ),
+        byTo = M.insert<String, List(SctEntry)>(store.byTo, entry.to, toList),
+        byPair = nextByPair,
+        all = [entry, ...store.all],
+        count = store.count + 1
+      },
+      added = True
+    }
+
+SctStepAcc = { store: SctStore, added: List(SctEntry), tooMany: Bool }
+
+sctComposeRightLoop: (SctEntry, List(SctEntry), SctStepAcc) -> SctStepAcc
+sctComposeRightLoop <- (f, seconds, acc) =>
+  if acc.tooMany then
+    acc
+  else
+    match (seconds) {
+      @[] => acc,
+      @[s, ...sRest] =>
+        let comp: SctEntry = {
+          from = f.from,
+          to = s.to,
+          matrix = totalMatrixCompose(s.matrix, f.matrix)
+        } in
+        let ins = sctStoreAdd(acc.store, comp) in
+        if ins.added then
+          if ins.store.count > 800 then
+            { store = ins.store, added = [comp, ...acc.added], tooMany = True }
+          else
+            sctComposeRightLoop(
+              f,
+              sRest,
+              {
+                store = ins.store,
+                added = [comp, ...acc.added],
+                tooMany = False
+              }
+            )
+        else
+          sctComposeRightLoop(f, sRest, acc)
+    }
+
+sctComposeLeftLoop: (List(SctEntry), SctEntry, SctStepAcc) -> SctStepAcc
+sctComposeLeftLoop <- (firsts, s, acc) =>
+  if acc.tooMany then
+    acc
+  else
+    match (firsts) {
+      @[] => acc,
+      @[f, ...fRest] =>
+        let comp: SctEntry = {
+          from = f.from,
+          to = s.to,
+          matrix = totalMatrixCompose(s.matrix, f.matrix)
+        } in
+        let ins = sctStoreAdd(acc.store, comp) in
+        if ins.added then
+          if ins.store.count > 800 then
+            { store = ins.store, added = [comp, ...acc.added], tooMany = True }
+          else
+            sctComposeLeftLoop(
+              fRest,
+              s,
+              {
+                store = ins.store,
+                added = [comp, ...acc.added],
+                tooMany = False
+              }
+            )
+        else
+          sctComposeLeftLoop(fRest, s, acc)
+    }
+
+sctExpandFrontierLoop: (
+  List(SctEntry),
+  M.Map(String, List(SctEntry)),
+  M.Map(String, List(SctEntry)),
+  SctStepAcc
+) -> SctStepAcc
+sctExpandFrontierLoop <- (frontier, snapByFrom, snapByTo, acc) =>
+  if acc.tooMany then
+    acc
+  else
+    match (frontier) {
+      @[] => acc,
+      @[e, ...rest] =>
+        let afterRight: SctStepAcc = match (
+          M.lookup<String, List(SctEntry)>(snapByFrom, e.to)
+        ) {
+          @None => acc,
+          @Some(seconds) => sctComposeRightLoop(e, seconds, acc)
+        } in
+        if afterRight.tooMany then
+          afterRight
+        else
+          let afterBoth: SctStepAcc = match (
+            M.lookup<String, List(SctEntry)>(snapByTo, e.from)
+          ) {
+            @None => afterRight,
+            @Some(firsts) => sctComposeLeftLoop(firsts, e, afterRight)
+          } in
+          sctExpandFrontierLoop(rest, snapByFrom, snapByTo, afterBoth)
+    }
+
+sctClosureLoop: (SctStore, List(SctEntry), Int) -> {
   tooMany: Bool,
   entries: List(SctEntry)
 }
-sctClosureLoop <- (entries, iter) =>
-  if listLenInt<SctEntry>(entries) > 800 || iter >= 100 then
-    { tooMany = True, entries = entries }
+sctClosureLoop <- (store, frontier, iter) =>
+  if store.count > 800 || iter >= 100 then
+    { tooMany = True, entries = store.all }
   else
-    let step = sctComposePairsLoop(entries, entries, entries, False) in
-    if !step.changed then
-      { tooMany = False, entries = step.entries }
-    else
-      sctClosureLoop(step.entries, iter + 1)
+    match (frontier) {
+      @[] => { tooMany = False, entries = store.all },
+      _ =>
+        let step = sctExpandFrontierLoop(
+          frontier,
+          store.byFrom,
+          store.byTo,
+          { store = store, added = [], tooMany = False }
+        ) in
+        if step.tooMany then
+          { tooMany = True, entries = step.store.all }
+        else
+          match (step.added) {
+            @[] => { tooMany = False, entries = step.store.all },
+            _ => sctClosureLoop(step.store, step.added, iter + 1)
+          }
+    }
 
 SctWitness = {
   reason: String,
@@ -2375,21 +2558,29 @@ checkIdempotentDecreasingLoop <- (entries, sccKeys) =>
 
 totalSizeChangeOkP: (List(TotalEdge), List(String)) -> Maybe(SctWitness)
 totalSizeChangeOkP = (edges, sccKeys) =>
-  let initEntries = foldl<TotalEdge, List(SctEntry)>(
+  let sccSet = foldl<String, M.Map(String, Bool)>(
+    sccKeys,
+    M.empty<String, Bool>(),
+    (m, k) => M.insert<String, Bool>(m, k, True)
+  ) in
+  let initStore = foldl<TotalEdge, SctStore>(
     edges,
-    [],
-    (acc, edge) =>
-      if strMember(edge.caller, sccKeys) && strMember(edge.callee, sccKeys) then
+    emptySctStore(),
+    (st, edge) =>
+      if st.count > 800 then
+        st
+      else if M.member<String, Bool>(sccSet, edge.caller)
+        && M.member<String, Bool>(sccSet, edge.callee) then
         let entry: SctEntry = {
           from = edge.caller,
           to = edge.callee,
           matrix = edge.matrix
         } in
-        if sctHasEntry(acc, entry) then acc else [entry, ...acc]
+        sctStoreAdd(st, entry).store
       else
-        acc
+        st
   ) in
-  let closed = sctClosureLoop(initEntries, 0) in
+  let closed = sctClosureLoop(initStore, initStore.all, 0) in
   if closed.tooMany then
     Some({
       reason = "size-change-limit",
@@ -2401,50 +2592,110 @@ totalSizeChangeOkP = (edges, sccKeys) =>
   else
     checkIdempotentDecreasingLoop(closed.entries, sccKeys)
 
-bfsReachableLoop: (List(String), List(String), List(TotalEdge), String) -> Bool
-bfsReachableLoop <- (queue, visited, edges, target) =>
-  match (queue) {
-    @[] => strMember(target, visited),
-    @[cur, ...rest] =>
-      if cur == target then
-        True
-      else
-        let nextRes = foldl<TotalEdge, { q: List(String), v: List(String) }>(
-          edges,
-          { q = rest, v = visited },
-          (acc, edge) =>
-            if edge.caller == cur && !strMember(edge.callee, acc.v) then
-              {
-                q = appendList<String>(acc.q, [edge.callee]),
-                v = [edge.callee, ...acc.v]
-              }
-            else
-              acc
-        ) in
-        bfsReachableLoop(nextRes.q, nextRes.v, edges, target)
-  }
+sccMapCons: (M.Map(String, List(String)), String, String) ->
+  M.Map(String, List(String))
+sccMapCons = (m, k, v) =>
+  let xs = match (M.lookup<String, List(String)>(m, k)) {
+    @Some(cur) => [v, ...cur],
+    @None => [v]
+  } in
+  M.insert<String, List(String)>(m, k, xs)
 
-reachableP: (String, String, List(TotalEdge)) -> Bool
-reachableP = (from, to, edges) =>
-  if from == to then True else bfsReachableLoop([from], [from], edges, to)
+sccDfsOrder: (
+  String,
+  M.Map(String, List(String)),
+  M.Map(String, Bool),
+  List(String)
+) -> { visited: M.Map(String, Bool), order: List(String) }
+sccDfsOrder <- (u, adj, visited, order) =>
+  if M.member<String, Bool>(visited, u) then
+    { visited = visited, order = order }
+  else
+    let v1 = M.insert<String, Bool>(visited, u, True) in
+    let nbrs = match (M.lookup<String, List(String)>(adj, u)) {
+      @Some(ns) => ns,
+      @None => []
+    } in
+    let afterNbrs = foldl<
+      String,
+      { visited: M.Map(String, Bool), order: List(String) }
+    >(
+      nbrs,
+      { visited = v1, order = order },
+      (acc, w) => sccDfsOrder(w, adj, acc.visited, acc.order)
+    ) in
+    { visited = afterNbrs.visited, order = [u, ...afterNbrs.order] }
 
-totalSccGroupsLoop: (List(String), List(TotalEdge), List(List(String))) ->
-  List(List(String))
-totalSccGroupsLoop <- (remaining, edges, acc) =>
-  match (remaining) {
-    @[] => acc,
-    @[key, ..._] =>
-      let group = filter<String>(
-        remaining,
-        other => reachableP(key, other, edges) && reachableP(other, key, edges)
-      ) in
-      let nextRem = filter<String>(remaining, x => !strMember(x, group)) in
-      totalSccGroupsLoop(nextRem, edges, [group, ...acc])
-  }
+sccDfsCollect: (
+  String,
+  M.Map(String, List(String)),
+  M.Map(String, Bool),
+  List(String)
+) -> { visited: M.Map(String, Bool), comp: List(String) }
+sccDfsCollect <- (u, revAdj, visited, comp) =>
+  if M.member<String, Bool>(visited, u) then
+    { visited = visited, comp = comp }
+  else
+    let v1 = M.insert<String, Bool>(visited, u, True) in
+    let nbrs = match (M.lookup<String, List(String)>(revAdj, u)) {
+      @Some(ns) => ns,
+      @None => []
+    } in
+    foldl<String, { visited: M.Map(String, Bool), comp: List(String) }>(
+      nbrs,
+      { visited = v1, comp = [u, ...comp] },
+      (acc, w) => sccDfsCollect(w, revAdj, acc.visited, acc.comp)
+    )
 
 totalSccGroups: (List(TotalNode), List(TotalEdge)) -> List(List(String))
 totalSccGroups = (nodes, edges) =>
-  totalSccGroupsLoop(mapList<TotalNode, String>(nodes, n => n.key), edges, [])
+  let keys = mapList<TotalNode, String>(nodes, n => n.key) in
+  let nodeSet = foldl<String, M.Map(String, Bool)>(
+    keys,
+    M.empty<String, Bool>(),
+    (m, k) => M.insert<String, Bool>(m, k, True)
+  ) in
+  let graphs = foldl<
+    TotalEdge,
+    { adj: M.Map(String, List(String)), rev: M.Map(String, List(String)) }
+  >(
+    edges,
+    {
+      adj = M.empty<String, List(String)>(),
+      rev = M.empty<String, List(String)>()
+    },
+    (g, e) =>
+      if M.member<String, Bool>(nodeSet, e.caller)
+        && M.member<String, Bool>(nodeSet, e.callee) then
+        {
+          adj = sccMapCons(g.adj, e.caller, e.callee),
+          rev = sccMapCons(g.rev, e.callee, e.caller)
+        }
+      else
+        g
+  ) in
+  let pass1 = foldl<
+    String,
+    { visited: M.Map(String, Bool), order: List(String) }
+  >(
+    keys,
+    { visited = M.empty<String, Bool>(), order = [] },
+    (acc, k) => sccDfsOrder(k, graphs.adj, acc.visited, acc.order)
+  ) in
+  let pass2 = foldl<
+    String,
+    { visited: M.Map(String, Bool), sccs: List(List(String)) }
+  >(
+    pass1.order,
+    { visited = M.empty<String, Bool>(), sccs = [] },
+    (acc, k) =>
+      if M.member<String, Bool>(acc.visited, k) then
+        acc
+      else
+        let res = sccDfsCollect(k, graphs.rev, acc.visited, []) in
+        { visited = res.visited, sccs = [res.comp, ...acc.sccs] }
+  ) in
+  pass2.sccs
 
 totalNodeSelfLoopP: (String, List(TotalEdge)) -> Bool
 totalNodeSelfLoopP <- (nodeKey, edges) =>
@@ -2700,6 +2951,7 @@ analyzeDefinitionTotal = (def, globalEnv) =>
     nodes = nodeTable,
     edges = [],
     globalEnv = globalEnv,
+    groupOverrides = M.empty<String, CoreDef>(),
     currentNode = None,
     failure = None,
     nodeFailures = M.empty<String, TotalFailure>(),
@@ -2831,15 +3083,12 @@ totalTypeLevelSignatureP: (EvalCtx, CoreDef, GlobalEnv) -> {
   ctx: EvalCtx
 }
 totalTypeLevelSignatureP = (ctx, def, globalEnv) =>
-  let workCtx = { ...ctx, globals = globalEnv } in
+  let workCtx = enterCapturedGlobals(ctx, globalEnv) in
   match (evalCore(workCtx, def.signature, [])) {
     @Err(_) => { isTypeLevel = False, ctx = ctx },
     @Ok(r) =>
       let res = totalTypeLevelLoop(r.ctx, r.value, 64) in
-      {
-        isTypeLevel = res.isTypeLevel,
-        ctx = { ...res.ctx, globals = ctx.globals }
-      }
+      { isTypeLevel = res.isTypeLevel, ctx = exitCapturedGlobals(ctx, res.ctx) }
   }
 
 totalFailureMessage: (String, Bool, Maybe(TotalFailure)) -> String
@@ -2982,10 +3231,10 @@ propagateFailuresLoop <- (edges, failures) =>
 analyzeMutualDefinitionsTotal: (List(CoreDef), GlobalEnv) ->
   M.Map(String, { totalP: Bool, failure: Maybe(TotalFailure) })
 analyzeMutualDefinitionsTotal = (defs, globalEnv) =>
-  let groupEnv = foldl<CoreDef, GlobalEnv>(
+  let groupOverrides = foldl<CoreDef, M.Map(String, CoreDef)>(
     defs,
-    globalEnv,
-    (env, d) => M.insert<String, CoreDef>(env, d.id, { ...d, totalP = True })
+    M.empty<String, CoreDef>(),
+    (m, d) => M.insert<String, CoreDef>(m, d.id, { ...d, totalP = True })
   ) in
   let setup = foldl<
     CoreDef,
@@ -3098,7 +3347,8 @@ analyzeMutualDefinitionsTotal = (defs, globalEnv) =>
   let initCtx: TotalityCtx = {
     nodes = setup.nodeTable,
     edges = [],
-    globalEnv = groupEnv,
+    globalEnv = globalEnv,
+    groupOverrides = groupOverrides,
     currentNode = None,
     failure = None,
     nodeFailures = setup.nodeFailures,
@@ -3264,21 +3514,37 @@ checkMutualTypeTermGlobalsLoop <- (ctx, defs, finalGroupEnv) =>
       checkMutualTypeTermGlobalsLoop(ctx, rest, finalGroupEnv)
   }
 
+updateChangedTotalDefs: (GlobalEnv, List(CoreDef), List(CoreDef)) -> GlobalEnv
+updateChangedTotalDefs <- (env, origDefs, updatedDefs) =>
+  match (origDefs) {
+    @[] => env,
+    @[o, ...oRest] =>
+      match (updatedDefs) {
+        @[] => env,
+        @[u, ...uRest] =>
+          let nextEnv = if o.totalP == u.totalP then
+            env
+          else
+            setGlobalDef(env, u) in
+          updateChangedTotalDefs(nextEnv, oRest, uRest)
+      }
+  }
+
 finalizeMutualDefinitionsTotality: (ElabState, List(CoreDef), GlobalEnv) ->
   ElabResult(List(CoreDef))
 finalizeMutualDefinitionsTotality = (state, defs, globalEnv) =>
   let groupEnv = foldl<CoreDef, GlobalEnv>(
     defs,
     globalEnv,
-    (env, d) => M.insert<String, CoreDef>(env, d.id, d)
+    (env, d) => setGlobalDef(env, d)
   ) in
   let results = analyzeMutualDefinitionsTotal(defs, globalEnv) in
   let @Ok(updatedRes) = applyMutualTotalityLoop(state, defs, groupEnv, results)
     else! @Err(e) => Err(e) in
-  let finalGroupEnv = foldl<CoreDef, GlobalEnv>(
-    updatedRes.value,
-    globalEnv,
-    (env, d) => M.insert<String, CoreDef>(env, d.id, d)
+  let finalGroupEnv = updateChangedTotalDefs(
+    groupEnv,
+    defs,
+    updatedRes.value
   ) in
   let @Ok(_) = checkMutualTypeTermGlobalsLoop(
     updatedRes.state.evalCtx,
