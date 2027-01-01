@@ -313,3 +313,47 @@ main = w0 =>
     (is (castam::rt-handle-p result))
     (is (eq :done (castam::rt-handle-state result)))
     (is (= 11 (castam::rt-handle-exit-code result)))))
+
+(test concurrency-actors-forcing-shared-lazy-global
+  (let ((result
+          (concurrency-run
+           "u64: Int -> UInt64
+u64 = n => cast<Int, UInt64>(n)
+
+u64ToInt: UInt64 -> Int
+u64ToInt = x => cast<UInt64, Int>(x)
+
+Msg = choice { AddU64(UInt64) }
+St = choice { Acc(UInt64) }
+
+main: affine World(OSState)(Ready) -> affine World(OSState)(Done)
+main = w0 =>
+  let @{ world, io, _ = args } = os.start(w0) in
+  let spA = spawn<St, Msg>(
+    Acc(u64(0)),
+    (st, msg, aio) =>
+      let @Acc(cur) = st in
+      let @AddU64(delta) = msg in
+      { state = Acc(cur + delta), io = aio },
+    io
+  ) in
+  let spB = spawn<St, Msg>(
+    Acc(u64(0)),
+    (st, msg, aio) =>
+      let @Acc(cur) = st in
+      let @AddU64(delta) = msg in
+      { state = Acc(cur + delta), io = aio },
+    spA.io
+  ) in
+  let sA = actorSend<Msg>(spA.actor, AddU64(u64(13)), spB.io) in
+  let _ = match (sA.result) { @Sent => 0, @Closed(@AddU64(_)) => 1 } in
+  let sB = actorSend<Msg>(spB.actor, AddU64(u64(29)), sA.io) in
+  let _ = match (sB.result) { @Sent => 0, @Closed(@AddU64(_)) => 1 } in
+  let jA = actorJoin<St>(spA.join, sB.io) in
+  let @Acc(vA) = jA.state in
+  let jB = actorJoin<St>(spB.join, jA.io) in
+  let @Acc(vB) = jB.state in
+  os.exitFailure(world, u64ToInt(vA + vB), jB.io)")))
+    (is (castam::rt-handle-p result))
+    (is (eq :done (castam::rt-handle-state result)))
+    (is (= 42 (castam::rt-handle-exit-code result)))))

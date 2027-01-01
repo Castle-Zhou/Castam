@@ -1530,8 +1530,10 @@
                     :current-span init-span
                     :parent-task parent
                     :parent-call-span init-span)))
-        (runtime-enqueue-ready scheduler task)
-        (run-scheduler-until scheduler task))
+        (execute-runtime-task task scheduler)
+        (if (eq (runtime-task-status task) :done)
+            (runtime-task-result task)
+            (run-scheduler-until scheduler task)))
       (let* ((context (or (and exec (runtime-exec-context exec))
                           (new-runtime-context program)))
              (scheduler (make-runtime-scheduler :context context))
@@ -1541,8 +1543,10 @@
                     :current-fn init-name
                     :current-module (runtime-module-from-id init-name)
                     :current-span init-span)))
-        (runtime-enqueue-ready scheduler task)
-        (run-scheduler-until scheduler task))))
+        (execute-runtime-task task scheduler)
+        (if (eq (runtime-task-status task) :done)
+            (runtime-task-result task)
+            (run-scheduler-until scheduler task)))))
 
 (defun eval-erased-term (term program &optional env exec)
   (runtime-eval-term term program env exec))
