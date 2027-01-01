@@ -1345,6 +1345,127 @@ testProgramMutualSccs: Test = test(
     ])
 )
 
+testMutualPromotionCacheAndAccOuterScope: Test = test(
+  "mutual promotion clears stale globalCache and Acc case evaluates resultTerm in outer scope",
+  () =>
+    let baseEnv = standardCoreEnv() in
+    let mutA = mkMutualDef(
+      "test:MutA",
+      DefInductive,
+      typeZero,
+      Choice(
+        Some("test:MutA"),
+        [
+          {
+            name = "MkA",
+            uniqueId = Some("test:MutA:MkA"),
+            payloadTypes = [Global("test:MutB", None)],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("b")],
+            proofBinders = [],
+            span = None
+          }
+        ],
+        None
+      ),
+      "grp-mut-ab"
+    ) in
+    let mutB = mkMutualDef(
+      "test:MutB",
+      DefAlias,
+      typeZero,
+      RecordType(
+        [
+          makeKey("x", intTy, Default, None),
+          makeKey("next", Global("test:MutA", None), Default, None)
+        ],
+        None
+      ),
+      "grp-mut-ab"
+    ) in
+    let mutF = mkMutualDef(
+      "test:readMutA",
+      DefFunction,
+      PiGroup(
+        [mkB("a", Global("test:MutA", None))],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("a", Global("test:MutA", None))],
+        Case(
+          Var(0, None),
+          Global("test:MutA", None),
+          intTy,
+          None,
+          [
+            {
+              constructorName = "MkA",
+              constructorUniqueId = Some("test:MutA:MkA"),
+              binders = [mkB("b", Global("test:MutB", None))],
+              indexBinders = [],
+              isImpossible = False,
+              body = Some(Projection(Var(0, None), "x", None)),
+              span = None
+            }
+          ],
+          None
+        ),
+        None
+      ),
+      "grp-mut-ab"
+    ) in
+    let ctxLt = evalCtxRegisterDef(makeEvalCtx(baseEnv), mkLtNatDef()) in
+    let relTerm = Global("test:LtNat", None) in
+    let accZTy = CoreAcc([natTy], relTerm, [mkNatZ], None) in
+    let belowTy = PiGroup(
+      [
+        mkB("y", natTy),
+        mkBErased("lt", AppGroup(relTerm, [Var(0, None), mkNatZ], None))
+      ],
+      CoreAcc([natTy], relTerm, [Var(1, None)], None),
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let accOuterScopeFn = LamGroup(
+      [
+        mkBErased("A", typeZero),
+        mkB("a", Var(0, None)),
+        mkBErased("p", accZTy)
+      ],
+      Case(
+        Var(0, None),
+        accZTy,
+        Var(2, None),
+        None,
+        [
+          {
+            constructorName = accIntroCtorName,
+            constructorUniqueId = Some(accIntroCtorUid),
+            binders = [mkBErased("below", belowTy)],
+            indexBinders = [],
+            isImpossible = False,
+            body = Some(Var(2, None)),
+            span = None
+          }
+        ],
+        None
+      ),
+      None
+    ) in
+    expectAll([
+      expectOkResult(checkCoreProgram(baseEnv, [mutA, mutB, mutF], [])),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctxLt, emptyKernelContext(), accOuterScopeFn)
+      )
+    ])
+)
+
 tests: List(Test) = [
   suite(
     "core/check",
@@ -1358,7 +1479,8 @@ tests: List(Test) = [
       testAccAndWfRec,
       testNewtypeCoerceMultiplicityAndFixedInts,
       testPositivityAndUnsolvedMeta,
-      testProgramMutualSccs
+      testProgramMutualSccs,
+      testMutualPromotionCacheAndAccOuterScope
     ]
   )
 ]

@@ -267,6 +267,10 @@ checkMutualSigsLoop <- (ctx, pureTypeIds, defs) =>
       checkMutualSigsLoop(ctx2, pureTypeIds, rest)
   }
 
+promoteMutualDef: (EvalCtx, CoreDef) -> EvalCtx
+promoteMutualDef = (ctx, def) =>
+  evalCtxWithGlobals(ctx, M.insert<String, CoreDef>(ctx.globals, def.id, def))
+
 checkMutualTypeSccBodiesLoop: (EvalCtx, List(String), List(CoreDef)) ->
   EvalOut(Unit)
 checkMutualTypeSccBodiesLoop <- (ctx, pureTypeIds, defs) =>
@@ -302,7 +306,7 @@ checkMutualTypeSccBodiesLoop <- (ctx, pureTypeIds, defs) =>
           else
             Ok({})
             else! @Err(e) => Err(e) in
-          let promoted = evalCtxRegisterDef(ctx2, def) in
+          let promoted = promoteMutualDef(ctx2, def) in
           checkMutualTypeSccBodiesLoop(promoted, pureTypeIds, rest)
       }
   }
@@ -425,7 +429,7 @@ checkMutualOtherDefsLoop <- (ctx, pureTypeIds, defs) =>
             checkCore(ctxE, kctx, body, declaredTy)
         }
         else! @Err(e) => Err(e) in
-      let promoted = evalCtxRegisterDef(ctx1, def) in
+      let promoted = promoteMutualDef(ctx1, def) in
       checkMutualOtherDefsLoop(promoted, pureTypeIds, rest)
   }
 

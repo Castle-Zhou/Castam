@@ -2039,6 +2039,18 @@ mutual {
             } in
             { matched = False, belowVal = bv, ctorVal = cv, ctx = ctx2 }
         } in
+        let outerRefRes: {
+          kctx: KernelContext,
+          ctx: EvalCtx
+        } = match (scrutinee) {
+          @Var(vIdx, _) =>
+            let tLvl = depth - 1 - vIdx in
+            if tLvl >= 0 then
+              kernelRefineContext(scrRes.ctx, kctx, tLvl, scrRes.ctorVal)
+            else
+              { kctx = kctx, ctx = scrRes.ctx },
+          _ => { kctx = kctx, ctx = scrRes.ctx }
+        } in
         let extCtx = kernelExtendLocal(
           kctx,
           binder.name,
@@ -2052,14 +2064,14 @@ mutual {
           @Var(vIdx, _) =>
             let tLvl = depth - 1 - vIdx in
             if tLvl >= 0 then
-              kernelRefineContext(scrRes.ctx, extCtx, tLvl, scrRes.ctorVal)
+              kernelRefineContext(outerRefRes.ctx, extCtx, tLvl, scrRes.ctorVal)
             else
-              { kctx = extCtx, ctx = scrRes.ctx },
-          _ => { kctx = extCtx, ctx = scrRes.ctx }
+              { kctx = extCtx, ctx = outerRefRes.ctx },
+          _ => { kctx = extCtx, ctx = outerRefRes.ctx }
         } in
         let @Ok(@{ branchType = value, ctx3 = ctx }) = match (motiveValOpt) {
           @Some(mVal) => applySem(refRes.ctx, mVal, [scrRes.ctorVal]),
-          @None => kernelEvaluateType(refRes.ctx, refRes.kctx, resultTerm)
+          @None => kernelEvaluateType(refRes.ctx, outerRefRes.kctx, resultTerm)
         }
           else! @Err(e) => Err(e) in
         match (alt.body) {

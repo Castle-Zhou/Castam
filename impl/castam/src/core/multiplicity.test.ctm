@@ -28,6 +28,7 @@ import impl "frontend/span"
   RecordEntry,
   ConstructorSpec,
   CaseAlternative,
+  RecEntry,
   CoreTerm,
   CoreDef,
   makeBinder,
@@ -58,6 +59,9 @@ import impl "core/ast"
   unrestrictedInterfaceId,
   mcCombine,
   mcJoin,
+  makeMcState,
+  emptyMcContext,
+  mcAnalyze,
   checkCoreDefinitionMultiplicity,
   unrestrictedTypeP
 } = import("core/multiplicity")
@@ -979,6 +983,394 @@ testSealedUnrestrictedStructuralCheck: Test = test(
     ])
 )
 
+testOuterScopeCaseResultAndRecGroup: Test = test(
+  "Case resultTerm and RecGroup entry types evaluate in outer scope during multiplicity analysis",
+  () =>
+    let ctx = mkBaseCtx() in
+    let boxChoice = Choice(
+      Some("test:IntBox"),
+      [
+        {
+          name = "MkBox",
+          uniqueId = Some("test:IntBox:MkBox"),
+          payloadTypes = [intTy],
+          payloadMultiplicities = [Default],
+          payloadNames = [Some("n")],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ) in
+    let linClosureTy = PiGroup(
+      [mkB("y", intTy, Default)],
+      intTy,
+      True,
+      Default,
+      Linear,
+      None
+    ) in
+    let caseOuterResultDef = mkFnDef(
+      "t:caseOuterResult",
+      PiGroup(
+        [mkB("b", boxChoice, Default), mkB("linX", intTy, Linear)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("b", boxChoice, Default), mkB("linX", intTy, Linear)],
+        Let(
+          mkB("LinFn", typeZero, Erased),
+          linClosureTy,
+          AppGroup(
+            Case(
+              Var(2, None),
+              boxChoice,
+              Var(0, None),
+              None,
+              [
+                {
+                  constructorName = "MkBox",
+                  constructorUniqueId = Some("test:IntBox:MkBox"),
+                  binders = [mkB("n", intTy, Default)],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(
+                    LamGroup(
+                      [mkB("y", intTy, Default)],
+                      AppGroup(
+                        Global("test:consumeLinInt", None),
+                        [Var(3, None)],
+                        None
+                      ),
+                      None
+                    )
+                  ),
+                  span = None
+                }
+              ],
+              None
+            ),
+            [Literal(IntVal(1), None)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    ) in
+    let linArgFnTy = PiGroup(
+      [mkB("x", intTy, Linear)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let recGroupUnusedDef = mkFnDef(
+      "t:recGroupUnused",
+      intTy,
+      Let(
+        mkB("LinArgFn", typeZero, Erased),
+        linArgFnTy,
+        Projection(
+          RecGroup(
+            [
+              {
+                name = "f",
+                type = Var(0, None),
+                body = LamGroup(
+                  [mkB("x", intTy, Linear)],
+                  Literal(IntVal(0), None),
+                  None
+                ),
+                span = None
+              },
+              {
+                name = "g",
+                type = Var(0, None),
+                body = LamGroup(
+                  [mkB("x", intTy, Linear)],
+                  AppGroup(
+                    Global("test:consumeLinInt", None),
+                    [Var(0, None)],
+                    None
+                  ),
+                  None
+                ),
+                span = None
+              }
+            ],
+            None
+          ),
+          "f",
+          None
+        ),
+        None
+      )
+    ) in
+    let recGroupValidDef = mkFnDef(
+      "t:recGroupValid",
+      intTy,
+      Let(
+        mkB("LinArgFn", typeZero, Erased),
+        linArgFnTy,
+        AppGroup(
+          Projection(
+            RecGroup(
+              [
+                {
+                  name = "f",
+                  type = Var(0, None),
+                  body = LamGroup(
+                    [mkB("x", intTy, Linear)],
+                    AppGroup(
+                      Global("test:consumeLinInt", None),
+                      [Var(0, None)],
+                      None
+                    ),
+                    None
+                  ),
+                  span = None
+                },
+                {
+                  name = "g",
+                  type = Var(0, None),
+                  body = LamGroup(
+                    [mkB("x", intTy, Linear)],
+                    AppGroup(
+                      Global("test:consumeLinInt", None),
+                      [Var(0, None)],
+                      None
+                    ),
+                    None
+                  ),
+                  span = None
+                }
+              ],
+              None
+            ),
+            "f",
+            None
+          ),
+          [Literal(IntVal(5), None)],
+          None
+        ),
+        None
+      )
+    ) in
+    expectAll([
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(
+          ctx,
+          caseOuterResultDef,
+          Some(inferCore)
+        )
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(
+          ctx,
+          recGroupUnusedDef,
+          Some(inferCore)
+        ),
+        "linear-unused"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, recGroupValidDef, Some(inferCore))
+      )
+    ])
+)
+
+testNestedParameterizedRecordAndAnonChoiceKeys: Test = test(
+  "visited cycle keys distinguish nested parameterized records and nested anonymous choices",
+  () =>
+    let pairDef: CoreDef = {
+      id = "test:Pair",
+      kind = DefAlias,
+      signature = PiGroup(
+        [mkB("A", typeZero, Erased), mkB("B", typeZero, Erased)],
+        typeZero,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      body = Some(
+        LamGroup(
+          [mkB("A", typeZero, Erased), mkB("B", typeZero, Erased)],
+          RecordType(
+            [
+              makeKey("fst", Var(1, None), Default, None),
+              makeKey("snd", Var(1, None), Default, None)
+            ],
+            None
+          ),
+          None
+        )
+      ),
+      totalP = True,
+      pureP = True,
+      coverageCompleteP = True,
+      valueMultiplicity = Default,
+      unrestrictedP = False,
+      runtimeRepresentation = ReprNone,
+      mutualGroupId = None,
+      span = None
+    } in
+    let ctx1 = evalCtxRegisterDef(mkBaseCtx(), pairDef) in
+    let ctx2 = evalCtxRegisterDef(ctx1, mkOpaqueDef("std:MutArray", False)) in
+    let mkPairTy: (CoreTerm, CoreTerm) -> CoreTerm = (a, b) =>
+      AppGroup(Global("test:Pair", None), [a, b], None) in
+    let nestedLinPairTy = mkPairTy(
+      intTy,
+      mkPairTy(MultiplicityType(Linear, intTy, None), strTy)
+    ) in
+    let nestedLinUnused = mkFnDef(
+      "t:nestedLinUnused",
+      PiGroup(
+        [mkB("p", nestedLinPairTy, Default)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("p", nestedLinPairTy, Default)],
+        Projection(Var(0, None), "fst", None),
+        None
+      )
+    ) in
+    let nestedLinUsed = mkFnDef(
+      "t:nestedLinUsed",
+      PiGroup(
+        [mkB("p", nestedLinPairTy, Default)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("p", nestedLinPairTy, Default)],
+        AppGroup(
+          Global("test:consumeLinInt", None),
+          [Projection(Projection(Var(0, None), "snd", None), "fst", None)],
+          None
+        ),
+        None
+      )
+    ) in
+    let nestedMutPairTy = mkPairTy(
+      intTy,
+      mkPairTy(Global("std:MutArray", None), strTy)
+    ) in
+    let nestedUnresPairTy = mkPairTy(intTy, mkPairTy(intTy, strTy)) in
+    let nestedAnonMutChoice = Choice(
+      None,
+      [
+        {
+          name = "Outer",
+          uniqueId = None,
+          payloadTypes = [
+            Choice(
+              None,
+              [
+                {
+                  name = "Inner",
+                  uniqueId = None,
+                  payloadTypes = [Global("std:MutArray", None)],
+                  payloadMultiplicities = [Default],
+                  payloadNames = [Some("m")],
+                  proofBinders = [],
+                  span = None
+                }
+              ],
+              None
+            )
+          ],
+          payloadMultiplicities = [Default],
+          payloadNames = [Some("inner")],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ) in
+    let nestedAnonLinChoice = Choice(
+      None,
+      [
+        {
+          name = "Outer",
+          uniqueId = None,
+          payloadTypes = [
+            Choice(
+              None,
+              [
+                {
+                  name = "Inner",
+                  uniqueId = None,
+                  payloadTypes = [intTy],
+                  payloadMultiplicities = [Linear],
+                  payloadNames = [Some("x")],
+                  proofBinders = [],
+                  span = None
+                }
+              ],
+              None
+            )
+          ],
+          payloadMultiplicities = [Default],
+          payloadNames = [Some("inner")],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ) in
+    let anonLinUnused = mkFnDef(
+      "t:anonLinUnused",
+      PiGroup(
+        [mkB("c", nestedAnonLinChoice, Default)],
+        intTy,
+        True,
+        Default,
+        Default,
+        None
+      ),
+      LamGroup(
+        [mkB("c", nestedAnonLinChoice, Default)],
+        Literal(IntVal(0), None),
+        None
+      )
+    ) in
+    let kctx = emptyKernelContext() in
+    let checkUnres: CoreTerm -> Bool = term =>
+      match (evalCore(ctx2, term, [])) {
+        @Ok(r) => unrestrictedTypeP(r.ctx, kctx, r.value).unrestricted,
+        @Err(_) => False
+      } in
+    expectAll([
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx2, nestedLinUnused, Some(inferCore)),
+        "linear-unused"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx2, nestedLinUsed, Some(inferCore))
+      ),
+      expectFalse(checkUnres(nestedMutPairTy)),
+      expectTrue(checkUnres(nestedUnresPairTy)),
+      expectFalse(checkUnres(nestedAnonMutChoice)),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx2, anonLinUnused, Some(inferCore)),
+        "linear-unused"
+      )
+    ])
+)
+
 tests: List(Test) = [
   suite(
     "core/multiplicity",
@@ -988,7 +1380,9 @@ tests: List(Test) = [
       testBranchUsageMerging,
       testPathSensitiveRecordFieldSplitting,
       testClosureCaptureRules,
-      testSealedUnrestrictedStructuralCheck
+      testSealedUnrestrictedStructuralCheck,
+      testOuterScopeCaseResultAndRecGroup,
+      testNestedParameterizedRecordAndAnonChoiceKeys
     ]
   )
 ]

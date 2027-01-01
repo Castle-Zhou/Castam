@@ -56,6 +56,7 @@ import impl "core/nbe"
   emptyKernelContext,
   kernelExtendLocal,
   kernelEvaluateType,
+  kernelMakeLazyValue,
   kernelErasedType,
   kernelResolveChoiceValue
 } = import("core/context")
@@ -377,27 +378,36 @@ mutual {
                 key = "neutral(" + hKey + "|" + sRes.key + ")",
                 ctx = sRes.ctx
               },
-            @SemRecordType(term, _, _, _, _) => {
-              key = "record(" + show(term) + ")",
-              ctx = ctx1
-            },
-            @SemChoiceType(_, _, _, nomId, _, _) =>
-              let srcId = semChoiceSourceGlobalId(forced) in
-              let argsRes = mcTypeKeyList(
-                ctx1,
-                semChoiceSourceArgs(forced),
-                depth + 1
-              ) in
+            @SemRecordType(term, env, _, _, _) =>
+              let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
               {
-                key = "choice("
-                  + showMaybeStr(srcId)
-                  + "|"
-                  + showMaybeStr(nomId)
-                  + "|"
-                  + argsRes.key
-                  + ")",
-                ctx = argsRes.ctx
+                key = "record(" + show(term) + "|" + envRes.key + ")",
+                ctx = envRes.ctx
               },
+            @SemChoiceType(term, env, _, nomId, _, _) =>
+              let srcId = semChoiceSourceGlobalId(forced) in
+              if isNone(srcId) && isNone(nomId) then
+                let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
+                {
+                  key = "choice-anon(" + show(term) + "|" + envRes.key + ")",
+                  ctx = envRes.ctx
+                }
+              else
+                let argsRes = mcTypeKeyList(
+                  ctx1,
+                  semChoiceSourceArgs(forced),
+                  depth + 1
+                ) in
+                {
+                  key = "choice("
+                    + showMaybeStr(srcId)
+                    + "|"
+                    + showMaybeStr(nomId)
+                    + "|"
+                    + argsRes.key
+                    + ")",
+                  ctx = argsRes.ctx
+                },
             @SemNewtypeType(_, _, _, _, under, _, _) =>
               mcTypeKeyStr(ctx1, under, depth + 1),
             @SemMultiplicityType(m, inner, _, _, _) =>
@@ -656,15 +666,22 @@ mutual {
               else
                 { leaves = [{ path = prefix, mult = combined }], ctx = ctx1 },
             @SemRecordType(recTerm, env, globals, _, _) =>
-              let key = "record:" + show(recTerm) in
-              if M.member<String, Bool>(visited, key) then
+              let kRes = mcTypeKeyStr(ctx1, forced, 0) in
+              if M.member<String, Bool>(visited, kRes.key) then
                 if inherited != Default then
-                  { leaves = [{ path = prefix, mult = inherited }], ctx = ctx1 }
+                  {
+                    leaves = [{ path = prefix, mult = inherited }],
+                    ctx = kRes.ctx
+                  }
                 else
-                  { leaves = [], ctx = ctx1 }
+                  { leaves = [], ctx = kRes.ctx }
               else
-                let nextVisited = M.insert<String, Bool>(visited, key, True) in
-                let capCtx = enterCapturedGlobals(ctx1, globals) in
+                let nextVisited = M.insert<String, Bool>(
+                  visited,
+                  kRes.key,
+                  True
+                ) in
+                let capCtx = enterCapturedGlobals(kRes.ctx, globals) in
                 let r = mcRecordFieldsLeavesLoop(
                   capCtx,
                   recordKeysOf(recTerm),
@@ -675,7 +692,10 @@ mutual {
                   depth,
                   []
                 ) in
-                { leaves = r.leaves, ctx = exitCapturedGlobals(ctx1, r.ctx) },
+                {
+                  leaves = r.leaves,
+                  ctx = exitCapturedGlobals(kRes.ctx, r.ctx)
+                },
             @SemChoiceType(_, _, _, _, _, _) =>
               let kRes = mcTypeKeyStr(ctx1, forced, 0) in
               if M.member<String, Bool>(visited, kRes.key) then
@@ -2235,13 +2255,22 @@ mutual {
     else
       Ok(st2)
       else! @Err(e) => Err(e) in
+    let valDef = Some(
+      kernelMakeLazyValue(
+        st3.evalCtx,
+        mctx.kernel,
+        valTerm,
+        binder.name,
+        binder.span
+      )
+    ) in
     let ext = mcContextExtend(
       st3,
       mctx,
       binder.name,
       btRes.typeOpt,
       binder.multiplicity,
-      None,
+      valDef,
       binder.span
     ) in
     let @Ok(@{ bodyRes = value, st4 = state }) = mcAnalyze(
@@ -2379,7 +2408,7 @@ mutual {
               match (
                 kernelEvaluateType(
                   payExt.state.evalCtx,
-                  payExt.mctx.kernel,
+                  mctx.kernel,
                   resultTerm
                 )
               ) {
@@ -2476,19 +2505,21 @@ mutual {
       state = st2
     })
 
-  mcExtendRecGroupLoop: (McState, McContext, List(RecEntry), List(McRoot)) -> {
-    mctx: McContext,
-    roots: List(McRoot),
-    state: McState
-  }
-  mcExtendRecGroupLoop <- (st, curCtx, entries, revRoots) =>
+  mcExtendRecGroupLoop: (
+    McState,
+    KernelContext,
+    McContext,
+    List(RecEntry),
+    List(McRoot)
+  ) -> { mctx: McContext, roots: List(McRoot), state: McState }
+  mcExtendRecGroupLoop <- (st, outerKernel, curCtx, entries, revRoots) =>
     match (entries) {
       @[] => { mctx = curCtx, roots = reverse<McRoot>(revRoots), state = st },
       @[e, ...rest] =>
         let tyRes: {
           tyOpt: Maybe(SemVal),
           ctx: EvalCtx
-        } = match (kernelEvaluateType(st.evalCtx, curCtx.kernel, e.type)) {
+        } = match (kernelEvaluateType(st.evalCtx, outerKernel, e.type)) {
           @Ok(r) => { tyOpt = Some(r.value), ctx = r.ctx },
           @Err(_) => { tyOpt = None, ctx = st.evalCtx }
         } in
@@ -2501,25 +2532,40 @@ mutual {
           None,
           e.span
         ) in
-        mcExtendRecGroupLoop(ext.state, ext.mctx, rest, [ext.root, ...revRoots])
+        mcExtendRecGroupLoop(
+          ext.state,
+          outerKernel,
+          ext.mctx,
+          rest,
+          [ext.root, ...revRoots]
+        )
     }
 
   mcAnalyzeRecEntriesLoop: (
     McState,
+    KernelContext,
     McContext,
     List(RecEntry),
     Bool,
     List(McUsageEntry),
     List(Multiplicity)
   ) -> McOut({ usage: List(McUsageEntry), actuals: List(Multiplicity) })
-  mcAnalyzeRecEntriesLoop <- (st, curCtx, entries, runtimeP, usage, actuals) =>
+  mcAnalyzeRecEntriesLoop <- (
+    st,
+    outerKernel,
+    curCtx,
+    entries,
+    runtimeP,
+    usage,
+    actuals
+  ) =>
     match (entries) {
       @[] => Ok({ value = { usage = usage, actuals = actuals }, state = st }),
       @[e, ...rest] =>
         let tyRes: {
           tyOpt: Maybe(SemVal),
           ctx: EvalCtx
-        } = match (kernelEvaluateType(st.evalCtx, curCtx.kernel, e.type)) {
+        } = match (kernelEvaluateType(st.evalCtx, outerKernel, e.type)) {
           @Ok(r) => { tyOpt = Some(r.value), ctx = r.ctx },
           @Err(_) => { tyOpt = None, ctx = st.evalCtx }
         } in
@@ -2537,6 +2583,7 @@ mutual {
         let act = if eRes.actual == Erased then Default else eRes.actual in
         mcAnalyzeRecEntriesLoop(
           st2,
+          outerKernel,
           curCtx,
           rest,
           runtimeP,
@@ -2548,9 +2595,10 @@ mutual {
   mcAnalyzeRecGroup: (McState, McContext, List(RecEntry), Bool) ->
     McOut(McAnalyzeResult)
   mcAnalyzeRecGroup <- (st, mctx, entries, runtimeP) =>
-    let ext = mcExtendRecGroupLoop(st, mctx, entries, []) in
+    let ext = mcExtendRecGroupLoop(st, mctx.kernel, mctx, entries, []) in
     let @Ok(@{ loopRes = value, st1 = state }) = mcAnalyzeRecEntriesLoop(
       ext.state,
+      mctx.kernel,
       ext.mctx,
       entries,
       runtimeP,
