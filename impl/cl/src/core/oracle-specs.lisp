@@ -89,7 +89,7 @@
 
 (defparameter *prelude-opaque-oracle-names*
   '("Reader" "Writer" "Array" "MutArray" "ReadSlice" "Seed" "Actor" "Join"
-    "Sender" "Receiver" "Positive"
+    "Sender" "Receiver" "AtomicBool" "AtomicU64" "Positive"
     "Vec16u8" "Mask16" "Vec4f32" "Mask4" "Vec2f64" "Mask2" "Vec4i32" "Vec4u32"))
 
 (defparameter *prelude-simd-oracle-names*
@@ -131,6 +131,10 @@
     "writerWriteString" "writerWriteLine" "writerFlush" "writerClose"
     "spawn" "actorSend" "actorStop" "actorJoin"
     "channel" "channelSend" "channelRecv"
+    "atomicBoolNew" "atomicBoolLoad" "atomicBoolStore"
+    "atomicBoolCompareExchange"
+    "atomicU64New" "atomicU64Load" "atomicU64Store"
+    "atomicU64FetchAdd" "atomicU64FetchSub" "atomicU64CompareExchange"
     "mutArrayWithReadViewIO"))
 
 (defparameter *prelude-pure-function-oracle-names*
@@ -190,6 +194,7 @@
                       :total-p t
                       :unrestricted-p (not (null (member name
                                                          '("Actor" "ReadSlice"
+                                                           "AtomicBool" "AtomicU64"
                                                            "Vec16u8" "Mask16"
                                                            "Vec4f32" "Mask4"
                                                            "Vec2f64" "Mask2"

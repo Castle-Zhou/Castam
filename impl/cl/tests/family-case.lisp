@@ -236,7 +236,7 @@
 
 (test v-sunk-pure-functions-inventory-and-signatures
   (is (null (castam::validate-oracle-inventory)))
-  (is (= 384 (hash-table-count castam::*oracle-runtime-handlers*)))
+  (is (= 394 (hash-table-count castam::*oracle-runtime-handlers*)))
   (let* ((ge (castam::prelude-oracle-environment))
          (expected-arities '(("lengthVect" . 1) ("headVect" . 1) ("toListVect" . 1)
                              ("tailVect" . 1) ("mapVect" . 2) ("zipWithVect" . 3)

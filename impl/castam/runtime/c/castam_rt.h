@@ -78,8 +78,10 @@ enum ctm_obj_kind {
   CTM_OBJ_SIMD       = 14,
   CTM_OBJ_ACTOR      = 15,
   CTM_OBJ_JOIN       = 16,
-  CTM_OBJ_SENDER     = 17,
-  CTM_OBJ_RECEIVER   = 18
+  CTM_OBJ_SENDER      = 17,
+  CTM_OBJ_RECEIVER    = 18,
+  CTM_OBJ_ATOMIC_BOOL = 20,
+  CTM_OBJ_ATOMIC_U64  = 21
 };
 
 enum ctm_simd_kind {
@@ -192,6 +194,16 @@ typedef struct {
   uint8_t closed;
 } ctm_handle_t;
 
+typedef struct {
+  ctm_obj_t hdr;
+  _Alignas(64) _Atomic bool val;
+} ctm_atomic_bool_t;
+
+typedef struct {
+  ctm_obj_t hdr;
+  _Alignas(64) _Atomic uint64_t val;
+} ctm_atomic_u64_t;
+
 /* Verify flexible array offsets match fixed-array static literal layouts. */
 typedef struct { ctm_obj_t hdr; int64_t int_tag; const char* str_tag; const char* name; const char* unique_id; ctm_val_t slots[1]; } ctm_ctor_lit1_t;
 typedef struct { ctm_obj_t hdr; ctm_val_t slots[1]; } ctm_record_lit1_t;
@@ -209,6 +221,10 @@ _Static_assert(offsetof(ctm_bigint_t, limbs) == offsetof(ctm_bigint_lit1_t, limb
 _Static_assert(sizeof(ctm_float_t) == 24, "ctm_float_t must be 24 bytes");
 _Static_assert(offsetof(ctm_simd_t, u) == 16, "ctm_simd_t payload must start at offset 16");
 _Static_assert(sizeof(ctm_simd_t) == 32, "ctm_simd_t must be 32 bytes");
+_Static_assert(offsetof(ctm_atomic_bool_t, val) == 64, "ctm_atomic_bool_t val must be 64-byte aligned");
+_Static_assert(sizeof(ctm_atomic_bool_t) == 128, "ctm_atomic_bool_t must be 128 bytes");
+_Static_assert(offsetof(ctm_atomic_u64_t, val) == 64, "ctm_atomic_u64_t val must be 64-byte aligned");
+_Static_assert(sizeof(ctm_atomic_u64_t) == 128, "ctm_atomic_u64_t must be 128 bytes");
 
 typedef struct {
   ctm_apply_fn_t fn;
@@ -409,6 +425,8 @@ static inline void ctm_dec(ctm_val_t v) {
 /* Heap allocation, reuse, projection, closures, trampoline, globals */
 
 void* ctm_alloc_obj(size_t bytes, uint8_t kind, uint8_t subkind, uint16_t arity, uint32_t size);
+void* ctm_alloc_obj_aligned(size_t alignment, size_t bytes, uint8_t kind,
+                            uint8_t subkind, uint16_t arity, uint32_t size);
 
 ctm_val_t ctm_alloc_ctor(uint8_t tag_kind, int64_t int_tag, const char* str_tag,
                          const char* name, const char* unique_id,
@@ -1342,6 +1360,21 @@ ctm_val_t ctm_op_actorJoin(ctm_val_t join_handle, ctm_val_t io);
 ctm_val_t ctm_op_channel(ctm_val_t capacity, ctm_val_t io);
 ctm_val_t ctm_op_channelSend(ctm_val_t sender, ctm_val_t msg, ctm_val_t io);
 ctm_val_t ctm_op_channelRecv(ctm_val_t receiver, ctm_val_t io);
+
+/* Atomic oracles (10) */
+
+ctm_val_t ctm_op_atomicBoolNew(ctm_val_t init, ctm_val_t io);
+ctm_val_t ctm_op_atomicBoolLoad(ctm_val_t atomic, ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicBoolStore(ctm_val_t atomic, ctm_val_t value, ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicBoolCompareExchange(ctm_val_t atomic, ctm_val_t expected, ctm_val_t desired,
+                                           ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicU64New(ctm_val_t init, ctm_val_t io);
+ctm_val_t ctm_op_atomicU64Load(ctm_val_t atomic, ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicU64Store(ctm_val_t atomic, ctm_val_t value, ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicU64FetchAdd(ctm_val_t atomic, ctm_val_t delta, ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicU64FetchSub(ctm_val_t atomic, ctm_val_t delta, ctm_val_t order, ctm_val_t io);
+ctm_val_t ctm_op_atomicU64CompareExchange(ctm_val_t atomic, ctm_val_t expected, ctm_val_t desired,
+                                          ctm_val_t order, ctm_val_t io);
 
 #ifdef __cplusplus
 }

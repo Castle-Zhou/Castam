@@ -1,0 +1,70 @@
+Prim = import("std:primitive")
+
+MemoryOrder: Type
+MemoryOrder = Prim.MemoryOrder
+
+AtomicBool: Type
+AtomicBool = Prim.AtomicBool
+
+AtomicU64: Type
+AtomicU64 = Prim.AtomicU64
+
+newBool: (Bool, affine IO) -> { atomic: AtomicBool, io: affine IO }
+newBool = Prim.atomicBoolNew
+
+loadBool: (AtomicBool, MemoryOrder, affine IO) -> { value: Bool, io: affine IO }
+loadBool = Prim.atomicBoolLoad
+
+storeBool: (AtomicBool, Bool, MemoryOrder, affine IO) -> affine IO
+storeBool = Prim.atomicBoolStore
+
+compareExchangeBool: (AtomicBool, Bool, Bool, MemoryOrder, affine IO) -> {
+  ok: Bool,
+  current: Bool,
+  io: affine IO
+}
+compareExchangeBool = Prim.atomicBoolCompareExchange
+
+newU64: (UInt64, affine IO) -> { atomic: AtomicU64, io: affine IO }
+newU64 = Prim.atomicU64New
+
+loadU64: (AtomicU64, MemoryOrder, affine IO) -> { value: UInt64, io: affine IO }
+loadU64 = Prim.atomicU64Load
+
+storeU64: (AtomicU64, UInt64, MemoryOrder, affine IO) -> affine IO
+storeU64 = Prim.atomicU64Store
+
+fetchAddU64: (AtomicU64, UInt64, MemoryOrder, affine IO) -> {
+  prev: UInt64,
+  io: affine IO
+}
+fetchAddU64 = Prim.atomicU64FetchAdd
+
+fetchSubU64: (AtomicU64, UInt64, MemoryOrder, affine IO) -> {
+  prev: UInt64,
+  io: affine IO
+}
+fetchSubU64 = Prim.atomicU64FetchSub
+
+compareExchangeU64: (AtomicU64, UInt64, UInt64, MemoryOrder, affine IO) -> {
+  ok: Bool,
+  current: UInt64,
+  io: affine IO
+}
+compareExchangeU64 = Prim.atomicU64CompareExchange
+
+export {
+  MemoryOrder,
+  AtomicBool,
+  AtomicU64,
+  newBool,
+  loadBool,
+  storeBool,
+  compareExchangeBool,
+  newU64,
+  loadU64,
+  storeU64,
+  fetchAddU64,
+  fetchSubU64,
+  compareExchangeU64
+}

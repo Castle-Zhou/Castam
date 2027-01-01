@@ -92,6 +92,12 @@
 (defstruct rt-receiver
   channel)
 
+(defstruct rt-atomic-bool
+  (value nil))
+
+(defstruct rt-atomic-u64
+  (value 0))
+
 (defstruct rt-closure
   params
   body

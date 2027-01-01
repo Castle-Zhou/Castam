@@ -206,6 +206,10 @@
      "#<sender>")
     (rt-receiver
      "#<receiver>")
+    (rt-atomic-bool
+     "#<atomic-bool>")
+    (rt-atomic-u64
+     "#<atomic-u64>")
     (rt-nat
      (format nil "~D" (rt-nat-value value)))
     (rt-fin
@@ -548,6 +552,40 @@
                           "expected a Receiver endpoint"
                           :term term :value value))
   value)
+
+(defun oracle-require-atomic-bool (value term)
+  (unless (rt-atomic-bool-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected an AtomicBool handle"
+                          :term term :value value))
+  value)
+
+(defun oracle-require-atomic-u64 (value term)
+  (unless (rt-atomic-u64-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected an AtomicU64 handle"
+                          :term term :value value))
+  value)
+
+(defun oracle-require-memory-order (value term)
+  (unless (and (rt-constructor-p value)
+               (null (rt-constructor-slots value)))
+    (signal-runtime-error :invalid-argument
+                          "expected a MemoryOrder value"
+                          :term term :value value))
+  (let ((tag (rt-constructor-tag value))
+        (name (rt-constructor-name value)))
+    (cond
+      ((and (eql tag 0) (or (null name) (string= name "AcqRel"))) :acq-rel)
+      ((and (eql tag 1) (or (null name) (string= name "Relaxed"))) :relaxed)
+      ((and (eql tag 2) (or (null name) (string= name "SeqCst"))) :seq-cst)
+      ((and (null tag) (string= name "AcqRel")) :acq-rel)
+      ((and (null tag) (string= name "Relaxed")) :relaxed)
+      ((and (null tag) (string= name "SeqCst")) :seq-cst)
+      (t
+       (signal-runtime-error :invalid-argument
+                             "expected a MemoryOrder value"
+                             :term term :value value)))))
 
 (defun oracle-rt-choice-result (name tag &optional slots)
   (make-rt-constructor
@@ -1559,6 +1597,115 @@
     (t
      (values nil nil))))
 
+(defun cl-apply-atomic-oracle (name arguments term)
+  (cond
+    ((string= name "std:atomicBoolNew")
+     (oracle-require-arguments-count arguments 2 term)
+     (let ((init (oracle-condition-boolean (nth 0 arguments) :term term))
+           (io (oracle-require-io (nth 1 arguments) term)))
+       (values t (make-rt-record
+                  :slots (list (make-rt-atomic-bool :value (not (null init)))
+                               io)))))
+    ((string= name "std:atomicBoolLoad")
+     (oracle-require-arguments-count arguments 3 term)
+     (let ((cell (oracle-require-atomic-bool (nth 0 arguments) term))
+           (io (oracle-require-io (nth 2 arguments) term)))
+       (oracle-require-memory-order (nth 1 arguments) term)
+       (values t (make-rt-record
+                  :slots (list (oracle-rt-boolean (rt-atomic-bool-value cell))
+                               io)))))
+    ((string= name "std:atomicBoolStore")
+     (oracle-require-arguments-count arguments 4 term)
+     (let ((cell (oracle-require-atomic-bool (nth 0 arguments) term))
+           (val (oracle-condition-boolean (nth 1 arguments) :term term))
+           (io (oracle-require-io (nth 3 arguments) term)))
+       (oracle-require-memory-order (nth 2 arguments) term)
+       (setf (rt-atomic-bool-value cell) (not (null val)))
+       (values t io)))
+    ((string= name "std:atomicBoolCompareExchange")
+     (oracle-require-arguments-count arguments 5 term)
+     (let* ((cell (oracle-require-atomic-bool (nth 0 arguments) term))
+            (expected (not (null (oracle-condition-boolean (nth 1 arguments) :term term))))
+            (desired (not (null (oracle-condition-boolean (nth 2 arguments) :term term))))
+            (io (oracle-require-io (nth 4 arguments) term)))
+       (oracle-require-memory-order (nth 3 arguments) term)
+       (let* ((current (not (null (rt-atomic-bool-value cell))))
+              (ok (eq current expected)))
+         (when ok
+           (setf (rt-atomic-bool-value cell) desired))
+         (values t (make-rt-record
+                    :slots (list (oracle-rt-boolean ok)
+                                 (oracle-rt-boolean current)
+                                 io))))))
+    ((string= name "std:atomicU64New")
+     (oracle-require-arguments-count arguments 2 term)
+     (let ((init (logand (oracle-int-argument arguments 0 term)
+                         #xFFFFFFFFFFFFFFFF))
+           (io (oracle-require-io (nth 1 arguments) term)))
+       (values t (make-rt-record
+                  :slots (list (make-rt-atomic-u64 :value init)
+                               io)))))
+    ((string= name "std:atomicU64Load")
+     (oracle-require-arguments-count arguments 3 term)
+     (let ((cell (oracle-require-atomic-u64 (nth 0 arguments) term))
+           (io (oracle-require-io (nth 2 arguments) term)))
+       (oracle-require-memory-order (nth 1 arguments) term)
+       (values t (make-rt-record
+                  :slots (list (make-rt-integer :value (rt-atomic-u64-value cell))
+                               io)))))
+    ((string= name "std:atomicU64Store")
+     (oracle-require-arguments-count arguments 4 term)
+     (let ((cell (oracle-require-atomic-u64 (nth 0 arguments) term))
+           (val (logand (oracle-int-argument arguments 1 term)
+                        #xFFFFFFFFFFFFFFFF))
+           (io (oracle-require-io (nth 3 arguments) term)))
+       (oracle-require-memory-order (nth 2 arguments) term)
+       (setf (rt-atomic-u64-value cell) val)
+       (values t io)))
+    ((string= name "std:atomicU64FetchAdd")
+     (oracle-require-arguments-count arguments 4 term)
+     (let* ((cell (oracle-require-atomic-u64 (nth 0 arguments) term))
+            (delta (logand (oracle-int-argument arguments 1 term)
+                           #xFFFFFFFFFFFFFFFF))
+            (io (oracle-require-io (nth 3 arguments) term)))
+       (oracle-require-memory-order (nth 2 arguments) term)
+       (let ((prev (rt-atomic-u64-value cell)))
+         (setf (rt-atomic-u64-value cell)
+               (logand (+ prev delta) #xFFFFFFFFFFFFFFFF))
+         (values t (make-rt-record
+                    :slots (list (make-rt-integer :value prev) io))))))
+    ((string= name "std:atomicU64FetchSub")
+     (oracle-require-arguments-count arguments 4 term)
+     (let* ((cell (oracle-require-atomic-u64 (nth 0 arguments) term))
+            (delta (logand (oracle-int-argument arguments 1 term)
+                           #xFFFFFFFFFFFFFFFF))
+            (io (oracle-require-io (nth 3 arguments) term)))
+       (oracle-require-memory-order (nth 2 arguments) term)
+       (let ((prev (rt-atomic-u64-value cell)))
+         (setf (rt-atomic-u64-value cell)
+               (logand (- prev delta) #xFFFFFFFFFFFFFFFF))
+         (values t (make-rt-record
+                    :slots (list (make-rt-integer :value prev) io))))))
+    ((string= name "std:atomicU64CompareExchange")
+     (oracle-require-arguments-count arguments 5 term)
+     (let* ((cell (oracle-require-atomic-u64 (nth 0 arguments) term))
+            (expected (logand (oracle-int-argument arguments 1 term)
+                              #xFFFFFFFFFFFFFFFF))
+            (desired (logand (oracle-int-argument arguments 2 term)
+                             #xFFFFFFFFFFFFFFFF))
+            (io (oracle-require-io (nth 4 arguments) term)))
+       (oracle-require-memory-order (nth 3 arguments) term)
+       (let* ((current (rt-atomic-u64-value cell))
+              (ok (= current expected)))
+         (when ok
+           (setf (rt-atomic-u64-value cell) desired))
+         (values t (make-rt-record
+                    :slots (list (oracle-rt-boolean ok)
+                                 (make-rt-integer :value current)
+                                 io))))))
+    (t
+     (values nil nil))))
+
 (defun cl-apply-prelude-oracle-body (name arguments term exec)
   (let ((exec exec)
         (term term))
@@ -1568,6 +1715,10 @@
         (return-from cl-apply-prelude-oracle-body result)))
     (multiple-value-bind (handled result)
         (cl-apply-mut-array-oracle name arguments term exec)
+      (when handled
+        (return-from cl-apply-prelude-oracle-body result)))
+    (multiple-value-bind (handled result)
+        (cl-apply-atomic-oracle name arguments term)
       (when handled
         (return-from cl-apply-prelude-oracle-body result)))
     (cond
@@ -1782,6 +1933,10 @@
     ((and (rt-mask-p left) (rt-mask-p right))
      (and (= (rt-mask-width left) (rt-mask-width right))
           (= (rt-mask-bits left) (rt-mask-bits right))))
+    ((and (rt-atomic-bool-p left) (rt-atomic-bool-p right))
+     (eq left right))
+    ((and (rt-atomic-u64-p left) (rt-atomic-u64-p right))
+     (eq left right))
     ((and (rt-io-witness-p left) (rt-io-witness-p right))
      t)
     ((and (rt-handle-p left) (rt-handle-p right))

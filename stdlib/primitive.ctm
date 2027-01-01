@@ -232,21 +232,26 @@ mutArraySwap: <A: Type, n: erase Nat>(
   linear A
 ) -> { result: linear A, array: affine MutArray(n, A) } = oracle
 
-mutArrayCopyFromArray: <A: Type, dstN: erase Nat, srcN: erase Nat | Unrestricted(A)>(
-  affine MutArray(dstN, A),
-  Nat,
-  Array(srcN, A),
-  Nat,
-  Nat
-) -> { result: Bool, array: affine MutArray(dstN, A) } = oracle
+mutArrayCopyFromArray: <
+  A: Type,
+  dstN: erase Nat,
+  srcN: erase Nat
+  | Unrestricted(A)
+>(affine MutArray(dstN, A), Nat, Array(srcN, A), Nat, Nat) -> {
+  result: Bool,
+  array: affine MutArray(dstN, A)
+} = oracle
 
-mutArrayCopyFromSlice: <tag: erase Nat, A: Type, dstN: erase Nat, srcN: erase Nat | Unrestricted(A)>(
-  affine MutArray(dstN, A),
-  Nat,
-  ReadSlice(tag, srcN, A),
-  Nat,
-  Nat
-) -> { result: Bool, array: affine MutArray(dstN, A) } = oracle
+mutArrayCopyFromSlice: <
+  tag: erase Nat,
+  A: Type,
+  dstN: erase Nat,
+  srcN: erase Nat
+  | Unrestricted(A)
+>(affine MutArray(dstN, A), Nat, ReadSlice(tag, srcN, A), Nat, Nat) -> {
+  result: Bool,
+  array: affine MutArray(dstN, A)
+} = oracle
 
 readSliceAt: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
   ReadSlice(tag, n, A),
@@ -525,6 +530,66 @@ channelRecv: <A: Type | Unrestricted(A)>(affine Receiver(A), affine IO) -> {
   rx: affine Receiver(A),
   io: affine IO
 } = oracle
+
+MemoryOrder = choice {
+  Relaxed,
+  AcqRel,
+  SeqCst
+}
+
+AtomicBool: Type = oracle
+
+AtomicU64: Type = oracle
+
+atomicBoolNew: (Bool, affine IO) -> {
+  atomic: AtomicBool,
+  io: affine IO
+} = oracle
+
+atomicBoolLoad: (AtomicBool, MemoryOrder, affine IO) -> {
+  value: Bool,
+  io: affine IO
+} = oracle
+
+atomicBoolStore: (AtomicBool, Bool, MemoryOrder, affine IO) ->
+  affine IO = oracle
+
+atomicBoolCompareExchange: (AtomicBool, Bool, Bool, MemoryOrder, affine IO) -> {
+  ok: Bool,
+  current: Bool,
+  io: affine IO
+} = oracle
+
+atomicU64New: (UInt64, affine IO) -> {
+  atomic: AtomicU64,
+  io: affine IO
+} = oracle
+
+atomicU64Load: (AtomicU64, MemoryOrder, affine IO) -> {
+  value: UInt64,
+  io: affine IO
+} = oracle
+
+atomicU64Store: (AtomicU64, UInt64, MemoryOrder, affine IO) ->
+  affine IO = oracle
+
+atomicU64FetchAdd: (AtomicU64, UInt64, MemoryOrder, affine IO) -> {
+  prev: UInt64,
+  io: affine IO
+} = oracle
+
+atomicU64FetchSub: (AtomicU64, UInt64, MemoryOrder, affine IO) -> {
+  prev: UInt64,
+  io: affine IO
+} = oracle
+
+atomicU64CompareExchange: (
+  AtomicU64,
+  UInt64,
+  UInt64,
+  MemoryOrder,
+  affine IO
+) -> { ok: Bool, current: UInt64, io: affine IO } = oracle
 
 eqString: (String, String) -> Bool = oracle
 

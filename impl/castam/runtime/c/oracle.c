@@ -1053,6 +1053,12 @@ static void ctm_format_into(ctm_buf_t* b, ctm_val_t v) {
     case CTM_OBJ_RECEIVER:
       ctm_buf_append(b, "#<receiver>", 11);
       return;
+    case CTM_OBJ_ATOMIC_BOOL:
+      ctm_buf_append(b, "#<atomic-bool>", 14);
+      return;
+    case CTM_OBJ_ATOMIC_U64:
+      ctm_buf_append(b, "#<atomic-u64>", 13);
+      return;
     case CTM_OBJ_CLOSURE:
       ctm_buf_append(b, "#<function>", 11);
       return;

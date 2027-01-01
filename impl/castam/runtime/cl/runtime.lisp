@@ -75,6 +75,14 @@
    #:cir-writer-stream
    #:cir-writer-standard-p
    #:cir-writer-closed-p
+   #:cir-atomic-bool
+   #:make-cir-atomic-bool
+   #:cir-atomic-bool-p
+   #:cir-atomic-bool-value
+   #:cir-atomic-u64
+   #:make-cir-atomic-u64
+   #:cir-atomic-u64-p
+   #:cir-atomic-u64-value
    #:cir-global-cell
    #:make-global-cell
    #:cir-global-cell-p
@@ -310,8 +318,18 @@
    #:op-half
    #:op-isOdd
    #:op-pred
-   ;; Sequential effect oracles (32)
+   ;; Sequential effect oracles (42)
    #:op-mutArrayWithReadViewIO
+   #:op-atomicBoolNew
+   #:op-atomicBoolLoad
+   #:op-atomicBoolStore
+   #:op-atomicBoolCompareExchange
+   #:op-atomicU64New
+   #:op-atomicU64Load
+   #:op-atomicU64Store
+   #:op-atomicU64FetchAdd
+   #:op-atomicU64FetchSub
+   #:op-atomicU64CompareExchange
    #:op-osStart
    #:op-osPrint
    #:op-osPrintLine
@@ -479,6 +497,12 @@
   stream
   (standard-p nil)
   (closed-p nil))
+
+(defstruct cir-atomic-bool
+  (value nil))
+
+(defstruct cir-atomic-u64
+  (value 0 :type integer))
 
 (defstruct (cir-global-cell
             (:constructor make-global-cell (name init-fn))
@@ -759,6 +783,8 @@
     (cir-io "#<io>")
     (cir-reader "#<reader>")
     (cir-writer "#<writer>")
+    (cir-atomic-bool "#<atomic-bool>")
+    (cir-atomic-u64 "#<atomic-u64>")
     (cir-world "#<handle>")
     (function "#<function>")
     (t (runtime-error (format nil "cannot format unknown runtime value: ~S" value)))))
@@ -1839,6 +1865,133 @@
     (setf (cir-writer-closed-p writer) closed)
     (vector (rt-unit-result err) io)))
 (register-oracle "std:writerClose" op-writerClose)
+
+;; Atomic oracles (10, sequential semantics in CL runtime)
+
+(defun require-atomic-bool (value op-id)
+  (unless (cir-atomic-bool-p value)
+    (runtime-error (format nil "expected AtomicBool handle in ~A" op-id)))
+  value)
+
+(defun require-atomic-u64 (value op-id)
+  (unless (cir-atomic-u64-p value)
+    (runtime-error (format nil "expected AtomicU64 handle in ~A" op-id)))
+  value)
+
+(defun require-bool-value (value op-id)
+  (unless (typep value 'boolean)
+    (runtime-error (format nil "expected Bool argument in ~A" op-id)))
+  (not (null value)))
+
+(defun require-u64-value (value op-id)
+  (unless (integerp value)
+    (runtime-error (format nil "expected UInt64 argument in ~A" op-id)))
+  (logand value #xFFFFFFFFFFFFFFFF))
+
+(defun require-memory-order (value op-id)
+  (unless (and (cir-ctor-p value)
+               (zerop (length (ctor-slots value))))
+    (runtime-error (format nil "expected MemoryOrder argument in ~A" op-id)))
+  (let ((tag (ctor-tag value))
+        (name (ctor-name value)))
+    (cond
+      ((and (eql tag 0) (or (null name) (string= name "AcqRel"))) :acq-rel)
+      ((and (eql tag 1) (or (null name) (string= name "Relaxed"))) :relaxed)
+      ((and (eql tag 2) (or (null name) (string= name "SeqCst"))) :seq-cst)
+      (t
+       (runtime-error (format nil "expected MemoryOrder argument in ~A" op-id))))))
+
+(defun op-atomicBoolNew (init io)
+  (let ((b (require-bool-value init "std:atomicBoolNew")))
+    (require-io io)
+    (vector (make-cir-atomic-bool :value b) io)))
+(register-oracle "std:atomicBoolNew" op-atomicBoolNew)
+
+(defun op-atomicBoolLoad (cell order io)
+  (require-atomic-bool cell "std:atomicBoolLoad")
+  (require-memory-order order "std:atomicBoolLoad")
+  (require-io io)
+  (vector (not (null (cir-atomic-bool-value cell))) io))
+(register-oracle "std:atomicBoolLoad" op-atomicBoolLoad)
+
+(defun op-atomicBoolStore (cell value order io)
+  (require-atomic-bool cell "std:atomicBoolStore")
+  (let ((b (require-bool-value value "std:atomicBoolStore")))
+    (require-memory-order order "std:atomicBoolStore")
+    (require-io io)
+    (setf (cir-atomic-bool-value cell) b)
+    io))
+(register-oracle "std:atomicBoolStore" op-atomicBoolStore)
+
+(defun op-atomicBoolCompareExchange (cell expected desired order io)
+  (require-atomic-bool cell "std:atomicBoolCompareExchange")
+  (let ((exp (require-bool-value expected "std:atomicBoolCompareExchange"))
+        (des (require-bool-value desired "std:atomicBoolCompareExchange")))
+    (require-memory-order order "std:atomicBoolCompareExchange")
+    (require-io io)
+    (let* ((cur (not (null (cir-atomic-bool-value cell))))
+           (ok (eq cur exp)))
+      (when ok
+        (setf (cir-atomic-bool-value cell) des))
+      (vector ok cur io))))
+(register-oracle "std:atomicBoolCompareExchange" op-atomicBoolCompareExchange)
+
+(defun op-atomicU64New (init io)
+  (let ((v (require-u64-value init "std:atomicU64New")))
+    (require-io io)
+    (vector (make-cir-atomic-u64 :value v) io)))
+(register-oracle "std:atomicU64New" op-atomicU64New)
+
+(defun op-atomicU64Load (cell order io)
+  (require-atomic-u64 cell "std:atomicU64Load")
+  (require-memory-order order "std:atomicU64Load")
+  (require-io io)
+  (vector (cir-atomic-u64-value cell) io))
+(register-oracle "std:atomicU64Load" op-atomicU64Load)
+
+(defun op-atomicU64Store (cell value order io)
+  (require-atomic-u64 cell "std:atomicU64Store")
+  (let ((v (require-u64-value value "std:atomicU64Store")))
+    (require-memory-order order "std:atomicU64Store")
+    (require-io io)
+    (setf (cir-atomic-u64-value cell) v)
+    io))
+(register-oracle "std:atomicU64Store" op-atomicU64Store)
+
+(defun op-atomicU64FetchAdd (cell delta order io)
+  (require-atomic-u64 cell "std:atomicU64FetchAdd")
+  (let ((d (require-u64-value delta "std:atomicU64FetchAdd")))
+    (require-memory-order order "std:atomicU64FetchAdd")
+    (require-io io)
+    (let ((prev (cir-atomic-u64-value cell)))
+      (setf (cir-atomic-u64-value cell)
+            (logand (+ prev d) #xFFFFFFFFFFFFFFFF))
+      (vector prev io))))
+(register-oracle "std:atomicU64FetchAdd" op-atomicU64FetchAdd)
+
+(defun op-atomicU64FetchSub (cell delta order io)
+  (require-atomic-u64 cell "std:atomicU64FetchSub")
+  (let ((d (require-u64-value delta "std:atomicU64FetchSub")))
+    (require-memory-order order "std:atomicU64FetchSub")
+    (require-io io)
+    (let ((prev (cir-atomic-u64-value cell)))
+      (setf (cir-atomic-u64-value cell)
+            (logand (- prev d) #xFFFFFFFFFFFFFFFF))
+      (vector prev io))))
+(register-oracle "std:atomicU64FetchSub" op-atomicU64FetchSub)
+
+(defun op-atomicU64CompareExchange (cell expected desired order io)
+  (require-atomic-u64 cell "std:atomicU64CompareExchange")
+  (let ((exp (require-u64-value expected "std:atomicU64CompareExchange"))
+        (des (require-u64-value desired "std:atomicU64CompareExchange")))
+    (require-memory-order order "std:atomicU64CompareExchange")
+    (require-io io)
+    (let* ((cur (cir-atomic-u64-value cell))
+           (ok (= cur exp)))
+      (when ok
+        (setf (cir-atomic-u64-value cell) des))
+      (vector ok cur io))))
+(register-oracle "std:atomicU64CompareExchange" op-atomicU64CompareExchange)
 
 ;; Concurrency oracles (7, intentionally unsupported in the sequential runtime)
 

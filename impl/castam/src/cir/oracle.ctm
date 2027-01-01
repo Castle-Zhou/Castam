@@ -58,7 +58,9 @@ HandleKind = choice {
   HOSWorldDone,
   HIO,
   HReader(id: Int),
-  HWriter(id: Int)
+  HWriter(id: Int),
+  HAtomicBool(id: Int),
+  HAtomicU64(id: Int)
 }
 
 showHandleKind: HandleKind -> String
@@ -69,6 +71,8 @@ showHandleKind =
   <| @HIO => "IO"
   <| @HReader(id) => "Reader(" + show(id) + ")"
   <| @HWriter(id) => "Writer(" + show(id) + ")"
+  <| @HAtomicBool(id) => "AtomicBool(" + show(id) + ")"
+  <| @HAtomicU64(id) => "AtomicU64(" + show(id) + ")"
 
 impl Show(HandleKind) = {
   show = showHandleKind
@@ -105,6 +109,16 @@ eqHandleKind = (a, b) =>
     @HWriter(id1) =>
       match (b) {
         @HWriter(id2) => id1 == id2,
+        _ => False
+      },
+    @HAtomicBool(id1) =>
+      match (b) {
+        @HAtomicBool(id2) => id1 == id2,
+        _ => False
+      },
+    @HAtomicU64(id1) =>
+      match (b) {
+        @HAtomicU64(id2) => id1 == id2,
         _ => False
       }
   }
@@ -455,6 +469,16 @@ effectOracleIds = [
   "std:channel",
   "std:channelSend",
   "std:channelRecv",
+  "std:atomicBoolNew",
+  "std:atomicBoolLoad",
+  "std:atomicBoolStore",
+  "std:atomicBoolCompareExchange",
+  "std:atomicU64New",
+  "std:atomicU64Load",
+  "std:atomicU64Store",
+  "std:atomicU64FetchAdd",
+  "std:atomicU64FetchSub",
+  "std:atomicU64CompareExchange",
   "std:mutArrayWithReadViewIO"
 ]
 
@@ -928,11 +952,49 @@ expectWriterId = (id, v) =>
     _ => Err(OracleTypeError(id, "expected Writer handle"))
   }
 
+expectAtomicBoolId: (String, CirVal) -> Result(Int, EvalError)
+expectAtomicBoolId = (id, v) =>
+  let @Ok(kind) = expectHandle(id, v) else! @Err(e) => Err(e) in
+  match (kind) {
+    @HAtomicBool(hid) => Ok(hid),
+    _ => Err(OracleTypeError(id, "expected AtomicBool handle"))
+  }
+
+expectAtomicU64Id: (String, CirVal) -> Result(Int, EvalError)
+expectAtomicU64Id = (id, v) =>
+  let @Ok(kind) = expectHandle(id, v) else! @Err(e) => Err(e) in
+  match (kind) {
+    @HAtomicU64(hid) => Ok(hid),
+    _ => Err(OracleTypeError(id, "expected AtomicU64 handle"))
+  }
+
+expectBool: (String, CirVal) -> Result(Bool, EvalError)
+expectBool = (id, v) =>
+  match (cirValToBool(v)) {
+    @Some(b) => Ok(b),
+    @None => Err(OracleTypeError(id, "expected Bool"))
+  }
+
 isIntTag: (CtorTag, Int) -> Bool
 isIntTag = (tag, expected) =>
   match (tag) {
     @IntTag(n) => n == expected,
     _ => False
+  }
+
+expectMemoryOrder: (String, CirVal) -> Result(Int, EvalError)
+expectMemoryOrder = (id, v) =>
+  match (v) {
+    @VCtor(tag, name, _, @[]) =>
+      if isIntTag(tag, 0) && (name == None || name == Some("AcqRel")) then
+        Ok(0)
+      else if isIntTag(tag, 1) && (name == None || name == Some("Relaxed")) then
+        Ok(1)
+      else if isIntTag(tag, 2) && (name == None || name == Some("SeqCst")) then
+        Ok(2)
+      else
+        Err(OracleTypeError(id, "expected MemoryOrder")),
+    _ => Err(OracleTypeError(id, "expected MemoryOrder"))
   }
 
 expectCharListAcc: (String, CirVal, List(Char)) -> Result(List(Char), EvalError)
@@ -1456,7 +1518,13 @@ evalFixedBitOracle = (id, args) =>
           id,
           args,
           (a, k) =>
-            Ok(VInt(cast<Int8, Int>(sarInt8(cast<Int, Int8>(a), cast<Int, UInt32>(k)))))
+            Ok(
+              VInt(
+                cast<Int8, Int>(
+                  sarInt8(cast<Int, Int8>(a), cast<Int, UInt32>(k))
+                )
+              )
+            )
         )
       ),
     "std:sarInt16" =>
@@ -1465,7 +1533,13 @@ evalFixedBitOracle = (id, args) =>
           id,
           args,
           (a, k) =>
-            Ok(VInt(cast<Int16, Int>(sarInt16(cast<Int, Int16>(a), cast<Int, UInt32>(k)))))
+            Ok(
+              VInt(
+                cast<Int16, Int>(
+                  sarInt16(cast<Int, Int16>(a), cast<Int, UInt32>(k))
+                )
+              )
+            )
         )
       ),
     "std:sarInt32" =>
@@ -1474,7 +1548,13 @@ evalFixedBitOracle = (id, args) =>
           id,
           args,
           (a, k) =>
-            Ok(VInt(cast<Int32, Int>(sarInt32(cast<Int, Int32>(a), cast<Int, UInt32>(k)))))
+            Ok(
+              VInt(
+                cast<Int32, Int>(
+                  sarInt32(cast<Int, Int32>(a), cast<Int, UInt32>(k))
+                )
+              )
+            )
         )
       ),
     "std:sarInt64" =>
@@ -1483,24 +1563,65 @@ evalFixedBitOracle = (id, args) =>
           id,
           args,
           (a, k) =>
-            Ok(VInt(cast<Int64, Int>(sarInt64(cast<Int, Int64>(a), cast<Int, UInt32>(k)))))
+            Ok(
+              VInt(
+                cast<Int64, Int>(
+                  sarInt64(cast<Int, Int64>(a), cast<Int, UInt32>(k))
+                )
+              )
+            )
         )
       ),
     _ =>
       if Strings.endsWith(id, "UInt64") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "UInt64"), fixedUInt64BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "UInt64"),
+          fixedUInt64BitOps,
+          args
+        )
       else if Strings.endsWith(id, "UInt32") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "UInt32"), fixedUInt32BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "UInt32"),
+          fixedUInt32BitOps,
+          args
+        )
       else if Strings.endsWith(id, "UInt16") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "UInt16"), fixedUInt16BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "UInt16"),
+          fixedUInt16BitOps,
+          args
+        )
       else if Strings.endsWith(id, "UInt8") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "UInt8"), fixedUInt8BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "UInt8"),
+          fixedUInt8BitOps,
+          args
+        )
       else if Strings.endsWith(id, "Int64") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "Int64"), fixedInt64BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "Int64"),
+          fixedInt64BitOps,
+          args
+        )
       else if Strings.endsWith(id, "Int32") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "Int32"), fixedInt32BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "Int32"),
+          fixedInt32BitOps,
+          args
+        )
       else if Strings.endsWith(id, "Int16") then
-        evalFixedBitByPrefix(id, stripSuffix(id, "Int16"), fixedInt16BitOps, args)
+        evalFixedBitByPrefix(
+          id,
+          stripSuffix(id, "Int16"),
+          fixedInt16BitOps,
+          args
+        )
       else if Strings.endsWith(id, "Int8") then
         evalFixedBitByPrefix(id, stripSuffix(id, "Int8"), fixedInt8BitOps, args)
       else
@@ -2105,22 +2226,16 @@ simdU8_1 = (id, args, f) =>
   let @Ok(v) = expectSimd16u8(id, x) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec16u8(f(v))))
 
-simdU8_2: (
-  String,
-  List(CirVal),
-  (Vec16u8, Vec16u8) -> Vec16u8
-) -> Result(CirVal, EvalError)
+simdU8_2: (String, List(CirVal), (Vec16u8, Vec16u8) -> Vec16u8) ->
+  Result(CirVal, EvalError)
 simdU8_2 = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd16u8(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd16u8(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec16u8(f(a, b))))
 
-simdU8_cmp: (
-  String,
-  List(CirVal),
-  (Vec16u8, Vec16u8) -> Mask16
-) -> Result(CirVal, EvalError)
+simdU8_cmp: (String, List(CirVal), (Vec16u8, Vec16u8) -> Mask16) ->
+  Result(CirVal, EvalError)
 simdU8_cmp = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd16u8(id, p.a) else! @Err(e) => Err(e) in
@@ -2134,22 +2249,16 @@ simdF32_1 = (id, args, f) =>
   let @Ok(v) = expectSimd4f32(id, x) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec4f32(f(v))))
 
-simdF32_2: (
-  String,
-  List(CirVal),
-  (Vec4f32, Vec4f32) -> Vec4f32
-) -> Result(CirVal, EvalError)
+simdF32_2: (String, List(CirVal), (Vec4f32, Vec4f32) -> Vec4f32) ->
+  Result(CirVal, EvalError)
 simdF32_2 = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd4f32(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd4f32(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec4f32(f(a, b))))
 
-simdF32_cmp: (
-  String,
-  List(CirVal),
-  (Vec4f32, Vec4f32) -> Mask4
-) -> Result(CirVal, EvalError)
+simdF32_cmp: (String, List(CirVal), (Vec4f32, Vec4f32) -> Mask4) ->
+  Result(CirVal, EvalError)
 simdF32_cmp = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd4f32(id, p.a) else! @Err(e) => Err(e) in
@@ -2163,66 +2272,48 @@ simdF64_1 = (id, args, f) =>
   let @Ok(v) = expectSimd2f64(id, x) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec2f64(f(v))))
 
-simdF64_2: (
-  String,
-  List(CirVal),
-  (Vec2f64, Vec2f64) -> Vec2f64
-) -> Result(CirVal, EvalError)
+simdF64_2: (String, List(CirVal), (Vec2f64, Vec2f64) -> Vec2f64) ->
+  Result(CirVal, EvalError)
 simdF64_2 = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd2f64(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd2f64(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec2f64(f(a, b))))
 
-simdF64_cmp: (
-  String,
-  List(CirVal),
-  (Vec2f64, Vec2f64) -> Mask2
-) -> Result(CirVal, EvalError)
+simdF64_cmp: (String, List(CirVal), (Vec2f64, Vec2f64) -> Mask2) ->
+  Result(CirVal, EvalError)
 simdF64_cmp = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd2f64(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd2f64(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SMask2(f(a, b))))
 
-simdI32_2: (
-  String,
-  List(CirVal),
-  (Vec4i32, Vec4i32) -> Vec4i32
-) -> Result(CirVal, EvalError)
+simdI32_2: (String, List(CirVal), (Vec4i32, Vec4i32) -> Vec4i32) ->
+  Result(CirVal, EvalError)
 simdI32_2 = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd4i32(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd4i32(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec4i32(f(a, b))))
 
-simdI32_cmp: (
-  String,
-  List(CirVal),
-  (Vec4i32, Vec4i32) -> Mask4
-) -> Result(CirVal, EvalError)
+simdI32_cmp: (String, List(CirVal), (Vec4i32, Vec4i32) -> Mask4) ->
+  Result(CirVal, EvalError)
 simdI32_cmp = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd4i32(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd4i32(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SMask4(f(a, b))))
 
-simdU32_2: (
-  String,
-  List(CirVal),
-  (Vec4u32, Vec4u32) -> Vec4u32
-) -> Result(CirVal, EvalError)
+simdU32_2: (String, List(CirVal), (Vec4u32, Vec4u32) -> Vec4u32) ->
+  Result(CirVal, EvalError)
 simdU32_2 = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd4u32(id, p.a) else! @Err(e) => Err(e) in
   let @Ok(b) = expectSimd4u32(id, p.b) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec4u32(f(a, b))))
 
-simdU32_cmp: (
-  String,
-  List(CirVal),
-  (Vec4u32, Vec4u32) -> Mask4
-) -> Result(CirVal, EvalError)
+simdU32_cmp: (String, List(CirVal), (Vec4u32, Vec4u32) -> Mask4) ->
+  Result(CirVal, EvalError)
 simdU32_cmp = (id, args, f) =>
   let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
   let @Ok(a) = expectSimd4u32(id, p.a) else! @Err(e) => Err(e) in
@@ -2276,22 +2367,19 @@ opVec16u8Select = (id, args) =>
   let @Ok(b) = expectSimd16u8(id, t.c) else! @Err(e) => Err(e) in
   Ok(VSimd(SVec16u8(vec16u8Select(m, a, b))))
 
-opMask16: (String, List(CirVal), Mask16 -> CirVal) ->
-  Result(CirVal, EvalError)
+opMask16: (String, List(CirVal), Mask16 -> CirVal) -> Result(CirVal, EvalError)
 opMask16 = (id, args, f) =>
   let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
   let @Ok(m) = expectMask16(id, x) else! @Err(e) => Err(e) in
   Ok(f(m))
 
-opMask4: (String, List(CirVal), Mask4 -> CirVal) ->
-  Result(CirVal, EvalError)
+opMask4: (String, List(CirVal), Mask4 -> CirVal) -> Result(CirVal, EvalError)
 opMask4 = (id, args, f) =>
   let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
   let @Ok(m) = expectMask4(id, x) else! @Err(e) => Err(e) in
   Ok(f(m))
 
-opMask2: (String, List(CirVal), Mask2 -> CirVal) ->
-  Result(CirVal, EvalError)
+opMask2: (String, List(CirVal), Mask2 -> CirVal) -> Result(CirVal, EvalError)
 opMask2 = (id, args, f) =>
   let @Ok(x) = expectArg1(id, args) else! @Err(e) => Err(e) in
   let @Ok(m) = expectMask2(id, x) else! @Err(e) => Err(e) in
@@ -2302,7 +2390,11 @@ evalSimd16u8Oracle = (id, args) =>
   match (id) {
     "std:vec16u8Splat" =>
       Some(
-        int1Op(id, args, n => Ok(VSimd(SVec16u8(vec16u8Splat(cast<Int, UInt8>(n))))))
+        int1Op(
+          id,
+          args,
+          n => Ok(VSimd(SVec16u8(vec16u8Splat(cast<Int, UInt8>(n)))))
+        )
       ),
     "std:vec16u8FromArray" => Some(opVec16u8FromArray(id, args)),
     "std:vec16u8LoadRead" => Some(opVec16u8LoadRead(id, args)),
@@ -2315,7 +2407,9 @@ evalSimd16u8Oracle = (id, args) =>
     "std:vec16u8BitXor" => Some(simdU8_2(id, args, vec16u8BitXor)),
     "std:vec16u8Select" => Some(opVec16u8Select(id, args)),
     "std:mask16ToBitmask" =>
-      Some(opMask16(id, args, m => VInt(cast<UInt32, Int>(mask16ToBitmask(m))))),
+      Some(
+        opMask16(id, args, m => VInt(cast<UInt32, Int>(mask16ToBitmask(m))))
+      ),
     "std:mask16Any" => Some(opMask16(id, args, m => VBool(mask16Any(m)))),
     "std:mask16All" => Some(opMask16(id, args, m => VBool(mask16All(m)))),
     _ => None
@@ -2550,7 +2644,11 @@ evalSimd4i32Oracle = (id, args) =>
   match (id) {
     "std:vec4i32Splat" =>
       Some(
-        int1Op(id, args, n => Ok(VSimd(SVec4i32(vec4i32Splat(cast<Int, Int32>(n))))))
+        int1Op(
+          id,
+          args,
+          n => Ok(VSimd(SVec4i32(vec4i32Splat(cast<Int, Int32>(n)))))
+        )
       ),
     "std:vec4i32From4" => Some(opVec4i32From4(id, args)),
     "std:vec4i32LaneAt" => Some(opVec4i32LaneAt(id, args)),
@@ -2626,7 +2724,11 @@ evalSimd4u32Oracle = (id, args) =>
   match (id) {
     "std:vec4u32Splat" =>
       Some(
-        int1Op(id, args, n => Ok(VSimd(SVec4u32(vec4u32Splat(cast<Int, UInt32>(n))))))
+        int1Op(
+          id,
+          args,
+          n => Ok(VSimd(SVec4u32(vec4u32Splat(cast<Int, UInt32>(n)))))
+        )
       ),
     "std:vec4u32From4" => Some(opVec4u32From4(id, args)),
     "std:vec4u32LaneAt" => Some(opVec4u32LaneAt(id, args)),
@@ -2707,8 +2809,190 @@ VirtualIoState = {
   nextHandleId: Int,
   closedHandles: Sets.Set(Int),
   virtualReaders: Maps.Map(Int, List(String)),
-  virtualWriters: Maps.Map(Int, List(String))
+  virtualWriters: Maps.Map(Int, List(String)),
+  atomicBools: Maps.Map(Int, Bool),
+  atomicU64s: Maps.Map(Int, Int)
 }
+
+AtomicStore = {
+  nextHandleId: Int,
+  atomicBools: Maps.Map(Int, Bool),
+  atomicU64s: Maps.Map(Int, Int)
+}
+
+AtomicOpRes = { val: CirVal, store: AtomicStore }
+
+isAtomicOracle: String -> Bool
+isAtomicOracle = id =>
+  match (id) {
+    "std:atomicBoolNew" | "std:atomicBoolLoad" | "std:atomicBoolStore" | "std:atomicBoolCompareExchange" | "std:atomicU64New" | "std:atomicU64Load" | "std:atomicU64Store" | "std:atomicU64FetchAdd" | "std:atomicU64FetchSub" | "std:atomicU64CompareExchange" =>
+      True,
+    _ => False
+  }
+
+evalAtomicOp: (String, List(CirVal), AtomicStore) ->
+  Result(AtomicOpRes, EvalError)
+evalAtomicOp = (id, args, store) =>
+  match (id) {
+    "std:atomicBoolNew" =>
+      let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+      let @Ok(init) = expectBool(id, p.a) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+      let hid = store.nextHandleId in
+      let nextStore: AtomicStore = {
+        nextHandleId = hid + 1,
+        atomicBools = Maps.insert(store.atomicBools, hid, init),
+        atomicU64s = store.atomicU64s
+      } in
+      Ok({
+        val = VRecord([VHandle(HAtomicBool(hid)), VHandle(HIO)]),
+        store = nextStore
+      }),
+    "std:atomicBoolLoad" =>
+      let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicBoolId(id, t.a) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, t.b) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+      let @Some(cur) = Maps.lookup(store.atomicBools, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicBool handle " + show(hid))
+        ) in
+      Ok({ val = VRecord([VBool(cur), VHandle(HIO)]), store = store }),
+    "std:atomicBoolStore" =>
+      let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicBoolId(id, q.a) else! @Err(e) => Err(e) in
+      let @Ok(b) = expectBool(id, q.b) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, q.c) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, q.d) else! @Err(e) => Err(e) in
+      let @Some(_) = Maps.lookup(store.atomicBools, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicBool handle " + show(hid))
+        ) in
+      let nextStore: AtomicStore = {
+        ...store,
+        atomicBools = Maps.insert(store.atomicBools, hid, b)
+      } in
+      Ok({ val = VHandle(HIO), store = nextStore }),
+    "std:atomicBoolCompareExchange" =>
+      let @Ok(q) = expectArg5(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicBoolId(id, q.a) else! @Err(e) => Err(e) in
+      let @Ok(expected) = expectBool(id, q.b) else! @Err(e) => Err(e) in
+      let @Ok(desired) = expectBool(id, q.c) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, q.d) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, q.e) else! @Err(e) => Err(e) in
+      let @Some(cur) = Maps.lookup(store.atomicBools, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicBool handle " + show(hid))
+        ) in
+      let ok = cur == expected in
+      let nextStore: AtomicStore = if ok then
+        { ...store, atomicBools = Maps.insert(store.atomicBools, hid, desired) }
+      else
+        store in
+      Ok({
+        val = VRecord([VBool(ok), VBool(cur), VHandle(HIO)]),
+        store = nextStore
+      }),
+    "std:atomicU64New" =>
+      let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+      let @Ok(init) = expectInt(id, p.a) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, p.b) else! @Err(e) => Err(e) in
+      let hid = store.nextHandleId in
+      let wrapped = fixedUInt64Ops.toInt(init) in
+      let nextStore: AtomicStore = {
+        nextHandleId = hid + 1,
+        atomicBools = store.atomicBools,
+        atomicU64s = Maps.insert(store.atomicU64s, hid, wrapped)
+      } in
+      Ok({
+        val = VRecord([VHandle(HAtomicU64(hid)), VHandle(HIO)]),
+        store = nextStore
+      }),
+    "std:atomicU64Load" =>
+      let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicU64Id(id, t.a) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, t.b) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, t.c) else! @Err(e) => Err(e) in
+      let @Some(cur) = Maps.lookup(store.atomicU64s, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicU64 handle " + show(hid))
+        ) in
+      Ok({ val = VRecord([VInt(cur), VHandle(HIO)]), store = store }),
+    "std:atomicU64Store" =>
+      let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicU64Id(id, q.a) else! @Err(e) => Err(e) in
+      let @Ok(v) = expectInt(id, q.b) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, q.c) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, q.d) else! @Err(e) => Err(e) in
+      let @Some(_) = Maps.lookup(store.atomicU64s, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicU64 handle " + show(hid))
+        ) in
+      let wrapped = fixedUInt64Ops.toInt(v) in
+      let nextStore: AtomicStore = {
+        ...store,
+        atomicU64s = Maps.insert(store.atomicU64s, hid, wrapped)
+      } in
+      Ok({ val = VHandle(HIO), store = nextStore }),
+    "std:atomicU64FetchAdd" =>
+      let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicU64Id(id, q.a) else! @Err(e) => Err(e) in
+      let @Ok(delta) = expectInt(id, q.b) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, q.c) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, q.d) else! @Err(e) => Err(e) in
+      let @Some(prev) = Maps.lookup(store.atomicU64s, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicU64 handle " + show(hid))
+        ) in
+      let nextVal = fixedUInt64Ops.add(prev, delta) in
+      let nextStore: AtomicStore = {
+        ...store,
+        atomicU64s = Maps.insert(store.atomicU64s, hid, nextVal)
+      } in
+      Ok({ val = VRecord([VInt(prev), VHandle(HIO)]), store = nextStore }),
+    "std:atomicU64FetchSub" =>
+      let @Ok(q) = expectArg4(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicU64Id(id, q.a) else! @Err(e) => Err(e) in
+      let @Ok(delta) = expectInt(id, q.b) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, q.c) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, q.d) else! @Err(e) => Err(e) in
+      let @Some(prev) = Maps.lookup(store.atomicU64s, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicU64 handle " + show(hid))
+        ) in
+      let nextVal = fixedUInt64Ops.add(prev, fixedUInt64Ops.neg(delta)) in
+      let nextStore: AtomicStore = {
+        ...store,
+        atomicU64s = Maps.insert(store.atomicU64s, hid, nextVal)
+      } in
+      Ok({ val = VRecord([VInt(prev), VHandle(HIO)]), store = nextStore }),
+    "std:atomicU64CompareExchange" =>
+      let @Ok(q) = expectArg5(id, args) else! @Err(e) => Err(e) in
+      let @Ok(hid) = expectAtomicU64Id(id, q.a) else! @Err(e) => Err(e) in
+      let @Ok(expected) = expectInt(id, q.b) else! @Err(e) => Err(e) in
+      let @Ok(desired) = expectInt(id, q.c) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectMemoryOrder(id, q.d) else! @Err(e) => Err(e) in
+      let @Ok(_) = expectIO(id, q.e) else! @Err(e) => Err(e) in
+      let @Some(cur) = Maps.lookup(store.atomicU64s, hid)
+        else Err(
+          InvalidArgument(id, "unknown AtomicU64 handle " + show(hid))
+        ) in
+      let expWrapped = fixedUInt64Ops.toInt(expected) in
+      let desWrapped = fixedUInt64Ops.toInt(desired) in
+      let ok = cur == expWrapped in
+      let nextStore: AtomicStore = if ok then
+        {
+          ...store,
+          atomicU64s = Maps.insert(store.atomicU64s, hid, desWrapped)
+        }
+      else
+        store in
+      Ok({
+        val = VRecord([VBool(ok), VInt(cur), VHandle(HIO)]),
+        store = nextStore
+      }),
+    _ => Err(UnknownOracle(id))
+  }
 
 VirtualOracleRes = choice {
   MkVirtualOracleRes(val: CirVal, io: VirtualIoState)
@@ -2731,25 +3015,18 @@ emptyVirtualIo = (args, stdinLines) => {
   nextHandleId = 1,
   closedHandles = Sets.empty(),
   virtualReaders = Maps.empty(),
-  virtualWriters = Maps.empty()
+  virtualWriters = Maps.empty(),
+  atomicBools = Maps.empty(),
+  atomicU64s = Maps.empty()
 }
 
 registerVirtualReader: (List(String), VirtualIoState) -> VirtualReaderReg
 registerVirtualReader = (lines, io) =>
   let id = io.nextHandleId in
   let nextIo: VirtualIoState = {
-    args = io.args,
-    stdinLines = io.stdinLines,
-    stdout = io.stdout,
-    stderr = io.stderr,
-    exitCode = io.exitCode,
-    envVars = io.envVars,
-    currentTimeMs = io.currentTimeMs,
-    nextRandom = io.nextRandom,
+    ...io,
     nextHandleId = id + 1,
-    closedHandles = io.closedHandles,
-    virtualReaders = Maps.insert(io.virtualReaders, id, lines),
-    virtualWriters = io.virtualWriters
+    virtualReaders = Maps.insert(io.virtualReaders, id, lines)
   } in
   { id = id, handle = VHandle(HReader(id)), io = nextIo }
 
@@ -2757,144 +3034,42 @@ registerVirtualWriter: VirtualIoState -> VirtualWriterReg
 registerVirtualWriter = io =>
   let id = io.nextHandleId in
   let nextIo: VirtualIoState = {
-    args = io.args,
-    stdinLines = io.stdinLines,
-    stdout = io.stdout,
-    stderr = io.stderr,
-    exitCode = io.exitCode,
-    envVars = io.envVars,
-    currentTimeMs = io.currentTimeMs,
-    nextRandom = io.nextRandom,
+    ...io,
     nextHandleId = id + 1,
-    closedHandles = io.closedHandles,
-    virtualReaders = io.virtualReaders,
     virtualWriters = Maps.insert(io.virtualWriters, id, [])
   } in
   { id = id, handle = VHandle(HWriter(id)), io = nextIo }
 
 withStdout: (VirtualIoState, String) -> VirtualIoState
-withStdout = (io, chunk) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = append(io.stdout, [chunk]),
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
-}
+withStdout = (io, chunk) => { ...io, stdout = append(io.stdout, [chunk]) }
 
 withStderr: (VirtualIoState, String) -> VirtualIoState
-withStderr = (io, chunk) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = append(io.stderr, [chunk]),
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
-}
+withStderr = (io, chunk) => { ...io, stderr = append(io.stderr, [chunk]) }
 
 withStdinLines: (VirtualIoState, List(String)) -> VirtualIoState
-withStdinLines = (io, lines) => {
-  args = io.args,
-  stdinLines = lines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
-}
+withStdinLines = (io, lines) => { ...io, stdinLines = lines }
 
 withExitCode: (VirtualIoState, Int) -> VirtualIoState
-withExitCode = (io, code) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = Some(code),
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
-}
+withExitCode = (io, code) => { ...io, exitCode = Some(code) }
 
 withNextRandom: (VirtualIoState, Int) -> VirtualIoState
-withNextRandom = (io, nextRand) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = nextRand,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
-}
+withNextRandom = (io, nextRand) => { ...io, nextRandom = nextRand }
 
 withReaderLines: (VirtualIoState, Int, List(String)) -> VirtualIoState
 withReaderLines = (io, id, lines) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = Maps.insert(io.virtualReaders, id, lines),
-  virtualWriters = io.virtualWriters
+  ...io,
+  virtualReaders = Maps.insert(io.virtualReaders, id, lines)
 }
 
 withWriterChunks: (VirtualIoState, Int, List(String)) -> VirtualIoState
 withWriterChunks = (io, id, chunks) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
+  ...io,
   virtualWriters = Maps.insert(io.virtualWriters, id, chunks)
 }
 
 withClosedHandle: (VirtualIoState, Int) -> VirtualIoState
 withClosedHandle = (io, id) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
+  ...io,
   closedHandles = Sets.insert(io.closedHandles, id),
   virtualReaders = Maps.delete(io.virtualReaders, id),
   virtualWriters = Maps.delete(io.virtualWriters, id)
@@ -2929,6 +3104,20 @@ evalEffectOracleVirtual: (String, List(CirVal), VirtualIoState) ->
 evalEffectOracleVirtual = (id, args, io) =>
   if isConcurrencyOracle(id) then
     Err(UnsupportedConcurrencyOracle(id))
+  else if isAtomicOracle(id) then
+    let store: AtomicStore = {
+      nextHandleId = io.nextHandleId,
+      atomicBools = io.atomicBools,
+      atomicU64s = io.atomicU64s
+    } in
+    let @Ok(res) = evalAtomicOp(id, args, store) else! @Err(e) => Err(e) in
+    let nextIo: VirtualIoState = {
+      ...io,
+      nextHandleId = res.store.nextHandleId,
+      atomicBools = res.store.atomicBools,
+      atomicU64s = res.store.atomicU64s
+    } in
+    Ok(MkVirtualOracleRes(res.val, nextIo))
   else
     match (id) {
       "std:osStart" =>
@@ -3329,30 +3518,20 @@ RealMeta = {
   args: List(String),
   exitCode: Maybe(Int),
   nextHandleId: Int,
-  closedHandles: Sets.Set(Int)
+  closedHandles: Sets.Set(Int),
+  atomicBools: Maps.Map(Int, Bool),
+  atomicU64s: Maps.Map(Int, Int)
 }
 
 metaWithExit: (RealMeta, Int) -> RealMeta
-metaWithExit = (m, code) => {
-  args = m.args,
-  exitCode = Some(code),
-  nextHandleId = m.nextHandleId,
-  closedHandles = m.closedHandles
-}
+metaWithExit = (m, code) => { ...m, exitCode = Some(code) }
 
 metaWithNextId: (RealMeta, Int) -> RealMeta
-metaWithNextId = (m, nextId) => {
-  args = m.args,
-  exitCode = m.exitCode,
-  nextHandleId = nextId,
-  closedHandles = m.closedHandles
-}
+metaWithNextId = (m, nextId) => { ...m, nextHandleId = nextId }
 
 metaWithClosed: (RealMeta, Int) -> RealMeta
 metaWithClosed = (m, hid) => {
-  args = m.args,
-  exitCode = m.exitCode,
-  nextHandleId = m.nextHandleId,
+  ...m,
   closedHandles = Sets.insert(m.closedHandles, hid)
 }
 
@@ -3377,7 +3556,9 @@ makeRealIoState = (io, args) =>
       args = args,
       exitCode = None,
       nextHandleId = 1,
-      closedHandles = Sets.empty()
+      closedHandles = Sets.empty(),
+      atomicBools = Maps.empty(),
+      atomicU64s = Maps.empty()
     }
   )
 
@@ -3998,6 +4179,24 @@ evalEffectOracleReal: (String, List(CirVal), affine RealIoState) ->
 evalEffectOracleReal = (id, args, state) =>
   if isConcurrencyOracle(id) then
     realErr(UnsupportedConcurrencyOracle(id), state)
+  else if isAtomicOracle(id) then
+    let @MkRealIoState(io, handles, meta) = state in
+    let store: AtomicStore = {
+      nextHandleId = meta.nextHandleId,
+      atomicBools = meta.atomicBools,
+      atomicU64s = meta.atomicU64s
+    } in
+    match (evalAtomicOp(id, args, store)) {
+      @Err(e) => realErr(e, MkRealIoState(io, handles, meta)),
+      @Ok(res) =>
+        let nextMeta: RealMeta = {
+          ...meta,
+          nextHandleId = res.store.nextHandleId,
+          atomicBools = res.store.atomicBools,
+          atomicU64s = res.store.atomicU64s
+        } in
+        realOk(res.val, MkRealIoState(io, handles, nextMeta))
+    }
   else
     let @MkRealIoState(io, handles, meta) = state in
     match (id) {

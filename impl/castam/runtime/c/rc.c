@@ -82,6 +82,26 @@ void* ctm_alloc_obj(size_t bytes, uint8_t kind, uint8_t subkind, uint16_t arity,
   return mem;
 }
 
+void* ctm_alloc_obj_aligned(size_t alignment, size_t bytes, uint8_t kind,
+                            uint8_t subkind, uint16_t arity, uint32_t size) {
+  void* mem = NULL;
+  if (posix_memalign(&mem, alignment, bytes) != 0 || mem == NULL) {
+    ctm_trap("out of memory");
+  }
+  if (((uintptr_t)mem & 7U) != 0U) {
+    free(mem);
+    ctm_trap("unaligned heap allocation");
+  }
+  ctm_obj_t* obj = (ctm_obj_t*)mem;
+  atomic_init(&obj->rc_flags, 1ULL);
+  obj->kind = kind;
+  obj->subkind = subkind;
+  obj->arity = arity;
+  obj->size = size;
+  atomic_fetch_add_explicit(&ctm_live_objects, 1, memory_order_relaxed);
+  return mem;
+}
+
 void ctm_inc_slow(ctm_obj_t* obj, uint64_t count) {
   uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
   if (rf & CTM_FLAG_IMMORTAL) {
@@ -190,6 +210,8 @@ void ctm_free_obj(ctm_obj_t* obj) {
       case CTM_OBJ_FLOAT:
       case CTM_OBJ_SEED:
       case CTM_OBJ_SIMD:
+      case CTM_OBJ_ATOMIC_BOOL:
+      case CTM_OBJ_ATOMIC_U64:
       case CTM_OBJ_SLOT_TOKEN:
         break;
       default:
@@ -295,6 +317,8 @@ void ctm_mark_shared(ctm_val_t v) {
       case CTM_OBJ_JOIN:
       case CTM_OBJ_SENDER:
       case CTM_OBJ_RECEIVER:
+      case CTM_OBJ_ATOMIC_BOOL:
+      case CTM_OBJ_ATOMIC_U64:
       default:
         break;
     }
@@ -371,6 +395,8 @@ void ctm_mark_immortal(ctm_val_t v) {
       case CTM_OBJ_JOIN:
       case CTM_OBJ_SENDER:
       case CTM_OBJ_RECEIVER:
+      case CTM_OBJ_ATOMIC_BOOL:
+      case CTM_OBJ_ATOMIC_U64:
       default:
         break;
     }

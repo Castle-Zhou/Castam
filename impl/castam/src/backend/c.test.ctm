@@ -114,10 +114,7 @@ listLenInt = xs => natToInt(lengthList(xs))
 
 repeatStrAcc: (String, Int, List(String)) -> String
 repeatStrAcc <- (s, n, acc) =>
-  if n <= 0 then
-    Strings.join(acc, "")
-  else
-    repeatStrAcc(s, n - 1, [s, ...acc])
+  if n <= 0 then Strings.join(acc, "") else repeatStrAcc(s, n - 1, [s, ...acc])
 
 parseFfiSexpr: String -> Sexpr
 parseFfiSexpr = src =>
@@ -185,11 +182,7 @@ tests = [
           let mainFn = mkFn(
             "main",
             [],
-            RLet(
-              mkIntParam(0, "g"),
-              RGlobalGet("mod:x"),
-              RReturn(AVar(0))
-            )
+            RLet(mkIntParam(0, "g"), RGlobalGet("mod:x"), RReturn(AVar(0)))
           ) in
           let prog = mkProg(
             [],
@@ -290,11 +283,11 @@ tests = [
           ])
       ),
       test(
-        "oracleToCOp covers all 356 pure and 39 effect oracles and rejects unknown IDs",
+        "oracleToCOp covers all 356 pure and 49 effect oracles and rejects unknown IDs",
         () =>
           expectAll([
             expectEq(listLenInt(pureOracleIds), 356),
-            expectEq(listLenInt(effectOracleIds), 39),
+            expectEq(listLenInt(effectOracleIds), 49),
             expectEq(oracleToCOp("std:addInt"), Some("ctm_op_addInt")),
             expectEq(
               oracleToCOp("std:vec16u8LoadRead"),
@@ -303,6 +296,14 @@ tests = [
             expectEq(oracleToCOp("std:vec4f32Fma"), Some("ctm_op_vec4f32Fma")),
             expectEq(oracleToCOp("std:osStart"), Some("ctm_op_osStart")),
             expectEq(oracleToCOp("std:channel"), Some("ctm_op_channel")),
+            expectEq(
+              oracleToCOp("std:atomicBoolNew"),
+              Some("ctm_op_atomicBoolNew")
+            ),
+            expectEq(
+              oracleToCOp("std:atomicU64CompareExchange"),
+              Some("ctm_op_atomicU64CompareExchange")
+            ),
             expectEq(oracleToCOp("std:doesNotExist"), None),
             expectEq(oracleToCOp("custom:addInt"), None),
             expectEq(oracleToCOp(""), None),
@@ -769,10 +770,7 @@ tests = [
               out,
               "return ctm_tail_call_indirect(v_1, 0U, NULL);"
             ),
-            expectContains(
-              out,
-              "return ctm_tail_call_indirect(v_1, 1U, _ta);"
-            ),
+            expectContains(out, "return ctm_tail_call_indirect(v_1, 1U, _ta);"),
             expectNotContains(out, "ctm_val_t _ja[0]"),
             expectNotContains(out, "ctm_val_t _ta[0]"),
             expectNotContains(out, "ctm_val_t _a[0]")
@@ -923,13 +921,7 @@ tests = [
                 11,
                 False,
                 [],
-                RJoinDecl(
-                  12,
-                  True,
-                  [],
-                  RJump(10, []),
-                  RJump(12, [])
-                ),
+                RJoinDecl(12, True, [], RJump(10, []), RJump(12, [])),
                 RLet(
                   mkIntParam(1, "u"),
                   RForeignCall("eff:log", [ALit(LitString("never-pooled"))]),

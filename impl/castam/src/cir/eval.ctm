@@ -218,6 +218,8 @@ formatCirVal <-
   <| @VHandle(@HIO) => "#<io>"
   <| @VHandle(@HReader(_)) => "#<reader>"
   <| @VHandle(@HWriter(_)) => "#<writer>"
+  <| @VHandle(@HAtomicBool(_)) => "#<atomic-bool>"
+  <| @VHandle(@HAtomicU64(_)) => "#<atomic-u64>"
   <| @VHandle(@HOSWorldReady | @HOSWorldRunning | @HOSWorldDone) => "#<handle>"
 
 // Shared helpers for context construction, atoms, environments, and cases
@@ -484,7 +486,9 @@ mutual {
     match (val) {
       @VHandle(@HReader(_)) | @VHandle(@HWriter(_)) =>
         releaseHandleVirtual(val, io),
-      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) | @VMutArray(slots) =>
+      @VRecord(
+        slots
+      ) | @VCtor(_, _, _, slots) | @VArray(slots) | @VMutArray(slots) =>
         releaseValsVirtual(slots, io),
       _ => Ok(io)
     }
@@ -541,11 +545,16 @@ classifyReadViewOracle = (ctx, oracleId, argVals) =>
       @[arrVal, fnVal] =>
         match (arrVal) {
           @VMutArray(elems) =>
-            resolveReadViewCallback(ctx, fnVal, [VReadSlice(elems)], elems, False),
+            resolveReadViewCallback(
+              ctx,
+              fnVal,
+              [VReadSlice(elems)],
+              elems,
+              False
+            ),
           _ => RVError(OracleTypeError(oracleId, "expected MutArray"))
         },
-      _ =>
-        RVError(OracleArityMismatch(oracleId, 2, listLenInt(argVals)))
+      _ => RVError(OracleArityMismatch(oracleId, 2, listLenInt(argVals)))
     }
   else if oracleId == "std:mutArrayWithReadViewIO" then
     match (argVals) {
@@ -565,8 +574,7 @@ classifyReadViewOracle = (ctx, oracleId, argVals) =>
             },
           _ => RVError(OracleTypeError(oracleId, "expected MutArray"))
         },
-      _ =>
-        RVError(OracleArityMismatch(oracleId, 3, listLenInt(argVals)))
+      _ => RVError(OracleArityMismatch(oracleId, 3, listLenInt(argVals)))
     }
   else
     RVNotReadView
@@ -719,7 +727,11 @@ mutual {
           @RVNotReadView => evalOracleVirtual(oracleId, argVals, globals, io),
           @RVError(e) => MkVirtualExprRes(Err(e), globals, io),
           @RVPartial(elems, pval) =>
-            MkVirtualExprRes(Ok(VRecord([pval, VMutArray(elems)])), globals, io),
+            MkVirtualExprRes(
+              Ok(VRecord([pval, VMutArray(elems)])),
+              globals,
+              io
+            ),
           @RVPure(elems, fn, fullArgs) =>
             match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
               @MkVirtualExprRes(@Ok(res), g1, io1) =>
@@ -983,7 +995,9 @@ mutual {
     match (val) {
       @VHandle(@HReader(_)) | @VHandle(@HWriter(_)) =>
         releaseHandleReal(val, state),
-      @VRecord(slots) | @VCtor(_, _, _, slots) | @VArray(slots) | @VMutArray(slots) =>
+      @VRecord(
+        slots
+      ) | @VCtor(_, _, _, slots) | @VArray(slots) | @VMutArray(slots) =>
         releaseValsReal(slots, state),
       _ => MkRealOracleRes(Ok(VUnit), state)
     }
@@ -1151,10 +1165,15 @@ mutual {
           @Err(e) => MkRealExprRes(Err(e), globals, state),
           @Ok(argVals) =>
             match (classifyReadViewOracle(ctx, oracleId, argVals)) {
-              @RVNotReadView => evalOracleReal(oracleId, argVals, globals, state),
+              @RVNotReadView =>
+                evalOracleReal(oracleId, argVals, globals, state),
               @RVError(e) => MkRealExprRes(Err(e), globals, state),
               @RVPartial(elems, pval) =>
-                MkRealExprRes(Ok(VRecord([pval, VMutArray(elems)])), globals, state),
+                MkRealExprRes(
+                  Ok(VRecord([pval, VMutArray(elems)])),
+                  globals,
+                  state
+                ),
               @RVPure(elems, fn, fullArgs) =>
                 match (runFnReal(ctx, fn, fullArgs, globals, state)) {
                   @MkRealExprRes(@Ok(res), g1, state1) =>

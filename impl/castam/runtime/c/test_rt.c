@@ -1934,6 +1934,191 @@ static void test_concurrency_and_mt_core(void) {
   assert(live_after == live_before);
 }
 
+typedef struct {
+  ctm_val_t counter;
+  ctm_val_t cas_counter;
+  int iters;
+} mt_atomic_worker_arg_t;
+
+static void* mt_atomic_u64_worker(void* arg) {
+  mt_atomic_worker_arg_t* a = (mt_atomic_worker_arg_t*)arg;
+  ctm_val_t mo_relaxed = ctm_alloc_ctor(CTM_TAG_KIND_INT, 1, NULL, "Relaxed", NULL, 0, NULL);
+  ctm_val_t mo_acqrel = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  for (int i = 0; i < a->iters; i++) {
+    ctm_val_t fa = ctm_op_atomicU64FetchAdd(a->counter, ctm_make_small_int(1), mo_relaxed, CTM_IO);
+    ctm_dec(fa);
+
+    for (;;) {
+      ctm_val_t ld = ctm_op_atomicU64Load(a->cas_counter, mo_relaxed, CTM_IO);
+      ctm_val_t cur = ctm_proj(ld, 0);
+      ctm_inc(cur, 1);
+      ctm_dec(ld);
+      uint64_t cur_u = ctm_int_to_u64_mod(cur);
+      ctm_val_t next = ctm_int_from_u64(cur_u + 1ULL);
+      ctm_val_t cas = ctm_op_atomicU64CompareExchange(
+          a->cas_counter, cur, next, mo_acqrel, CTM_IO);
+      bool ok = ctm_bool_val(ctm_proj(cas, 0));
+      ctm_dec(cas);
+      ctm_dec(cur);
+      ctm_dec(next);
+      if (ok) {
+        break;
+      }
+    }
+  }
+  ctm_dec(mo_relaxed);
+  ctm_dec(mo_acqrel);
+  ctm_dec(a->counter);
+  ctm_dec(a->cas_counter);
+  return NULL;
+}
+
+typedef struct {
+  ctm_val_t ready;
+  uint64_t* payload;
+} mt_atomic_pub_arg_t;
+
+static void* mt_atomic_pub_producer(void* arg) {
+  mt_atomic_pub_arg_t* a = (mt_atomic_pub_arg_t*)arg;
+  ctm_val_t mo_acqrel = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  *a->payload = UINT64_C(0xDEADBEEFCAFEBABE);
+  ctm_val_t io = ctm_op_atomicBoolStore(a->ready, CTM_TRUE, mo_acqrel, CTM_IO);
+  assert(io == CTM_IO);
+  ctm_dec(mo_acqrel);
+  ctm_dec(a->ready);
+  return NULL;
+}
+
+static void test_atomics_and_mt_sync(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  ctm_val_t mo_acqrel = ctm_alloc_ctor(CTM_TAG_KIND_INT, 0, NULL, "AcqRel", NULL, 0, NULL);
+  ctm_val_t mo_relaxed = ctm_alloc_ctor(CTM_TAG_KIND_INT, 1, NULL, "Relaxed", NULL, 0, NULL);
+  ctm_val_t mo_seqcst = ctm_alloc_ctor(CTM_TAG_KIND_INT, 2, NULL, "SeqCst", NULL, 0, NULL);
+
+  /* 1. Alignment, formatting, and single-threaded AtomicBool ops across all orders. */
+  ctm_val_t br0 = ctm_op_atomicBoolNew(CTM_FALSE, CTM_IO);
+  ctm_val_t ab = ctm_proj(br0, 0);
+  ctm_inc(ab, 1);
+  ctm_dec(br0);
+  assert((((uintptr_t)ctm_as_ptr(ab)) & 63U) == 0U);
+  ctm_val_t fab = ctm_format_value(ab);
+  assert_str_eq(fab, "#<atomic-bool>");
+  ctm_dec(fab);
+
+  ctm_val_t bl0 = ctm_op_atomicBoolLoad(ab, mo_relaxed, CTM_IO);
+  assert(ctm_proj(bl0, 0) == CTM_FALSE);
+  ctm_dec(bl0);
+  assert(ctm_op_atomicBoolStore(ab, CTM_TRUE, mo_acqrel, CTM_IO) == CTM_IO);
+  ctm_val_t bl1 = ctm_op_atomicBoolLoad(ab, mo_seqcst, CTM_IO);
+  assert(ctm_proj(bl1, 0) == CTM_TRUE);
+  ctm_dec(bl1);
+
+  ctm_val_t bcm = ctm_op_atomicBoolCompareExchange(ab, CTM_FALSE, CTM_FALSE, mo_acqrel, CTM_IO);
+  assert(ctm_proj(bcm, 0) == CTM_FALSE && ctm_proj(bcm, 1) == CTM_TRUE);
+  ctm_dec(bcm);
+  ctm_val_t bch = ctm_op_atomicBoolCompareExchange(ab, CTM_TRUE, CTM_FALSE, mo_seqcst, CTM_IO);
+  assert(ctm_proj(bch, 0) == CTM_TRUE && ctm_proj(bch, 1) == CTM_TRUE);
+  ctm_dec(bch);
+  ctm_val_t bl2 = ctm_op_atomicBoolLoad(ab, mo_acqrel, CTM_IO);
+  assert(ctm_proj(bl2, 0) == CTM_FALSE);
+  ctm_dec(bl2);
+
+  /* 2. Alignment, formatting, wrapping UInt64 arithmetic, and CAS. */
+  ctm_val_t max_u64 = ctm_int_from_u64(UINT64_MAX);
+  ctm_val_t ur0 = ctm_op_atomicU64New(max_u64, CTM_IO);
+  ctm_val_t au = ctm_proj(ur0, 0);
+  ctm_inc(au, 1);
+  ctm_dec(ur0);
+  ctm_dec(max_u64);
+  assert((((uintptr_t)ctm_as_ptr(au)) & 63U) == 0U);
+  ctm_val_t fau = ctm_format_value(au);
+  assert_str_eq(fau, "#<atomic-u64>");
+  ctm_dec(fau);
+
+  ctm_val_t ufa = ctm_op_atomicU64FetchAdd(au, ctm_make_small_int(3), mo_relaxed, CTM_IO);
+  assert(ctm_int_to_u64_mod(ctm_proj(ufa, 0)) == UINT64_MAX);
+  ctm_dec(ufa);
+  ctm_val_t ufs = ctm_op_atomicU64FetchSub(au, ctm_make_small_int(5), mo_acqrel, CTM_IO);
+  assert(ctm_int_to_u64_mod(ctm_proj(ufs, 0)) == 2ULL);
+  ctm_dec(ufs);
+  ctm_val_t ul1 = ctm_op_atomicU64Load(au, mo_seqcst, CTM_IO);
+  assert(ctm_int_to_u64_mod(ctm_proj(ul1, 0)) == UINT64_MAX - 2ULL);
+  ctm_dec(ul1);
+
+  ctm_val_t exp_hit = ctm_int_from_u64(UINT64_MAX - 2ULL);
+  ctm_val_t ucm = ctm_op_atomicU64CompareExchange(
+      au, ctm_make_small_int(0), ctm_make_small_int(7), mo_acqrel, CTM_IO);
+  assert(ctm_proj(ucm, 0) == CTM_FALSE);
+  assert(ctm_int_to_u64_mod(ctm_proj(ucm, 1)) == UINT64_MAX - 2ULL);
+  ctm_dec(ucm);
+  ctm_val_t uch = ctm_op_atomicU64CompareExchange(
+      au, exp_hit, ctm_make_small_int(99), mo_seqcst, CTM_IO);
+  assert(ctm_proj(uch, 0) == CTM_TRUE);
+  assert(ctm_int_to_u64_mod(ctm_proj(uch, 1)) == UINT64_MAX - 2ULL);
+  ctm_dec(uch);
+  ctm_dec(exp_hit);
+
+  assert(ctm_op_atomicU64Store(au, ctm_make_small_int(0), mo_seqcst, CTM_IO) == CTM_IO);
+
+  /* 3. Multithreaded AtomicU64 fetchAdd + CAS contention across 4 threads (TSan-verified). */
+  ctm_val_t cas_r = ctm_op_atomicU64New(ctm_make_small_int(0), CTM_IO);
+  ctm_val_t cas_u = ctm_proj(cas_r, 0);
+  ctm_inc(cas_u, 1);
+  ctm_dec(cas_r);
+
+  ctm_mark_shared(au);
+  ctm_mark_shared(cas_u);
+
+  pthread_t tids[4];
+  mt_atomic_worker_arg_t wargs[4];
+  const int iters = 2000;
+  for (int i = 0; i < 4; i++) {
+    ctm_inc(au, 1);
+    ctm_inc(cas_u, 1);
+    wargs[i].counter = au;
+    wargs[i].cas_counter = cas_u;
+    wargs[i].iters = iters;
+    assert(pthread_create(&tids[i], NULL, mt_atomic_u64_worker, &wargs[i]) == 0);
+  }
+  for (int i = 0; i < 4; i++) {
+    assert(pthread_join(tids[i], NULL) == 0);
+  }
+  ctm_val_t final_fa = ctm_op_atomicU64Load(au, mo_seqcst, CTM_IO);
+  ctm_val_t final_cas = ctm_op_atomicU64Load(cas_u, mo_seqcst, CTM_IO);
+  assert(ctm_int_to_u64_mod(ctm_proj(final_fa, 0)) == (uint64_t)(4 * iters));
+  assert(ctm_int_to_u64_mod(ctm_proj(final_cas, 0)) == (uint64_t)(4 * iters));
+  ctm_dec(final_fa);
+  ctm_dec(final_cas);
+  ctm_dec(cas_u);
+  ctm_dec(au);
+
+  /* 4. Multithreaded AtomicBool release/acquire publication (non-atomic payload under TSan). */
+  ctm_mark_shared(ab);
+  ctm_inc(ab, 1);
+  uint64_t shared_payload = 0ULL;
+  mt_atomic_pub_arg_t parg = { .ready = ab, .payload = &shared_payload };
+  pthread_t pub_tid;
+  assert(pthread_create(&pub_tid, NULL, mt_atomic_pub_producer, &parg) == 0);
+  for (;;) {
+    ctm_val_t ld = ctm_op_atomicBoolLoad(ab, mo_acqrel, CTM_IO);
+    bool is_ready = ctm_bool_val(ctm_proj(ld, 0));
+    ctm_dec(ld);
+    if (is_ready) {
+      break;
+    }
+  }
+  assert(shared_payload == UINT64_C(0xDEADBEEFCAFEBABE));
+  assert(pthread_join(pub_tid, NULL) == 0);
+  ctm_dec(ab);
+
+  ctm_dec(mo_acqrel);
+  ctm_dec(mo_relaxed);
+  ctm_dec(mo_seqcst);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -1950,6 +2135,7 @@ int main(void) {
   test_io_and_release();
   test_inline_hot_path_parity();
   test_concurrency_and_mt_core();
+  test_atomics_and_mt_sync();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
   assert(live == 0);

@@ -329,11 +329,11 @@ tests = [
           ])
       ),
       test(
-        "oracleToClOp covers all 356 pure and 39 effect oracles and rejects unknown ids",
+        "oracleToClOp covers all 356 pure and 49 effect oracles and rejects unknown ids",
         () =>
           expectAll([
             expectEq(listLenInt(pureOracleIds), 356),
-            expectEq(listLenInt(effectOracleIds), 39),
+            expectEq(listLenInt(effectOracleIds), 49),
             expectEq(oracleToClOp("std:addInt"), Some("cir-rt:op-addInt")),
             expectEq(
               oracleToClOp("std:vec16u8LoadRead"),
@@ -345,6 +345,14 @@ tests = [
             ),
             expectEq(oracleToClOp("std:osStart"), Some("cir-rt:op-osStart")),
             expectEq(oracleToClOp("std:channel"), Some("cir-rt:op-channel")),
+            expectEq(
+              oracleToClOp("std:atomicBoolNew"),
+              Some("cir-rt:op-atomicBoolNew")
+            ),
+            expectEq(
+              oracleToClOp("std:atomicU64CompareExchange"),
+              Some("cir-rt:op-atomicU64CompareExchange")
+            ),
             expectEq(oracleToClOp("std:doesNotExist"), None),
             expectEq(oracleToClOp("custom:addInt"), None),
             expectTrue(allOraclesMapToClOp(pureOracleIds)),

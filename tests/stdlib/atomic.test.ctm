@@ -1,0 +1,155 @@
+import("std:test")
+Atomic = import("std:atomic")
+
+u64: Int -> UInt64
+u64 = n => cast<Int, UInt64>(n)
+
+AddMsg = choice { AddDelta(UInt64) }
+
+ActorState = choice { EmptyState }
+
+tests: List(Test) = [
+  suite(
+    "std:atomic",
+    [
+      testIO(
+        "AtomicBool new, load, store, compareExchange across all memory orders",
+        io0 =>
+          let r0 = Atomic.newBool(False, io0) in
+          let flag = r0.atomic in
+          let alias = flag in
+          let l0 = Atomic.loadBool(flag, Relaxed, r0.io) in
+          let io1 = Atomic.storeBool(alias, True, AcqRel, l0.io) in
+          let l1 = Atomic.loadBool(flag, SeqCst, io1) in
+          let casMiss = Atomic.compareExchangeBool(
+            flag,
+            False,
+            False,
+            AcqRel,
+            l1.io
+          ) in
+          let casHit = Atomic.compareExchangeBool(
+            alias,
+            True,
+            False,
+            SeqCst,
+            casMiss.io
+          ) in
+          let l2 = Atomic.loadBool(flag, AcqRel, casHit.io) in
+          let casRelaxed = Atomic.compareExchangeBool(
+            flag,
+            False,
+            True,
+            Relaxed,
+            l2.io
+          ) in
+          let l3 = Atomic.loadBool(alias, Relaxed, casRelaxed.io) in
+          {
+            result = expectAll([
+              expectFalse(l0.value),
+              expectTrue(l1.value),
+              expectFalse(casMiss.ok),
+              expectTrue(casMiss.current),
+              expectTrue(casHit.ok),
+              expectTrue(casHit.current),
+              expectFalse(l2.value),
+              expectTrue(casRelaxed.ok),
+              expectFalse(casRelaxed.current),
+              expectTrue(l3.value)
+            ]),
+            io = l3.io
+          }
+      ),
+      testIO(
+        "AtomicU64 load, store, fetchAdd, fetchSub wrapping, and compareExchange",
+        io0 =>
+          let maxU64 = u64(-1) in
+          let maxMinus2 = u64(-3) in
+          let r0 = Atomic.newU64(maxU64, io0) in
+          let counter = r0.atomic in
+          let alias = counter in
+          let l0 = Atomic.loadU64(counter, AcqRel, r0.io) in
+          let fa = Atomic.fetchAddU64(alias, u64(3), Relaxed, l0.io) in
+          let l1 = Atomic.loadU64(counter, SeqCst, fa.io) in
+          let fs = Atomic.fetchSubU64(counter, u64(5), AcqRel, l1.io) in
+          let l2 = Atomic.loadU64(alias, Relaxed, fs.io) in
+          let casMiss = Atomic.compareExchangeU64(
+            counter,
+            u64(0),
+            u64(77),
+            AcqRel,
+            l2.io
+          ) in
+          let casHit = Atomic.compareExchangeU64(
+            alias,
+            maxMinus2,
+            u64(99),
+            SeqCst,
+            casMiss.io
+          ) in
+          let l3 = Atomic.loadU64(counter, AcqRel, casHit.io) in
+          let io4 = Atomic.storeU64(counter, maxU64, SeqCst, l3.io) in
+          let l4 = Atomic.loadU64(alias, SeqCst, io4) in
+          {
+            result = expectAll([
+              expectEq(l0.value, maxU64),
+              expectEq(fa.prev, maxU64),
+              expectEq(l1.value, u64(2)),
+              expectEq(fs.prev, u64(2)),
+              expectEq(l2.value, maxMinus2),
+              expectFalse(casMiss.ok),
+              expectEq(casMiss.current, maxMinus2),
+              expectTrue(casHit.ok),
+              expectEq(casHit.current, maxMinus2),
+              expectEq(l3.value, u64(99)),
+              expectEq(l4.value, maxU64)
+            ]),
+            io = l4.io
+          }
+      ),
+      testIO(
+        "AtomicBool and AtomicU64 unrestricted sharing across actors",
+        io0 =>
+          let rb = Atomic.newBool(False, io0) in
+          let ru = Atomic.newU64(u64(10), rb.io) in
+          let done = rb.atomic in
+          let sum = ru.atomic in
+          let sp = spawn<ActorState, AddMsg>(
+            EmptyState,
+            (st, msg, aio) =>
+              let @EmptyState = st in
+              let @AddDelta(delta) = msg in
+              let fa = Atomic.fetchAddU64(sum, delta, AcqRel, aio) in
+              let aio1 = Atomic.storeBool(done, True, AcqRel, fa.io) in
+              { state = EmptyState, io = aio1 },
+            ru.io
+          ) in
+          let s1 = actorSend<AddMsg>(sp.actor, AddDelta(u64(15)), sp.io) in
+          let ok1 = match (s1.result) {
+            @Sent => True,
+            @Closed(@AddDelta(_)) => False
+          } in
+          let s2 = actorSend<AddMsg>(sp.actor, AddDelta(u64(17)), s1.io) in
+          let ok2 = match (s2.result) {
+            @Sent => True,
+            @Closed(@AddDelta(_)) => False
+          } in
+          let j = actorJoin<ActorState>(sp.join, s2.io) in
+          let @EmptyState = j.state in
+          let lf = Atomic.loadBool(done, AcqRel, j.io) in
+          let ls = Atomic.loadU64(sum, AcqRel, lf.io) in
+          {
+            result = expectAll([
+              expectTrue(ok1),
+              expectTrue(ok2),
+              expectTrue(lf.value),
+              expectEq(ls.value, u64(42))
+            ]),
+            io = ls.io
+          }
+      )
+    ]
+  )
+]
+
+export { tests }

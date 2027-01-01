@@ -707,3 +707,188 @@ ctm_val_t ctm_op_channelRecv(ctm_val_t receiver_val, ctm_val_t io) {
   ctm_val_t slots[3] = { ctm_from_ptr(&ctm_singleton_closed), receiver_val, CTM_IO };
   return ctm_alloc_record(3, slots);
 }
+
+/* Cache-line aligned atomic primitives (std:atomic) */
+
+static bool ctm_require_bool_arg(ctm_val_t v, const char* op) {
+  if (!ctm_is_bool(v)) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected Bool in %s", op);
+    ctm_trap(msg);
+  }
+  return ctm_bool_val(v);
+}
+
+static ctm_atomic_bool_t* ctm_require_atomic_bool(ctm_val_t v, const char* op) {
+  if (!ctm_is_ptr(v) || ctm_as_ptr(v)->kind != CTM_OBJ_ATOMIC_BOOL) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected AtomicBool handle in %s", op);
+    ctm_trap(msg);
+  }
+  return (ctm_atomic_bool_t*)ctm_as_ptr(v);
+}
+
+static ctm_atomic_u64_t* ctm_require_atomic_u64(ctm_val_t v, const char* op) {
+  if (!ctm_is_ptr(v) || ctm_as_ptr(v)->kind != CTM_OBJ_ATOMIC_U64) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected AtomicU64 handle in %s", op);
+    ctm_trap(msg);
+  }
+  return (ctm_atomic_u64_t*)ctm_as_ptr(v);
+}
+
+/* MemoryOrder tags (alphabetical): AcqRel = 0, Relaxed = 1, SeqCst = 2. */
+static int64_t ctm_require_memory_order_tag(ctm_val_t v, const char* op) {
+  if (ctm_is_ptr(v)) {
+    const ctm_obj_t* obj = ctm_as_ptr(v);
+    if (obj->kind == CTM_OBJ_CTOR && obj->subkind == CTM_TAG_KIND_INT && obj->size == 0U) {
+      const ctm_ctor_t* c = (const ctm_ctor_t*)obj;
+      if (c->int_tag == 0 && (c->name == NULL || strcmp(c->name, "AcqRel") == 0)) {
+        return 0;
+      }
+      if (c->int_tag == 1 && (c->name == NULL || strcmp(c->name, "Relaxed") == 0)) {
+        return 1;
+      }
+      if (c->int_tag == 2 && (c->name == NULL || strcmp(c->name, "SeqCst") == 0)) {
+        return 2;
+      }
+    }
+  }
+  char msg[128];
+  (void)snprintf(msg, sizeof(msg), "expected MemoryOrder in %s", op);
+  ctm_trap(msg);
+}
+
+static memory_order ctm_mo_load(int64_t tag) {
+  switch (tag) {
+    case 0: return memory_order_acquire;
+    case 1: return memory_order_relaxed;
+    default: return memory_order_seq_cst;
+  }
+}
+
+static memory_order ctm_mo_store(int64_t tag) {
+  switch (tag) {
+    case 0: return memory_order_release;
+    case 1: return memory_order_relaxed;
+    default: return memory_order_seq_cst;
+  }
+}
+
+static memory_order ctm_mo_rmw(int64_t tag) {
+  switch (tag) {
+    case 0: return memory_order_acq_rel;
+    case 1: return memory_order_relaxed;
+    default: return memory_order_seq_cst;
+  }
+}
+
+static memory_order ctm_mo_cas_fail(int64_t tag) {
+  switch (tag) {
+    case 0: return memory_order_acquire;
+    case 1: return memory_order_relaxed;
+    default: return memory_order_seq_cst;
+  }
+}
+
+ctm_val_t ctm_op_atomicBoolNew(ctm_val_t init, ctm_val_t io) {
+  bool b = ctm_require_bool_arg(init, "std:atomicBoolNew");
+  ctm_conc_require_io(io, "std:atomicBoolNew");
+  ctm_atomic_bool_t* cell = (ctm_atomic_bool_t*)ctm_alloc_obj_aligned(
+      64U, sizeof(ctm_atomic_bool_t), CTM_OBJ_ATOMIC_BOOL, 0, 0, 0);
+  atomic_init(&cell->val, b);
+  ctm_val_t slots[2] = { ctm_from_ptr(cell), CTM_IO };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_atomicBoolLoad(ctm_val_t atomic, ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_bool_t* cell = ctm_require_atomic_bool(atomic, "std:atomicBoolLoad");
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicBoolLoad");
+  ctm_conc_require_io(io, "std:atomicBoolLoad");
+  bool val = atomic_load_explicit(&cell->val, ctm_mo_load(mo_tag));
+  ctm_val_t slots[2] = { ctm_make_bool(val), CTM_IO };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_atomicBoolStore(ctm_val_t atomic, ctm_val_t value, ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_bool_t* cell = ctm_require_atomic_bool(atomic, "std:atomicBoolStore");
+  bool b = ctm_require_bool_arg(value, "std:atomicBoolStore");
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicBoolStore");
+  ctm_conc_require_io(io, "std:atomicBoolStore");
+  atomic_store_explicit(&cell->val, b, ctm_mo_store(mo_tag));
+  return CTM_IO;
+}
+
+ctm_val_t ctm_op_atomicBoolCompareExchange(ctm_val_t atomic, ctm_val_t expected, ctm_val_t desired,
+                                           ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_bool_t* cell = ctm_require_atomic_bool(atomic, "std:atomicBoolCompareExchange");
+  bool exp = ctm_require_bool_arg(expected, "std:atomicBoolCompareExchange");
+  bool des = ctm_require_bool_arg(desired, "std:atomicBoolCompareExchange");
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicBoolCompareExchange");
+  ctm_conc_require_io(io, "std:atomicBoolCompareExchange");
+  bool ok = atomic_compare_exchange_strong_explicit(
+      &cell->val, &exp, des, ctm_mo_rmw(mo_tag), ctm_mo_cas_fail(mo_tag));
+  ctm_val_t slots[3] = { ctm_make_bool(ok), ctm_make_bool(exp), CTM_IO };
+  return ctm_alloc_record(3, slots);
+}
+
+ctm_val_t ctm_op_atomicU64New(ctm_val_t init, ctm_val_t io) {
+  uint64_t v = ctm_int_to_u64_mod(init);
+  ctm_conc_require_io(io, "std:atomicU64New");
+  ctm_atomic_u64_t* cell = (ctm_atomic_u64_t*)ctm_alloc_obj_aligned(
+      64U, sizeof(ctm_atomic_u64_t), CTM_OBJ_ATOMIC_U64, 0, 0, 0);
+  atomic_init(&cell->val, v);
+  ctm_val_t slots[2] = { ctm_from_ptr(cell), CTM_IO };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_atomicU64Load(ctm_val_t atomic, ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_u64_t* cell = ctm_require_atomic_u64(atomic, "std:atomicU64Load");
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicU64Load");
+  ctm_conc_require_io(io, "std:atomicU64Load");
+  uint64_t val = atomic_load_explicit(&cell->val, ctm_mo_load(mo_tag));
+  ctm_val_t slots[2] = { ctm_int_from_u64(val), CTM_IO };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_atomicU64Store(ctm_val_t atomic, ctm_val_t value, ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_u64_t* cell = ctm_require_atomic_u64(atomic, "std:atomicU64Store");
+  uint64_t v = ctm_int_to_u64_mod(value);
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicU64Store");
+  ctm_conc_require_io(io, "std:atomicU64Store");
+  atomic_store_explicit(&cell->val, v, ctm_mo_store(mo_tag));
+  return CTM_IO;
+}
+
+ctm_val_t ctm_op_atomicU64FetchAdd(ctm_val_t atomic, ctm_val_t delta, ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_u64_t* cell = ctm_require_atomic_u64(atomic, "std:atomicU64FetchAdd");
+  uint64_t d = ctm_int_to_u64_mod(delta);
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicU64FetchAdd");
+  ctm_conc_require_io(io, "std:atomicU64FetchAdd");
+  uint64_t prev = atomic_fetch_add_explicit(&cell->val, d, ctm_mo_rmw(mo_tag));
+  ctm_val_t slots[2] = { ctm_int_from_u64(prev), CTM_IO };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_atomicU64FetchSub(ctm_val_t atomic, ctm_val_t delta, ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_u64_t* cell = ctm_require_atomic_u64(atomic, "std:atomicU64FetchSub");
+  uint64_t d = ctm_int_to_u64_mod(delta);
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicU64FetchSub");
+  ctm_conc_require_io(io, "std:atomicU64FetchSub");
+  uint64_t prev = atomic_fetch_sub_explicit(&cell->val, d, ctm_mo_rmw(mo_tag));
+  ctm_val_t slots[2] = { ctm_int_from_u64(prev), CTM_IO };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_atomicU64CompareExchange(ctm_val_t atomic, ctm_val_t expected, ctm_val_t desired,
+                                          ctm_val_t order, ctm_val_t io) {
+  ctm_atomic_u64_t* cell = ctm_require_atomic_u64(atomic, "std:atomicU64CompareExchange");
+  uint64_t exp = ctm_int_to_u64_mod(expected);
+  uint64_t des = ctm_int_to_u64_mod(desired);
+  int64_t mo_tag = ctm_require_memory_order_tag(order, "std:atomicU64CompareExchange");
+  ctm_conc_require_io(io, "std:atomicU64CompareExchange");
+  bool ok = atomic_compare_exchange_strong_explicit(
+      &cell->val, &exp, des, ctm_mo_rmw(mo_tag), ctm_mo_cas_fail(mo_tag));
+  ctm_val_t slots[3] = { ctm_make_bool(ok), ctm_int_from_u64(exp), CTM_IO };
+  return ctm_alloc_record(3, slots);
+}

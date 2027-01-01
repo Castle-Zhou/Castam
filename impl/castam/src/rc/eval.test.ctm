@@ -108,8 +108,7 @@ runLoweredVirtual: (CirProgram, List(String), List(String)) ->
 runLoweredVirtual = (prog, cliArgs, stdinLines) =>
   let rcProg = lowerToCirRc(prog) in
   let @Ok(_) = validateCirRc(rcProg)
-    else! @Err(errs) =>
-      Err("validateCirRc failed: " + show(map(errs, show))) in
+    else! @Err(errs) => Err("validateCirRc failed: " + show(map(errs, show))) in
   match (evalProgramRcVirtual(rcProg, emptyVirtualIo(cliArgs, stdinLines))) {
     @Ok(res) => Ok(res),
     @Err(err) => Err("evalProgramRcVirtual failed: " + show(err))
@@ -141,7 +140,11 @@ mkMapIncFn = {
         ctorName = Some("Nil"),
         uniqueId = None,
         binders = [],
-        body = BLet(mkParam(1, "empty", TyChoice(None)), nilExpr, BReturn(AVar(1)))
+        body = BLet(
+          mkParam(1, "empty", TyChoice(None)),
+          nilExpr,
+          BReturn(AVar(1))
+        )
       },
       {
         tag = IntTag(0),
@@ -240,19 +243,28 @@ tests = [
             retType = TyString,
             body = BLet(
               mkParam(0, "s0", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("a")), ALit(LitString("-"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("a")), ALit(LitString("-"))]
+              ),
               BLet(
                 mkParam(1, "f1", TyFn),
                 EMakeClosure("join3", [AVar(0)]),
                 BLet(
                   mkParam(2, "s1", TyString),
-                  EOracleCall("std:concatString", [ALit(LitString("b")), ALit(LitString("-"))]),
+                  EOracleCall(
+                    "std:concatString",
+                    [ALit(LitString("b")), ALit(LitString("-"))]
+                  ),
                   BLet(
                     mkParam(3, "f2", TyFn),
                     ECallIndirect(AVar(1), [AVar(2)]),
                     BLet(
                       mkParam(4, "s2", TyString),
-                      EOracleCall("std:concatString", [ALit(LitString("c")), ALit(LitString("!"))]),
+                      EOracleCall(
+                        "std:concatString",
+                        [ALit(LitString("c")), ALit(LitString("!"))]
+                      ),
                       BTailCallIndirect(AVar(3), [AVar(4)])
                     )
                   )
@@ -344,7 +356,12 @@ tests = [
             body = BTailCallDirect("isEven", [ALit(LitInt(10))])
           } in
           expectLoweredOk(
-            mkCirProg([isEvenFn, isOddFn, mainFn], [], Some("main"), Some(EntryZero)),
+            mkCirProg(
+              [isEvenFn, isOddFn, mainFn],
+              [],
+              Some("main"),
+              Some(EntryZero)
+            ),
             "True"
           )
       ),
@@ -358,10 +375,16 @@ tests = [
             retType = TyString,
             body = BLet(
               mkParam(0, "sep", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("x")), ALit(LitString("-"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("x")), ALit(LitString("-"))]
+              ),
               BLet(
                 mkParam(1, "initAcc", TyString),
-                EOracleCall("std:concatString", [ALit(LitString("")), ALit(LitString(""))]),
+                EOracleCall(
+                  "std:concatString",
+                  [ALit(LitString("")), ALit(LitString(""))]
+                ),
                 BJoinDecl(
                   0,
                   True,
@@ -386,10 +409,16 @@ tests = [
                           binders = [],
                           body = BLet(
                             mkIntParam(5, "nextI"),
-                            EOracleCall("std:addInt", [AVar(2), ALit(LitInt(-1))]),
+                            EOracleCall(
+                              "std:addInt",
+                              [AVar(2), ALit(LitInt(-1))]
+                            ),
                             BLet(
                               mkParam(6, "nextAcc", TyString),
-                              EOracleCall("std:concatString", [AVar(3), AVar(0)]),
+                              EOracleCall(
+                                "std:concatString",
+                                [AVar(3), AVar(0)]
+                              ),
                               BJump(0, [AVar(5), AVar(6)])
                             )
                           )
@@ -455,7 +484,9 @@ tests = [
                                         tag = IntTag(2),
                                         ctorName = Some("Line"),
                                         uniqueId = None,
-                                        binders = [mkParam(11, "txt", TyString)],
+                                        binders = [
+                                          mkParam(11, "txt", TyString)
+                                        ],
                                         body = BLet(
                                           mkParam(12, "pr", TyRecord(None)),
                                           EOracleCall(
@@ -469,7 +500,11 @@ tests = [
                                               mkParam(14, "ex", TyUnknown),
                                               EOracleCall(
                                                 "std:osExitWithCode",
-                                                [AVar(2), ALit(LitInt(7)), AVar(13)]
+                                                [
+                                                  AVar(2),
+                                                  ALit(LitInt(7)),
+                                                  AVar(13)
+                                                ]
                                               ),
                                               BReturn(AVar(14))
                                             )
@@ -527,13 +562,19 @@ tests = [
             retType = TyRecord(None),
             body = BLet(
               mkIntParam(0, "bigPos"),
-              EOracleCall("std:addInt", [ALit(LitInt(SmallIntMax)), ALit(LitInt(1))]),
+              EOracleCall(
+                "std:addInt",
+                [ALit(LitInt(SmallIntMax)), ALit(LitInt(1))]
+              ),
               BLet(
                 mkIntParam(1, "bigPos2"),
                 EOracleCall("std:mulInt", [AVar(0), ALit(LitInt(2))]),
                 BLet(
                   mkIntParam(2, "bigNeg"),
-                  EOracleCall("std:addInt", [ALit(LitInt(SmallIntMin)), ALit(LitInt(-1))]),
+                  EOracleCall(
+                    "std:addInt",
+                    [ALit(LitInt(SmallIntMin)), ALit(LitInt(-1))]
+                  ),
                   BLet(
                     mkIntParam(3, "sum"),
                     EOracleCall("std:addInt", [AVar(1), AVar(2)]),
@@ -622,7 +663,10 @@ tests = [
                             binders = [mkParam(3, "p0", TyNatPrim)],
                             body = BLet(
                               mkParam(4, "doubled", TyNatPrim),
-                              EOracleCall("std:plus", [AVar(3), ALit(LitNat(10))]),
+                              EOracleCall(
+                                "std:plus",
+                                [AVar(3), ALit(LitNat(10))]
+                              ),
                               BReturn(AVar(4))
                             )
                           }
@@ -680,7 +724,12 @@ tests = [
           } in
           match (
             runLoweredVirtual(
-              mkCirProg([mkMapIncFn, mainFn], [], Some("main"), Some(EntryZero)),
+              mkCirProg(
+                [mkMapIncFn, mainFn],
+                [],
+                Some("main"),
+                Some(EntryZero)
+              ),
               [],
               []
             )
@@ -728,7 +777,10 @@ tests = [
             retType = TyRecord(None),
             body = BLet(
               mkParam(0, "lbl", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("k")), ALit(LitString("1"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("k")), ALit(LitString("1"))]
+              ),
               BLet(
                 mkParam(1, "rec0", TyRecord(None)),
                 EMakeRecord([ALit(LitInt(41)), AVar(0)]),
@@ -785,7 +837,12 @@ tests = [
           } in
           match (
             runLoweredVirtual(
-              mkCirProg([mkMapIncFn, mainFn], [], Some("main"), Some(EntryZero)),
+              mkCirProg(
+                [mkMapIncFn, mainFn],
+                [],
+                Some("main"),
+                Some(EntryZero)
+              ),
               [],
               []
             )
@@ -843,7 +900,10 @@ tests = [
             retType = TyChoice(None),
             body = BLet(
               mkParam(0, "s", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("hi")), ALit(LitString("!"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("hi")), ALit(LitString("!"))]
+              ),
               BLet(
                 mkParam(1, "inner", TyRecord(None)),
                 EMakeRecord([AVar(0), ALit(LitInt(9))]),
@@ -885,7 +945,10 @@ tests = [
           let mixFn: CirFn = {
             id = "mix",
             name = Some("mix"),
-            params = [mkParam(0, "borrowedStr", TyString), mkParam(1, "ownedStr", TyString)],
+            params = [
+              mkParam(0, "borrowedStr", TyString),
+              mkParam(1, "ownedStr", TyString)
+            ],
             retType = TyRecord(None),
             body = BLet(
               mkParam(2, "len", TyNatPrim),
@@ -911,13 +974,19 @@ tests = [
             retType = TyRecord(None),
             body = BLet(
               mkParam(0, "s", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("ab")), ALit(LitString("cd"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("ab")), ALit(LitString("cd"))]
+              ),
               BLet(
                 mkParam(1, "m", TyRecord(None)),
                 ECallDirect("mix", [AVar(0), AVar(0)]),
                 BLet(
                   mkParam(2, "tag", TyString),
-                  EOracleCall("std:concatString", [ALit(LitString("o")), ALit(LitString("k"))]),
+                  EOracleCall(
+                    "std:concatString",
+                    [ALit(LitString("o")), ALit(LitString("k"))]
+                  ),
                   BLet(
                     mkParam(3, "f", TyFn),
                     EMakeClosure("selfTarget", [AVar(2)]),
@@ -936,7 +1005,12 @@ tests = [
             )
           } in
           expectLoweredOk(
-            mkCirProg([mixFn, selfFn, mainFn], [], Some("main"), Some(EntryZero)),
+            mkCirProg(
+              [mixFn, selfFn, mainFn],
+              [],
+              Some("main"),
+              Some(EntryZero)
+            ),
             "{{4, \"abcd\"}, \"ok\"}"
           )
       ),
@@ -961,7 +1035,10 @@ tests = [
             retType = TyString,
             body = BLet(
               mkParam(0, "a", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("he")), ALit(LitString("llo"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("he")), ALit(LitString("llo"))]
+              ),
               BLet(
                 mkParam(1, "f1", TyFn),
                 EMakeClosure("addPair", [AVar(0)]),
@@ -970,7 +1047,10 @@ tests = [
                   ECallIndirect(AVar(1), []),
                   BLet(
                     mkParam(3, "b", TyString),
-                    EOracleCall("std:concatString", [ALit(LitString("!")), ALit(LitString("!"))]),
+                    EOracleCall(
+                      "std:concatString",
+                      [ALit(LitString("!")), ALit(LitString("!"))]
+                    ),
                     BTailCallIndirect(AVar(2), [AVar(3)])
                   )
                 )
@@ -992,13 +1072,22 @@ tests = [
             retType = TyRecord(None),
             body = BLet(
               mkParam(0, "s0", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("e")), ALit(LitString("0"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("e")), ALit(LitString("0"))]
+              ),
               BLet(
                 mkParam(1, "s1", TyString),
-                EOracleCall("std:concatString", [ALit(LitString("e")), ALit(LitString("1"))]),
+                EOracleCall(
+                  "std:concatString",
+                  [ALit(LitString("e")), ALit(LitString("1"))]
+                ),
                 BLet(
                   mkParam(2, "s2", TyString),
-                  EOracleCall("std:concatString", [ALit(LitString("e")), ALit(LitString("2"))]),
+                  EOracleCall(
+                    "std:concatString",
+                    [ALit(LitString("e")), ALit(LitString("2"))]
+                  ),
                   BLet(
                     mkParam(15, "c2", TyChoice(None)),
                     EMakeCtor(IntTag(1), Some("Some"), None, [AVar(2)]),
@@ -1019,7 +1108,10 @@ tests = [
                               EOracleCall("std:arrayFromVect", [AVar(6)]),
                               BLet(
                                 mkParam(8, "elem1", TyString),
-                                EOracleCall("std:arrayAt", [AVar(7), ALit(LitFin(1))]),
+                                EOracleCall(
+                                  "std:arrayAt",
+                                  [AVar(7), ALit(LitFin(1))]
+                                ),
                                 BLet(
                                   mkParam(9, "newElem", TyString),
                                   EOracleCall(
@@ -1050,12 +1142,25 @@ tests = [
                                             tag = IntTag(1),
                                             ctorName = Some("Some"),
                                             uniqueId = None,
-                                            binders = [mkParam(12, "sl", TyArray)],
+                                            binders = [
+                                              mkParam(12, "sl", TyArray)
+                                            ],
                                             body = BLet(
-                                              mkParam(13, "backVect", TyChoice(None)),
-                                              EOracleCall("std:arrayToVect", [AVar(12)]),
+                                              mkParam(
+                                                13,
+                                                "backVect",
+                                                TyChoice(None)
+                                              ),
+                                              EOracleCall(
+                                                "std:arrayToVect",
+                                                [AVar(12)]
+                                              ),
                                               BLet(
-                                                mkParam(14, "out", TyRecord(None)),
+                                                mkParam(
+                                                  14,
+                                                  "out",
+                                                  TyRecord(None)
+                                                ),
                                                 EMakeRecord([
                                                   AVar(8),
                                                   AVar(7),
@@ -1132,10 +1237,7 @@ tests = [
               )
             )
           } in
-          let gDecl: CirGlobalInit = {
-            id = "g",
-            initFnId = "init_g"
-          } in
+          let gDecl: CirGlobalInit = { id = "g", initFnId = "init_g" } in
           match (
             runLoweredVirtual(
               mkCirProg(
@@ -1167,7 +1269,10 @@ tests = [
             retType = TyString,
             body = BLet(
               mkParam(0, "s", TyString),
-              EOracleCall("std:concatString", [ALit(LitString("b")), ALit(LitString("0"))]),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("b")), ALit(LitString("0"))]
+              ),
               BReturn(AVar(0))
             )
           } in
@@ -1181,7 +1286,10 @@ tests = [
               EGlobalGet("base"),
               BLet(
                 mkParam(1, "shared", TyString),
-                EOracleCall("std:concatString", [ALit(LitString("d")), ALit(LitString("1"))]),
+                EOracleCall(
+                  "std:concatString",
+                  [ALit(LitString("d")), ALit(LitString("1"))]
+                ),
                 BLet(
                   mkParam(2, "rec", TyRecord(None)),
                   EMakeRecord([AVar(0), AVar(1), AVar(1)]),
@@ -1544,11 +1652,19 @@ tests = [
             )
           } in
           let r1 = evalProgramRcVirtual(
-            mkRcProg([ignoreBorrowedFn, directCallMain], Some("main"), Some(EntryZero)),
+            mkRcProg(
+              [ignoreBorrowedFn, directCallMain],
+              Some("main"),
+              Some(EntryZero)
+            ),
             emptyVirtualIo([], [])
           ) in
           let r2 = evalProgramRcVirtual(
-            mkRcProg([ignoreBorrowedFn, tailCallMain], Some("main"), Some(EntryZero)),
+            mkRcProg(
+              [ignoreBorrowedFn, tailCallMain],
+              Some("main"),
+              Some(EntryZero)
+            ),
             emptyVirtualIo([], [])
           ) in
           expectAll([
@@ -1557,7 +1673,10 @@ tests = [
                 expectAll([expectEq(id, 1), expectEq(op, "call-direct")]),
               @Err(e) => expectEq(show(e), "UseAfterFree(1, call-direct)"),
               @Ok(r) =>
-                expectEq("Ok(" + r.formatted + ")", "UseAfterFree(1, call-direct)")
+                expectEq(
+                  "Ok(" + r.formatted + ")",
+                  "UseAfterFree(1, call-direct)"
+                )
             },
             match (r2) {
               @Err(@UseAfterFree(id, op)) =>
@@ -1683,10 +1802,7 @@ tests = [
                           EOracleCall("std:mutArrayDispose", [AVar(6)]),
                           BLet(
                             mkParam(8, "joined", TyString),
-                            EOracleCall(
-                              "std:concatString",
-                              [AVar(2), AVar(3)]
-                            ),
+                            EOracleCall("std:concatString", [AVar(2), AVar(3)]),
                             BReturn(AVar(8))
                           )
                         )
@@ -1841,7 +1957,10 @@ tests = [
                     ),
                     BLet(
                       mkParam(5, "m0", TyUnknown),
-                      EOracleCall("std:mutArrayNew", [ALit(LitNat(1)), AVar(4)]),
+                      EOracleCall(
+                        "std:mutArrayNew",
+                        [ALit(LitNat(1)), AVar(4)]
+                      ),
                       BLet(
                         mkParam(6, "cb", TyFn),
                         EMakeClosure("ioCb", []),
@@ -1956,10 +2075,7 @@ tests = [
                   EMakeClosure("simdViewCb", []),
                   BLet(
                     mkParam(3, "vr", TyRecord(None)),
-                    EOracleCall(
-                      "std:mutArrayWithReadView",
-                      [AVar(1), AVar(2)]
-                    ),
+                    EOracleCall("std:mutArrayWithReadView", [AVar(1), AVar(2)]),
                     BLet(
                       mkParam(4, "bits", TyInt),
                       EProj(AVar(3), 0, Some("result")),
@@ -1988,6 +2104,95 @@ tests = [
             @Ok(res) =>
               expectAll([
                 expectEq(res.formatted, "65533"),
+                expectEq(res.stats.finalLive, 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "lowered RC program with std:atomicBool and std:atomicU64 has zero leaks",
+        () =>
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w0", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "st", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "mo", TyChoice(None)),
+                    EMakeCtor(IntTag(0), Some("AcqRel"), None, []),
+                    BLet(
+                      mkParam(5, "r0", TyRecord(None)),
+                      EOracleCall(
+                        "std:atomicU64New",
+                        [ALit(LitInt(10)), AVar(3)]
+                      ),
+                      BLet(
+                        mkParam(6, "au", TyUnknown),
+                        EProj(AVar(5), 0, Some("atomic")),
+                        BLet(
+                          mkParam(7, "io1", TyUnknown),
+                          EProj(AVar(5), 1, Some("io")),
+                          BLet(
+                            mkParam(8, "r1", TyRecord(None)),
+                            EOracleCall(
+                              "std:atomicU64FetchAdd",
+                              [AVar(6), ALit(LitInt(32)), AVar(4), AVar(7)]
+                            ),
+                            BLet(
+                              mkParam(9, "io2", TyUnknown),
+                              EProj(AVar(8), 1, Some("io")),
+                              BLet(
+                                mkParam(10, "r2", TyRecord(None)),
+                                EOracleCall(
+                                  "std:atomicU64Load",
+                                  [AVar(6), AVar(4), AVar(9)]
+                                ),
+                                BLet(
+                                  mkParam(11, "val", TyInt),
+                                  EProj(AVar(10), 0, Some("value")),
+                                  BLet(
+                                    mkParam(12, "io3", TyUnknown),
+                                    EProj(AVar(10), 1, Some("io")),
+                                    BLet(
+                                      mkParam(13, "wDone", TyUnknown),
+                                      EOracleCall(
+                                        "std:osExitWithCode",
+                                        [AVar(2), AVar(11), AVar(12)]
+                                      ),
+                                      BReturn(AVar(13))
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg([mainFn], [], Some("main"), Some(EntryOSWorld)),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.io.exitCode, Some(42)),
                 expectEq(res.stats.finalLive, 0)
               ]),
             @Err(msg) => expectEq(msg, "Ok")

@@ -6,7 +6,8 @@
   testIO,
   expectEq,
   expectTrue,
-  expectAll
+  expectAll,
+  fail
 } = import("std:test")
 Floats = import("std:float")
 Maps = import("std:map")
@@ -72,35 +73,13 @@ mkCharList: List(Char) -> CirVal
 mkCharList = cs => listToCirVal(map(cs, c => VChar(c)))
 
 withEnv: (VirtualIoState, String, String) -> VirtualIoState
-withEnv = (io, k, v) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = Maps.insert(io.envVars, k, v),
-  currentTimeMs = io.currentTimeMs,
-  nextRandom = io.nextRandom,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
-}
+withEnv = (io, k, v) => { ...io, envVars = Maps.insert(io.envVars, k, v) }
 
 withTimeAndRand: (VirtualIoState, Int, Int) -> VirtualIoState
 withTimeAndRand = (io, timeMs, randSeed) => {
-  args = io.args,
-  stdinLines = io.stdinLines,
-  stdout = io.stdout,
-  stderr = io.stderr,
-  exitCode = io.exitCode,
-  envVars = io.envVars,
+  ...io,
   currentTimeMs = timeMs,
-  nextRandom = randSeed,
-  nextHandleId = io.nextHandleId,
-  closedHandles = io.closedHandles,
-  virtualReaders = io.virtualReaders,
-  virtualWriters = io.virtualWriters
+  nextRandom = randSeed
 }
 
 realOutcomeLabel: Result(CirVal, EvalError) -> String
@@ -118,7 +97,7 @@ tests = [
         () =>
           expectAll([
             expectEq(natToInt(length(pureOracleIds)), 356),
-            expectEq(natToInt(length(effectOracleIds)), 39),
+            expectEq(natToInt(length(effectOracleIds)), 49),
             expectEq(natToInt(length(concurrencyOracleIds)), 7),
             expectTrue(isPureOracle("std:addInt")),
             expectTrue(isPureOracle("std:bitAndUInt64")),
@@ -320,7 +299,11 @@ tests = [
             expectPureOk("std:sarInt8", [VInt(-128), VInt(1)], "-64"),
             expectPureOk("std:sarInt8", [VInt(-128), VInt(8)], "-1"),
             expectPureOk("std:sarInt8", [VInt(127), VInt(100)], "0"),
-            expectPureOk("std:sarInt64", [VInt(-9223372036854775808), VInt(64)], "-1"),
+            expectPureOk(
+              "std:sarInt64",
+              [VInt(-9223372036854775808), VInt(64)],
+              "-1"
+            ),
             expectPureOk("std:rotlUInt8", [VInt(129), VInt(1)], "3"),
             expectPureOk("std:rotrUInt8", [VInt(129), VInt(1)], "192"),
             expectPureOk("std:popcountInt8", [VInt(-1)], "8"),
@@ -916,6 +899,183 @@ tests = [
             expectPureOk("std:vec4i32LaneAt", [ivAdd, VFin(0)], "-2147483648"),
             expectPureOk("std:vec4u32LaneAt", [uvAdd, VFin(0)], "0")
           ])
+      ),
+      test(
+        "atomic effect oracles in virtual IO mode",
+        () =>
+          let moAcqRel = VCtor(IntTag(0), Some("AcqRel"), None, []) in
+          let moRelaxed = VCtor(IntTag(1), Some("Relaxed"), None, []) in
+          let moSeqCst = VCtor(IntTag(2), Some("SeqCst"), None, []) in
+          let moBad = VCtor(IntTag(9), Some("Bad"), None, []) in
+          let io0 = emptyVirtualIo([], []) in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[ab, _]), io1)
+          ) = evalEffectOracleVirtual(
+            "std:atomicBoolNew",
+            [VBool(False), VHandle(HIO)],
+            io0
+          )
+            else! _ => fail("atomicBoolNew failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[b0, _]), io2)
+          ) = evalEffectOracleVirtual(
+            "std:atomicBoolLoad",
+            [ab, moRelaxed, VHandle(HIO)],
+            io1
+          )
+            else! _ => fail("atomicBoolLoad failed") in
+          let @Ok(@MkVirtualOracleRes(sio, io3)) = evalEffectOracleVirtual(
+            "std:atomicBoolStore",
+            [ab, VBool(True), moAcqRel, VHandle(HIO)],
+            io2
+          )
+            else! _ => fail("atomicBoolStore failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[cmOk, cmCur, _]), io4)
+          ) = evalEffectOracleVirtual(
+            "std:atomicBoolCompareExchange",
+            [ab, VBool(False), VBool(False), moAcqRel, sio],
+            io3
+          )
+            else! _ => fail("atomicBoolCompareExchange miss failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[chOk, chCur, _]), io5)
+          ) = evalEffectOracleVirtual(
+            "std:atomicBoolCompareExchange",
+            [ab, VBool(True), VBool(False), moSeqCst, VHandle(HIO)],
+            io4
+          )
+            else! _ => fail("atomicBoolCompareExchange hit failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[au, _]), io6)
+          ) = evalEffectOracleVirtual(
+            "std:atomicU64New",
+            [VInt(-1), VHandle(HIO)],
+            io5
+          )
+            else! _ => fail("atomicU64New failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[faPrev, _]), io7)
+          ) = evalEffectOracleVirtual(
+            "std:atomicU64FetchAdd",
+            [au, VInt(3), moRelaxed, VHandle(HIO)],
+            io6
+          )
+            else! _ => fail("atomicU64FetchAdd failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[fsPrev, _]), io8)
+          ) = evalEffectOracleVirtual(
+            "std:atomicU64FetchSub",
+            [au, VInt(5), moAcqRel, VHandle(HIO)],
+            io7
+          )
+            else! _ => fail("atomicU64FetchSub failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[uCur, _]), io9)
+          ) = evalEffectOracleVirtual(
+            "std:atomicU64Load",
+            [au, moSeqCst, VHandle(HIO)],
+            io8
+          )
+            else! _ => fail("atomicU64Load failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[ucOk, ucCur, _]), io10)
+          ) = evalEffectOracleVirtual(
+            "std:atomicU64CompareExchange",
+            [au, VInt(-3), VInt(99), moSeqCst, VHandle(HIO)],
+            io9
+          )
+            else! _ => fail("atomicU64CompareExchange failed") in
+          let @Ok(@MkVirtualOracleRes(_, io11)) = evalEffectOracleVirtual(
+            "std:atomicU64Store",
+            [au, VInt(42), moAcqRel, VHandle(HIO)],
+            io10
+          )
+            else! _ => fail("atomicU64Store failed") in
+          let @Ok(
+            @MkVirtualOracleRes(@VRecord(@[uFinal, _]), io12)
+          ) = evalEffectOracleVirtual(
+            "std:atomicU64Load",
+            [au, moAcqRel, VHandle(HIO)],
+            io11
+          )
+            else! _ => fail("atomicU64Load final failed") in
+          let badOrder = evalEffectOracleVirtual(
+            "std:atomicBoolLoad",
+            [ab, moBad, VHandle(HIO)],
+            io12
+          ) in
+          expectAll([
+            expectTrue(isEffectOracle("std:atomicBoolNew")),
+            expectTrue(isEffectOracle("std:atomicU64CompareExchange")),
+            expectEq(show(b0), "False"),
+            expectEq(show(cmOk), "False"),
+            expectEq(show(cmCur), "True"),
+            expectEq(show(chOk), "True"),
+            expectEq(show(chCur), "True"),
+            expectEq(show(faPrev), "18446744073709551615"),
+            expectEq(show(fsPrev), "2"),
+            expectEq(show(uCur), "18446744073709551613"),
+            expectEq(show(ucOk), "True"),
+            expectEq(show(ucCur), "18446744073709551613"),
+            expectEq(show(uFinal), "42"),
+            expectTrue(
+              match (badOrder) {
+                @Err(_) => True,
+                @Ok(_) => False
+              }
+            )
+          ])
+      ),
+      testIO(
+        "atomic effect oracles in real IO mode",
+        io0 =>
+          let moAcqRel = VCtor(IntTag(0), Some("AcqRel"), None, []) in
+          let moSeqCst = VCtor(IntTag(2), Some("SeqCst"), None, []) in
+          let st0 = makeRealIoState(io0, []) in
+          let @MkRealOracleRes(r0, st1) = evalEffectOracleReal(
+            "std:atomicBoolNew",
+            [VBool(True), VHandle(HIO)],
+            st0
+          ) in
+          let @MkRealOracleRes(r1, st2) = evalEffectOracleReal(
+            "std:atomicU64New",
+            [VInt(100), VHandle(HIO)],
+            st1
+          ) in
+          match (r0, r1) {
+            (@Ok(@VRecord(@[ab, _])), @Ok(@VRecord(@[au, _]))) =>
+              let @MkRealOracleRes(r2, st3) = evalEffectOracleReal(
+                "std:atomicBoolCompareExchange",
+                [ab, VBool(True), VBool(False), moAcqRel, VHandle(HIO)],
+                st2
+              ) in
+              let @MkRealOracleRes(r3, st4) = evalEffectOracleReal(
+                "std:atomicU64FetchAdd",
+                [au, VInt(23), moSeqCst, VHandle(HIO)],
+                st3
+              ) in
+              let @MkRealOracleRes(r4, st5) = evalEffectOracleReal(
+                "std:atomicU64Load",
+                [au, moAcqRel, VHandle(HIO)],
+                st4
+              ) in
+              let ioEnd = unwrapRealIo(st5) in
+              {
+                result = expectAll([
+                  expectEq(
+                    realOutcomeLabel(r2),
+                    "Ok({True, True, <handle IO>})"
+                  ),
+                  expectEq(realOutcomeLabel(r3), "Ok({100, <handle IO>})"),
+                  expectEq(realOutcomeLabel(r4), "Ok({123, <handle IO>})")
+                ]),
+                io = ioEnd
+              },
+            _ =>
+              let ioEnd = unwrapRealIo(st2) in
+              { result = fail("real atomicNew failed"), io = ioEnd }
+          }
       )
     ]
   )
