@@ -1,0 +1,526 @@
+// Single-core HPC benchmark exercising bitset sieve, in-place MutArray with
+// scoped read views, 128-bit portable SIMD, and flat open-addressing containers.
+
+@{ u32And, u32Ctz, u8Or, natToFin } = import("std:bits")
+@{ floatRound = round } = import("std:float")
+@{ parseInt = parse } = import("std:int")
+@{ arrAt = at } = import("std:array")
+@{
+  MutArray,
+  ReadSlice,
+  maNew = new,
+  maFreeze = freeze,
+  maDispose = dispose,
+  maGet = get,
+  maSet = set,
+  maSwap = swap,
+  withReadView,
+  readAt,
+  prefetchRead
+} = import("std:mut-array")
+@{
+  Vec4f32,
+  vec4f32Splat,
+  vec4f32From4,
+  vec4f32Fma,
+  vec4f32ReduceAdd,
+  vec16u8Splat,
+  vec16u8LoadRead,
+  vec16u8CmpEq,
+  mask16ToBitmask
+} = import("std:simd")
+@{
+  MutBitSet,
+  bsNewMut = newMut,
+  bsSetMut = setMut,
+  bsClearMut = clearMut,
+  bsTestMut = testMut,
+  bsCountMut = countMut,
+  bsFreeze = freeze,
+  bsToList = toList
+} = import("std:bitset")
+@{
+  MutVec,
+  mvNew = new,
+  mvPush = push,
+  mvGet = get,
+  mvDispose = dispose
+} = import("std:mut-vec")
+@{
+  FlatHashMap,
+  fhmNew = new,
+  fhmInsert = insert,
+  fhmGet = get,
+  fhmRemove = remove,
+  fhmLen = len,
+  fhmDispose = dispose
+} = import("std:flat-hash-map")
+
+BitSetStats = { primeCount: Int, first20Sum: Int }
+
+MutArrayStats = { checksum: Int, firstElem: Int, lastElem: Int }
+
+SimdStats = { dotScaled: Int, matchCount: Int, matchPosSum: Int }
+
+HashMapStats = { finalLen: Int, foundCount: Int, valueChecksum: Int }
+
+BenchSummary = {
+  bitset: BitSetStats,
+  mutArray: MutArrayStats,
+  simd: SimdStats,
+  hashMap: HashMapStats
+}
+
+IntBox = choice { MkIntBox(Int) }
+
+PairBox = choice { MkPairBox(count: Int, posSum: Int) }
+
+u8: Int -> UInt8
+u8 = n => cast<Int, UInt8>(n)
+
+u32: Int -> UInt32
+u32 = n => cast<Int, UInt32>(n)
+
+u32ToInt: UInt32 -> Int
+u32ToInt = x => cast<UInt32, Int>(x)
+
+f32: Float -> Float32
+f32 = x => cast<Float, Float32>(x)
+
+f32ToFloat: Float32 -> Float
+f32ToFloat = x => cast<Float32, Float>(x)
+
+// std:bitset Eratosthenes sieve
+
+fillCandidates: (MutBitSet, Int, Int) -> MutBitSet
+fillCandidates <- (bs, idx, limit) =>
+  if idx >= limit then
+    bs
+  else
+    fillCandidates(bsSetMut(bs, intMeasure(idx)), idx + 1, limit)
+
+clearMultiples: (MutBitSet, Int, Int, Int) -> MutBitSet
+clearMultiples <- (bs, cur, step, limit) =>
+  if cur >= limit then
+    bs
+  else
+    clearMultiples(bsClearMut(bs, intMeasure(cur)), cur + step, step, limit)
+
+sieveLoop: (MutBitSet, Int, Int) -> MutBitSet
+sieveLoop <- (bs, p, limit) =>
+  if p * p >= limit then
+    bs
+  else
+    let chk = bsTestMut(bs, intMeasure(p)) in
+    let nextBs = if chk.result then
+      clearMultiples(chk.bitset, p * p, p, limit)
+    else
+      chk.bitset in
+    sieveLoop(nextBs, p + 1, limit)
+
+sumFirstN: (List(Nat), Int, Int) -> Int
+sumFirstN <- (xs, rem, acc) =>
+  if rem <= 0 then
+    acc
+  else
+    match (xs) {
+      @Nil => acc,
+      @Cons(n, rest) => sumFirstN(rest, rem - 1, acc + natToInt(n))
+    }
+
+runBitSetBench: () -> BitSetStats
+runBitSetBench = () =>
+  let limit = 2000 in
+  let bs0 = bsNewMut(intMeasure(limit)) in
+  let bs1 = fillCandidates(bs0, 2, limit) in
+  let bs2 = sieveLoop(bs1, 2, limit) in
+  let counted = bsCountMut(bs2) in
+  let frozen = bsFreeze(counted.bitset) in
+  let primes = bsToList(frozen) in
+  {
+    primeCount = natToInt(counted.result),
+    first20Sum = sumFirstN(primes, 20, 0)
+  }
+
+// std:mut-array in-place transform and withReadView scan
+
+fillMutArray: (n: Nat, affine MutArray(n, Int), Int, Int) ->
+  affine MutArray(n, Int)
+fillMutArray <- (n, arr, idx, limit) =>
+  if idx >= limit then
+    arr
+  else
+    match (natToFin(intMeasure(idx), n)) {
+      @Some(fi) =>
+        let val = (idx * 7 + 3) % 97 in
+        fillMutArray(n, maSet(arr, fi, val), idx + 1, limit),
+      @None => arr
+    }
+
+prefixSumLoop: (n: Nat, affine MutArray(n, Int), Int, Int, Int) ->
+  affine MutArray(n, Int)
+prefixSumLoop <- (n, arr, idx, limit, prev) =>
+  if idx >= limit then
+    arr
+  else
+    match (natToFin(intMeasure(idx), n)) {
+      @Some(fi) =>
+        let g = maGet(arr, fi) in
+        let nextVal = g.result + prev in
+        prefixSumLoop(n, maSet(g.array, fi, nextVal), idx + 1, limit, nextVal),
+      @None => arr
+    }
+
+reverseLoop: (n: Nat, affine MutArray(n, Int), Int, Int) ->
+  affine MutArray(n, Int)
+reverseLoop <- (n, arr, lo, hi) =>
+  if lo >= hi then
+    arr
+  else
+    match (natToFin(intMeasure(lo), n)) {
+      @Some(fiLo) =>
+        match (natToFin(intMeasure(hi), n)) {
+          @Some(fiHi) =>
+            let gLo = maGet(arr, fiLo) in
+            let gHi = maGet(gLo.array, fiHi) in
+            let arr1 = maSet(gHi.array, fiLo, gHi.result) in
+            let arr2 = maSet(arr1, fiHi, gLo.result) in
+            reverseLoop(n, arr2, lo + 1, hi - 1),
+          @None => arr
+        },
+      @None => arr
+    }
+
+swapBoxLoop: (n: Nat, affine MutArray(n, IntBox), Int, Int, Int) -> {
+  sum: Int,
+  array: affine MutArray(n, IntBox)
+}
+swapBoxLoop <- (n, arr, idx, limit, acc) =>
+  if idx >= limit then
+    { sum = acc, array = arr }
+  else
+    match (natToFin(intMeasure(idx), n)) {
+      @Some(fi) =>
+        let @{ oldBox = result, arrNext = array } = maSwap(
+          arr,
+          fi,
+          MkIntBox(idx * 5 + 1)
+        ) in
+        let @MkIntBox(oldVal) = oldBox in
+        swapBoxLoop(n, arrNext, idx + 1, limit, acc + oldVal),
+      @None => { sum = acc, array = arr }
+    }
+
+scanReadView: <tag: erase Nat>(n: Nat, ReadSlice(tag, n, Int), Int, Int, Int) ->
+  Int
+scanReadView <- <tag: erase Nat>(n, view, idx, limit, acc) =>
+  if idx >= limit then
+    acc
+  else
+    let _ = match (natToFin(intMeasure(idx + 8), n)) {
+      @Some(pf) => prefetchRead(view, pf),
+      @None => {}
+    } in
+    match (natToFin(intMeasure(idx), n)) {
+      @Some(fi) =>
+        let v = readAt(view, fi) in
+        let nextAcc = (acc + (idx + 1) * v) % 1000000007 in
+        scanReadView<tag>(n, view, idx + 1, limit, nextAcc),
+      @None => acc
+    }
+
+runMutArrayBench: () -> MutArrayStats
+runMutArrayBench = () =>
+  let n: Nat = intMeasure(1000) in
+  let arr0 = maNew<Int>(n, 0) in
+  let arr1 = fillMutArray(n, arr0, 0, 1000) in
+  let arr2 = prefixSumLoop(n, arr1, 0, 1000, 0) in
+  let arr3 = reverseLoop(n, arr2, 0, 999) in
+  let @{ sumBox = result, arr4 = array } = withReadView(
+    arr3,
+    (_, view) => MkIntBox(scanReadView(n, view, 0, 1000, 0))
+  ) in
+  let @MkIntBox(checksum) = sumBox in
+  let frozen = maFreeze(arr4) in
+  let firstElem = match (natToFin(0 as Nat, n)) {
+    @Some(fi) => arrAt(frozen, fi),
+    @None => 0
+  } in
+  let lastElem = match (natToFin(intMeasure(999), n)) {
+    @Some(fi) => arrAt(frozen, fi),
+    @None => 0
+  } in
+  let sn: Nat = intMeasure(64) in
+  let boxes0 = maNew<IntBox>(sn, MkIntBox(7)) in
+  let sw1 = swapBoxLoop(sn, boxes0, 0, 64, 0) in
+  let sw2 = swapBoxLoop(sn, sw1.array, 0, 64, 0) in
+  let _ = maDispose(sw2.array) in
+  {
+    checksum = (checksum + sw1.sum + sw2.sum) % 1000000007,
+    firstElem = firstElem,
+    lastElem = lastElem
+  }
+
+// std:simd Vec4f32 FMA dot product and Vec16u8 group match
+
+quarterF32: Int -> Float32
+quarterF32 = k => f32(cast<Int, Float>(k) * 0.25)
+
+halfF32: Int -> Float32
+halfF32 = k => f32(cast<Int, Float>(k) * 0.5)
+
+dotLoop: (Int, Int, Vec4f32) -> Vec4f32
+dotLoop <- (idx, limit, acc) =>
+  if idx >= limit then
+    acc
+  else
+    let a = vec4f32From4(
+      quarterF32((idx + 0) % 16),
+      quarterF32((idx + 1) % 16),
+      quarterF32((idx + 2) % 16),
+      quarterF32((idx + 3) % 16)
+    ) in
+    let b = vec4f32From4(
+      halfF32((idx * 3 + 0) % 8 + 1),
+      halfF32((idx * 3 + 1) % 8 + 1),
+      halfF32((idx * 3 + 2) % 8 + 1),
+      halfF32((idx * 3 + 3) % 8 + 1)
+    ) in
+    dotLoop(idx + 1, limit, vec4f32Fma(a, b, acc))
+
+fillBytes: (n: Nat, affine MutArray(n, UInt8), Int, Int) ->
+  affine MutArray(n, UInt8)
+fillBytes <- (n, arr, idx, limit) =>
+  if idx >= limit then
+    arr
+  else
+    match (natToFin(intMeasure(idx), n)) {
+      @Some(fi) =>
+        let b = u8Or(u8((idx * 13 + 5) % 32), u8(0)) in
+        fillBytes(n, maSet(arr, fi, b), idx + 1, limit),
+      @None => arr
+    }
+
+countMaskHits: (Int, UInt32, Int, Int) -> PairBox
+countMaskHits <- (base, mask, cnt, posSum) =>
+  if mask == u32(0) then
+    MkPairBox(cnt, posSum)
+  else
+    let lane = u32ToInt(u32Ctz(mask)) in
+    let nextMask = u32And(mask, mask - u32(1)) in
+    countMaskHits(base, nextMask, cnt + 1, posSum + base + lane)
+
+scanGroups: <tag: erase Nat>(
+  n: Nat,
+  ReadSlice(tag, n, UInt8),
+  Int,
+  Int,
+  UInt8,
+  Int,
+  Int
+) -> PairBox
+scanGroups <- <tag: erase Nat>(
+  n,
+  view,
+  groupIdx,
+  numGroups,
+  needle,
+  cnt,
+  posSum
+) =>
+  if groupIdx >= numGroups then
+    MkPairBox(cnt, posSum)
+  else
+    let base = groupIdx * 16 in
+    match (vec16u8LoadRead(view, intMeasure(base))) {
+      @Some(vec) =>
+        let bitmask = mask16ToBitmask(
+          vec16u8CmpEq(vec, vec16u8Splat(needle))
+        ) in
+        let @MkPairBox(nextCnt, nextPos) = countMaskHits(
+          base,
+          bitmask,
+          cnt,
+          posSum
+        ) in
+        scanGroups<tag>(
+          n,
+          view,
+          groupIdx + 1,
+          numGroups,
+          needle,
+          nextCnt,
+          nextPos
+        ),
+      @None => MkPairBox(cnt, posSum)
+    }
+
+runSimdBench: () -> SimdStats
+runSimdBench = () =>
+  let acc = dotLoop(0, 256, vec4f32Splat(f32(0.0))) in
+  let dotVal = f32ToFloat(vec4f32ReduceAdd(acc)) in
+  let dotScaled = floatRound(dotVal * 8.0) in
+  let n: Nat = intMeasure(256) in
+  let bytes0 = maNew<UInt8>(n, u8(0)) in
+  let bytes1 = fillBytes(n, bytes0, 0, 256) in
+  let @{ hitBox = result, bytes2 = array } = withReadView(
+    bytes1,
+    (_, view) => scanGroups(n, view, 0, 16, u8(5), 0, 0)
+  ) in
+  let @MkPairBox(matchCount, matchPosSum) = hitBox in
+  let _ = maDispose(bytes2) in
+  { dotScaled = dotScaled, matchCount = matchCount, matchPosSum = matchPosSum }
+
+// std:mut-vec and std:flat-hash-map workload
+
+pushItems: (MutVec(Int), Int, Int) -> MutVec(Int)
+pushItems <- (vec, idx, limit) =>
+  if idx >= limit then
+    vec
+  else
+    pushItems(mvPush<Int>(vec, idx * 3 + 1), idx + 1, limit)
+
+insertFromVec: (MutVec(Int), FlatHashMap(Int, Int), Int, Int) -> {
+  vec: MutVec(Int),
+  map: FlatHashMap(Int, Int)
+}
+insertFromVec <- (vec, m, idx, limit) =>
+  if idx >= limit then
+    { vec = vec, map = m }
+  else
+    let g = mvGet<Int>(vec, intMeasure(idx)) in
+    let val = match (g.result) {
+      @Some(v) => v,
+      @None => 0
+    } in
+    insertFromVec(g.vec, fhmInsert<Int, Int>(m, idx, val), idx + 1, limit)
+
+overwriteRange: (FlatHashMap(Int, Int), Int, Int) -> FlatHashMap(Int, Int)
+overwriteRange <- (m, idx, limit) =>
+  if idx >= limit then
+    m
+  else
+    overwriteRange(fhmInsert<Int, Int>(m, idx, idx * 11 + 7), idx + 1, limit)
+
+removeRange: (FlatHashMap(Int, Int), Int, Int) -> FlatHashMap(Int, Int)
+removeRange <- (m, idx, limit) =>
+  if idx >= limit then
+    m
+  else
+    let r = fhmRemove<Int, Int>(m, idx) in
+    removeRange(r.map, idx + 1, limit)
+
+reinsertRange: (FlatHashMap(Int, Int), Int, Int) -> FlatHashMap(Int, Int)
+reinsertRange <- (m, idx, limit) =>
+  if idx >= limit then
+    m
+  else
+    reinsertRange(fhmInsert<Int, Int>(m, idx, idx * 13 + 5), idx + 1, limit)
+
+lookupChecksum: (FlatHashMap(Int, Int), Int, Int, Int, Int) -> {
+  found: Int,
+  checksum: Int,
+  map: FlatHashMap(Int, Int)
+}
+lookupChecksum <- (m, idx, limit, found, acc) =>
+  if idx >= limit then
+    { found = found, checksum = acc, map = m }
+  else
+    let g = fhmGet<Int, Int>(m, idx) in
+    match (g.result) {
+      @Some(v) =>
+        lookupChecksum(
+          g.map,
+          idx + 1,
+          limit,
+          found + 1,
+          (acc + v * (idx + 1)) % 1000000007
+        ),
+      @None => lookupChecksum(g.map, idx + 1, limit, found, acc)
+    }
+
+runHashMapBench: () -> HashMapStats
+runHashMapBench = () =>
+  let vec0 = mvNew<Int>() in
+  let vec1 = pushItems(vec0, 0, 500) in
+  let map0 = fhmNew<Int, Int>() in
+  let populated = insertFromVec(vec1, map0, 0, 500) in
+  let _ = mvDispose<Int>(populated.vec) in
+  let map1 = overwriteRange(populated.map, 0, 100) in
+  let map2 = removeRange(map1, 100, 200) in
+  let map3 = reinsertRange(map2, 100, 150) in
+  let lenRes = fhmLen<Int, Int>(map3) in
+  let checked = lookupChecksum(lenRes.map, 0, 500, 0, 0) in
+  let _ = fhmDispose<Int, Int>(checked.map) in
+  {
+    finalLen = natToInt(lenRes.result),
+    foundCount = checked.found,
+    valueChecksum = checked.checksum
+  }
+
+runOnce: () -> BenchSummary
+runOnce = () => {
+  bitset = runBitSetBench(),
+  mutArray = runMutArrayBench(),
+  simd = runSimdBench(),
+  hashMap = runHashMapBench()
+}
+
+runRounds: (Int, BenchSummary) -> BenchSummary
+runRounds <- (rem, last) =>
+  if rem <= 0 then last else runRounds(rem - 1, runOnce())
+
+parseRounds: List(String) -> Int
+parseRounds = args =>
+  match (args) {
+    @[arg, ..._] =>
+      match (parseInt(arg)) {
+        @Some(n) => if n > 0 then n else 1,
+        @None => 1
+      },
+    @[] => 1
+  }
+
+main: affine OSWorld(Ready) -> affine OSWorld(Done)
+main = w0 =>
+  let @{ world, io, args } = os.start(w0) in
+  let rounds = parseRounds(args) in
+  let summary = runRounds(rounds - 1, runOnce()) in
+  do (io, world) {
+    let! _ = os.println("rounds: " + show(rounds), io) in
+    let! _ = os.println(
+      "bitset: primes="
+        + show(summary.bitset.primeCount)
+        + " first20_sum="
+        + show(summary.bitset.first20Sum),
+      io
+    ) in
+    let! _ = os.println(
+      "mut_array: checksum="
+        + show(summary.mutArray.checksum)
+        + " first="
+        + show(summary.mutArray.firstElem)
+        + " last="
+        + show(summary.mutArray.lastElem),
+      io
+    ) in
+    let! _ = os.println(
+      "simd: dot_scaled="
+        + show(summary.simd.dotScaled)
+        + " matches="
+        + show(summary.simd.matchCount)
+        + " pos_sum="
+        + show(summary.simd.matchPosSum),
+      io
+    ) in
+    let! _ = os.println(
+      "flat_hash_map: len="
+        + show(summary.hashMap.finalLen)
+        + " found="
+        + show(summary.hashMap.foundCount)
+        + " checksum="
+        + show(summary.hashMap.valueChecksum),
+      io
+    ) in
+    os.exit(world, io)
+  }
