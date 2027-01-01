@@ -1,0 +1,996 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+@{ Diagnostic } = import("frontend/span")
+import impl "frontend/span"
+@{
+  boolTypeId,
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  CoreTerm,
+  CoreDef,
+  makeBinder,
+  makeKey
+} = import("core/ast")
+import impl "core/ast"
+@{
+  standardCoreEnv,
+  preludeUnrestrictedOpaqueOracleNames,
+  lookupBuiltinOracleSpec
+} = import("core/builtins")
+@{
+  SemVal,
+  EvalCtx,
+  makeEvalCtx,
+  evalCtxRegisterDef,
+  makeSemNeutralVar
+} = import("core/value")
+@{ evalCore } = import("core/nbe")
+@{
+  KernelContext,
+  emptyKernelContext,
+  kernelExtendLocal,
+  kernelExtendDict
+} = import("core/context")
+@{ inferCore } = import("core/check")
+@{
+  unrestrictedInterfaceId,
+  mcCombine,
+  mcJoin,
+  checkCoreDefinitionMultiplicity,
+  unrestrictedTypeP
+} = import("core/multiplicity")
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+strTy: CoreTerm = Global("std:String", None)
+
+boolTy: CoreTerm = Global(boolTypeId, None)
+
+unitTy: CoreTerm = Global("std:Unit", None)
+
+mkB: (String, CoreTerm, Multiplicity) -> Binder
+mkB = (name, ty, mult) =>
+  makeBinder(Some(name), ty, mult, Explicit, NoneRole, None)
+
+mkFnDef: (String, CoreTerm, CoreTerm) -> CoreDef
+mkFnDef = (id, sig, body) => {
+  id = id,
+  kind = DefFunction,
+  signature = sig,
+  body = Some(body),
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = False,
+  runtimeRepresentation = ReprNone,
+  mutualGroupId = None,
+  span = None
+}
+
+mkOpaqueDef: (String, Bool) -> CoreDef
+mkOpaqueDef = (id, unrestrictedP) => {
+  id = id,
+  kind = DefOracle,
+  signature = typeZero,
+  body = None,
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = unrestrictedP,
+  runtimeRepresentation = ReprOpaqueHandle,
+  mutualGroupId = None,
+  span = None
+}
+
+expectErrCode: <A: Type>(Result(A, Diagnostic), String) -> TestResult
+expectErrCode = <A: Type>(res, expectedCode) =>
+  match (res) {
+    @Ok(_) => fail("expected Err(" + expectedCode + "), got Ok"),
+    @Err(d) => expectEq<String>(d.code, expectedCode)
+  }
+
+expectOkResult: <A: Type>(Result(A, Diagnostic)) -> TestResult
+expectOkResult = <A: Type>(res) =>
+  match (res) {
+    @Ok(_) => expectTrue(True),
+    @Err(d) => fail("expected Ok, got Err(" + d.code + "): " + d.message)
+  }
+
+mkPairUseFn: (CoreTerm, CoreTerm) -> CoreTerm
+mkPairUseFn = (first, second) =>
+  RecordValue(
+    [
+      { name = "a", value = first, span = None },
+      { name = "b", value = second, span = None }
+    ],
+    None
+  )
+
+mkUseIntFnDef: () -> CoreDef
+mkUseIntFnDef = () =>
+  let sig = PiGroup(
+    [mkB("x", intTy, Linear)],
+    intTy,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let body = LamGroup(
+    [mkB("x", intTy, Linear)],
+    AppGroup(
+      Global("std:addInt", None),
+      [Var(0, None), Literal(IntVal(1), None)],
+      None
+    ),
+    None
+  ) in
+  mkFnDef("test:consumeLinInt", sig, body)
+
+mkConsumePairDef: () -> CoreDef
+mkConsumePairDef = () =>
+  let sig = PiGroup(
+    [mkB("x", intTy, Linear), mkB("y", strTy, Linear)],
+    intTy,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let body = LamGroup(
+    [mkB("x", intTy, Linear), mkB("y", strTy, Linear)],
+    Literal(IntVal(0), None),
+    None
+  ) in
+  mkFnDef("test:consumePair", sig, body)
+
+mkBaseCtx: () -> EvalCtx
+mkBaseCtx = () =>
+  evalCtxRegisterDef(
+    evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), mkUseIntFnDef()),
+    mkConsumePairDef()
+  )
+
+testCombineAlgebra: Test = test(
+  "mcCombine and mcJoin multiplicity algebra",
+  () =>
+    expectAll([
+      expectEq<Multiplicity>(mcCombine(Default, Linear), Linear),
+      expectEq<Multiplicity>(mcCombine(Linear, Default), Linear),
+      expectEq<Multiplicity>(mcCombine(Affine, Linear), Linear),
+      expectEq<Multiplicity>(mcCombine(Linear, Erased), Erased),
+      expectEq<Multiplicity>(mcCombine(Erased, Affine), Erased),
+      expectEq<Multiplicity>(mcJoin(Affine, Default), Affine),
+      expectEq<Multiplicity>(mcJoin(Affine, Linear), Linear)
+    ])
+)
+
+testLinearAndAffineUsage: Test = test(
+  "linear unused/double-use reject, affine unused accept/double-use reject, erased at runtime reject",
+  () =>
+    let ctx = mkBaseCtx() in
+    let linSig = PiGroup(
+      [mkB("x", intTy, Linear)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let linOnce = mkFnDef(
+      "t:linOnce",
+      linSig,
+      LamGroup(
+        [mkB("x", intTy, Linear)],
+        AppGroup(Global("test:consumeLinInt", None), [Var(0, None)], None),
+        None
+      )
+    ) in
+    let linUnused = mkFnDef(
+      "t:linUnused",
+      linSig,
+      LamGroup([mkB("x", intTy, Linear)], Literal(IntVal(0), None), None)
+    ) in
+    let linDouble = mkFnDef(
+      "t:linDouble",
+      linSig,
+      LamGroup(
+        [mkB("x", intTy, Linear)],
+        AppGroup(
+          Global("std:addInt", None),
+          [
+            AppGroup(Global("test:consumeLinInt", None), [Var(0, None)], None),
+            AppGroup(Global("test:consumeLinInt", None), [Var(0, None)], None)
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let affSig = PiGroup(
+      [mkB("x", intTy, Affine)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let affUnused = mkFnDef(
+      "t:affUnused",
+      affSig,
+      LamGroup([mkB("x", intTy, Affine)], Literal(IntVal(0), None), None)
+    ) in
+    let affDouble = mkFnDef(
+      "t:affDouble",
+      affSig,
+      LamGroup(
+        [mkB("x", intTy, Affine)],
+        AppGroup(
+          Global("std:addInt", None),
+          [
+            AppGroup(Global("test:consumeLinInt", None), [Var(0, None)], None),
+            AppGroup(Global("test:consumeLinInt", None), [Var(0, None)], None)
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let erasedSig = PiGroup(
+      [mkB("x", intTy, Erased)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let erasedUsed = mkFnDef(
+      "t:erasedUsed",
+      erasedSig,
+      LamGroup([mkB("x", intTy, Erased)], Var(0, None), None)
+    ) in
+    expectAll([
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, linOnce, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, linUnused, Some(inferCore)),
+        "linear-unused"
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, linDouble, Some(inferCore)),
+        "multiplicity-conflict"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, affUnused, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, affDouble, Some(inferCore)),
+        "multiplicity-conflict"
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, erasedUsed, Some(inferCore)),
+        "erased-value-used-at-runtime"
+      )
+    ])
+)
+
+testBranchUsageMerging: Test = test(
+  "Case branch usage merging for linear, affine, and impossible branches",
+  () =>
+    let ctx = mkBaseCtx() in
+    let sig = PiGroup(
+      [mkB("b", boolTy, Default), mkB("x", intTy, Linear)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let bothUse = mkFnDef(
+      "t:bothUse",
+      sig,
+      LamGroup(
+        [mkB("b", boolTy, Default), mkB("x", intTy, Linear)],
+        Case(
+          Var(1, None),
+          boolTy,
+          intTy,
+          None,
+          [
+            {
+              constructorName = trueCtorName,
+              constructorUniqueId = Some(trueCtorUid),
+              binders = [],
+              indexBinders = [],
+              isImpossible = False,
+              body = Some(
+                AppGroup(
+                  Global("test:consumeLinInt", None),
+                  [Var(0, None)],
+                  None
+                )
+              ),
+              span = None
+            },
+            {
+              constructorName = falseCtorName,
+              constructorUniqueId = Some(falseCtorUid),
+              binders = [],
+              indexBinders = [],
+              isImpossible = False,
+              body = Some(
+                AppGroup(
+                  Global("test:consumeLinInt", None),
+                  [Var(0, None)],
+                  None
+                )
+              ),
+              span = None
+            }
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let oneBranchMissing = mkFnDef(
+      "t:oneBranchMissing",
+      sig,
+      LamGroup(
+        [mkB("b", boolTy, Default), mkB("x", intTy, Linear)],
+        Case(
+          Var(1, None),
+          boolTy,
+          intTy,
+          None,
+          [
+            {
+              constructorName = trueCtorName,
+              constructorUniqueId = Some(trueCtorUid),
+              binders = [],
+              indexBinders = [],
+              isImpossible = False,
+              body = Some(
+                AppGroup(
+                  Global("test:consumeLinInt", None),
+                  [Var(0, None)],
+                  None
+                )
+              ),
+              span = None
+            },
+            {
+              constructorName = falseCtorName,
+              constructorUniqueId = Some(falseCtorUid),
+              binders = [],
+              indexBinders = [],
+              isImpossible = False,
+              body = Some(Literal(IntVal(0), None)),
+              span = None
+            }
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let impossibleSkipped = mkFnDef(
+      "t:impossibleSkipped",
+      sig,
+      LamGroup(
+        [mkB("b", boolTy, Default), mkB("x", intTy, Linear)],
+        Case(
+          Var(1, None),
+          boolTy,
+          intTy,
+          None,
+          [
+            {
+              constructorName = trueCtorName,
+              constructorUniqueId = Some(trueCtorUid),
+              binders = [],
+              indexBinders = [],
+              isImpossible = False,
+              body = Some(
+                AppGroup(
+                  Global("test:consumeLinInt", None),
+                  [Var(0, None)],
+                  None
+                )
+              ),
+              span = None
+            },
+            {
+              constructorName = falseCtorName,
+              constructorUniqueId = Some(falseCtorUid),
+              binders = [],
+              indexBinders = [],
+              isImpossible = True,
+              body = None,
+              span = None
+            }
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let affSig = PiGroup(
+      [mkB("b", boolTy, Default), mkB("x", intTy, Affine)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let affOneBranchThenUseAgain = mkFnDef(
+      "t:affBranchThenReuse",
+      affSig,
+      LamGroup(
+        [mkB("b", boolTy, Default), mkB("x", intTy, Affine)],
+        Let(
+          mkB("r", intTy, Default),
+          Case(
+            Var(1, None),
+            boolTy,
+            intTy,
+            None,
+            [
+              {
+                constructorName = trueCtorName,
+                constructorUniqueId = Some(trueCtorUid),
+                binders = [],
+                indexBinders = [],
+                isImpossible = False,
+                body = Some(
+                  AppGroup(
+                    Global("test:consumeLinInt", None),
+                    [Var(0, None)],
+                    None
+                  )
+                ),
+                span = None
+              },
+              {
+                constructorName = falseCtorName,
+                constructorUniqueId = Some(falseCtorUid),
+                binders = [],
+                indexBinders = [],
+                isImpossible = False,
+                body = Some(Literal(IntVal(0), None)),
+                span = None
+              }
+            ],
+            None
+          ),
+          AppGroup(Global("test:consumeLinInt", None), [Var(1, None)], None),
+          None
+        ),
+        None
+      )
+    ) in
+    expectAll([
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, bothUse, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, oneBranchMissing, Some(inferCore)),
+        "linear-unused"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, impossibleSkipped, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(
+          ctx,
+          affOneBranchThenUseAgain,
+          Some(inferCore)
+        ),
+        "multiplicity-conflict"
+      )
+    ])
+)
+
+testPathSensitiveRecordFieldSplitting: Test = test(
+  "path-sensitive record field splitting across flat and nested records",
+  () =>
+    let ctx = mkBaseCtx() in
+    let linRecTy = RecordType(
+      [makeKey("a", intTy, Linear, None), makeKey("b", strTy, Linear, None)],
+      None
+    ) in
+    let splitSig = PiGroup(
+      [mkB("r", linRecTy, Default)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let splitGood = mkFnDef(
+      "t:splitGood",
+      splitSig,
+      LamGroup(
+        [mkB("r", linRecTy, Default)],
+        AppGroup(
+          Global("test:consumePair", None),
+          [
+            Projection(Var(0, None), "a", None),
+            Projection(Var(0, None), "b", None)
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let splitDoubleA = mkFnDef(
+      "t:splitDoubleA",
+      splitSig,
+      LamGroup(
+        [mkB("r", linRecTy, Default)],
+        Let(
+          mkB("x", intTy, Default),
+          AppGroup(
+            Global("test:consumePair", None),
+            [
+              Projection(Var(0, None), "a", None),
+              Projection(Var(0, None), "b", None)
+            ],
+            None
+          ),
+          AppGroup(
+            Global("test:consumeLinInt", None),
+            [Projection(Var(1, None), "a", None)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    ) in
+    let splitForgetB = mkFnDef(
+      "t:splitForgetB",
+      splitSig,
+      LamGroup(
+        [mkB("r", linRecTy, Default)],
+        AppGroup(
+          Global("test:consumeLinInt", None),
+          [Projection(Var(0, None), "a", None)],
+          None
+        ),
+        None
+      )
+    ) in
+    let plainRecTy = RecordType(
+      [makeKey("a", intTy, Default, None), makeKey("b", strTy, Default, None)],
+      None
+    ) in
+    let propagatedSig = PiGroup(
+      [mkB("r", plainRecTy, Linear)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let propagatedGood = mkFnDef(
+      "t:propagatedGood",
+      propagatedSig,
+      LamGroup(
+        [mkB("r", plainRecTy, Linear)],
+        AppGroup(
+          Global("test:consumePair", None),
+          [
+            Projection(Var(0, None), "a", None),
+            Projection(Var(0, None), "b", None)
+          ],
+          None
+        ),
+        None
+      )
+    ) in
+    let propagatedForgetB = mkFnDef(
+      "t:propagatedForgetB",
+      propagatedSig,
+      LamGroup(
+        [mkB("r", plainRecTy, Linear)],
+        AppGroup(
+          Global("test:consumeLinInt", None),
+          [Projection(Var(0, None), "a", None)],
+          None
+        ),
+        None
+      )
+    ) in
+    let nestedRecTy = RecordType(
+      [
+        makeKey("inner", linRecTy, Default, None),
+        makeKey("c", intTy, Linear, None)
+      ],
+      None
+    ) in
+    let nestedSig = PiGroup(
+      [mkB("r", nestedRecTy, Default)],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let nestedGood = mkFnDef(
+      "t:nestedGood",
+      nestedSig,
+      LamGroup(
+        [mkB("r", nestedRecTy, Default)],
+        Let(
+          mkB("p", intTy, Default),
+          AppGroup(
+            Global("test:consumePair", None),
+            [
+              Projection(Projection(Var(0, None), "inner", None), "a", None),
+              Projection(Projection(Var(0, None), "inner", None), "b", None)
+            ],
+            None
+          ),
+          AppGroup(
+            Global("test:consumeLinInt", None),
+            [Projection(Var(1, None), "c", None)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    ) in
+    expectAll([
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, splitGood, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, splitDoubleA, Some(inferCore)),
+        "multiplicity-conflict"
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, splitForgetB, Some(inferCore)),
+        "linear-unused"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, propagatedGood, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(
+          ctx,
+          propagatedForgetB,
+          Some(inferCore)
+        ),
+        "linear-unused"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, nestedGood, Some(inferCore))
+      )
+    ])
+)
+
+testClosureCaptureRules: Test = test(
+  "closure capture rules for Unrestricted, Affine, and Linear closures",
+  () =>
+    let ctx = mkBaseCtx() in
+    let mkClosureSig: (Multiplicity, Multiplicity) -> CoreTerm = (
+      paramMult,
+      closureMult
+    ) =>
+      PiGroup(
+        [mkB("x", intTy, paramMult)],
+        PiGroup(
+          [mkB("y", intTy, Default)],
+          intTy,
+          True,
+          Default,
+          closureMult,
+          None
+        ),
+        True,
+        Default,
+        Default,
+        None
+      ) in
+    let mkCaptureBody: Multiplicity -> CoreTerm = paramMult =>
+      LamGroup(
+        [mkB("x", intTy, paramMult)],
+        LamGroup(
+          [mkB("y", intTy, Default)],
+          AppGroup(Global("test:consumeLinInt", None), [Var(1, None)], None),
+          None
+        ),
+        None
+      ) in
+    let unresCapLin = mkFnDef(
+      "t:unresCapLin",
+      mkClosureSig(Linear, Default),
+      mkCaptureBody(Linear)
+    ) in
+    let unresCapAff = mkFnDef(
+      "t:unresCapAff",
+      mkClosureSig(Affine, Default),
+      mkCaptureBody(Affine)
+    ) in
+    let linCapLin = mkFnDef(
+      "t:linCapLin",
+      mkClosureSig(Linear, Linear),
+      mkCaptureBody(Linear)
+    ) in
+    let affCapAff = mkFnDef(
+      "t:affCapAff",
+      mkClosureSig(Affine, Affine),
+      mkCaptureBody(Affine)
+    ) in
+    let affCapLin = mkFnDef(
+      "t:affCapLin",
+      mkClosureSig(Linear, Affine),
+      mkCaptureBody(Linear)
+    ) in
+    let linCapConsumesOuter = mkFnDef(
+      "t:linCapConsumesOuter",
+      PiGroup([mkB("x", intTy, Linear)], intTy, True, Default, Default, None),
+      LamGroup(
+        [mkB("x", intTy, Linear)],
+        Let(
+          mkB(
+            "f",
+            PiGroup(
+              [mkB("y", intTy, Default)],
+              intTy,
+              True,
+              Default,
+              Linear,
+              None
+            ),
+            Linear
+          ),
+          LamGroup(
+            [mkB("y", intTy, Default)],
+            AppGroup(Global("test:consumeLinInt", None), [Var(1, None)], None),
+            None
+          ),
+          AppGroup(
+            Global("std:addInt", None),
+            [
+              AppGroup(Var(0, None), [Literal(IntVal(1), None)], None),
+              AppGroup(Global("test:consumeLinInt", None), [Var(1, None)], None)
+            ],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    ) in
+    expectAll([
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, unresCapLin, Some(inferCore)),
+        "multiplicity-mismatch"
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, unresCapAff, Some(inferCore)),
+        "multiplicity-mismatch"
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, linCapLin, Some(inferCore))
+      ),
+      expectOkResult(
+        checkCoreDefinitionMultiplicity(ctx, affCapAff, Some(inferCore))
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(ctx, affCapLin, Some(inferCore)),
+        "multiplicity-mismatch"
+      ),
+      expectErrCode(
+        checkCoreDefinitionMultiplicity(
+          ctx,
+          linCapConsumesOuter,
+          Some(inferCore)
+        ),
+        "multiplicity-conflict"
+      )
+    ])
+)
+
+testSealedUnrestrictedStructuralCheck: Test = test(
+  "sealed Unrestricted structural check for primitives, 12 opaques, records, choices, and local dicts",
+  () =>
+    let addOracle: (EvalCtx, String, Bool) -> EvalCtx = (ctx, name, unres) =>
+      evalCtxRegisterDef(ctx, mkOpaqueDef("std:" + name, unres)) in
+    let ctx1 = foldl<String, EvalCtx>(
+      preludeUnrestrictedOpaqueOracleNames,
+      makeEvalCtx(standardCoreEnv()),
+      (c, name) => addOracle(c, name, True)
+    ) in
+    let ctx2 = addOracle(
+      addOracle(ctx1, "MutArray", False),
+      "MutSlice",
+      False
+    ) in
+    let kctx = emptyKernelContext() in
+    let checkUnres: (EvalCtx, KernelContext, CoreTerm) -> Bool = (
+      c,
+      kc,
+      term
+    ) =>
+      match (evalCore(c, term, [])) {
+        @Ok(r) => unrestrictedTypeP(r.ctx, kc, r.value).unrestricted,
+        @Err(_) => False
+      } in
+    let goodRec = RecordType(
+      [
+        makeKey("x", intTy, Default, None),
+        makeKey("s", Global("std:ReadSlice", None), Default, None),
+        makeKey("a", Global("std:AtomicU64", None), Default, None),
+        makeKey("erasedMut", Global("std:MutArray", None), Erased, None)
+      ],
+      None
+    ) in
+    let badRecMut = RecordType(
+      [
+        makeKey("x", intTy, Default, None),
+        makeKey("m", Global("std:MutArray", None), Default, None)
+      ],
+      None
+    ) in
+    let badRecLin = RecordType([makeKey("x", intTy, Linear, None)], None) in
+    let goodChoice = Choice(
+      Some("test:GoodOpt"),
+      [
+        {
+          name = "None",
+          uniqueId = Some("test:GoodOpt:None"),
+          payloadTypes = [],
+          payloadMultiplicities = [],
+          payloadNames = [],
+          proofBinders = [],
+          span = None
+        },
+        {
+          name = "Some",
+          uniqueId = Some("test:GoodOpt:Some"),
+          payloadTypes = [Global("std:Vec4f32", None)],
+          payloadMultiplicities = [Default],
+          payloadNames = [Some("v")],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ) in
+    let badChoice = Choice(
+      Some("test:BadOpt"),
+      [
+        {
+          name = "Hold",
+          uniqueId = Some("test:BadOpt:Hold"),
+          payloadTypes = [Global("std:MutSlice", None)],
+          payloadMultiplicities = [Default],
+          payloadNames = [Some("s")],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ) in
+    let tyVar0 = makeSemNeutralVar(0) in
+    let @Ok(t0Sem) = evalCore(ctx2, typeZero, [])
+      else! @Err(e) => fail(e.message) in
+    let kctxNoDict = kernelExtendLocal(
+      kctx,
+      Some("A"),
+      t0Sem.value,
+      Erased,
+      Explicit,
+      None,
+      None
+    ) in
+    let kctxWithDict = kernelExtendDict(
+      kctxNoDict,
+      Some("$dict"),
+      t0Sem.value,
+      Default,
+      Implicit,
+      None,
+      Some(unrestrictedInterfaceId),
+      [tyVar0],
+      None
+    ) in
+    expectAll([
+      expectTrue(checkUnres(ctx2, kctx, intTy)),
+      expectTrue(checkUnres(ctx2, kctx, strTy)),
+      expectTrue(checkUnres(ctx2, kctx, unitTy)),
+      expectTrue(checkUnres(ctx2, kctx, boolTy)),
+      expectTrue(checkUnres(ctx2, kctx, Global("std:ReadSlice", None))),
+      expectTrue(checkUnres(ctx2, kctx, Global("std:AtomicU64", None))),
+      expectTrue(checkUnres(ctx2, kctx, Global("std:Actor", None))),
+      expectTrue(checkUnres(ctx2, kctx, Global("std:Vec16u8", None))),
+      expectFalse(checkUnres(ctx2, kctx, Global("std:MutArray", None))),
+      expectFalse(checkUnres(ctx2, kctx, Global("std:MutSlice", None))),
+      expectFalse(checkUnres(ctx2, kctx, Global("std:IO", None))),
+      expectTrue(checkUnres(ctx2, kctx, goodRec)),
+      expectFalse(checkUnres(ctx2, kctx, badRecMut)),
+      expectFalse(checkUnres(ctx2, kctx, badRecLin)),
+      expectTrue(checkUnres(ctx2, kctx, goodChoice)),
+      expectFalse(checkUnres(ctx2, kctx, badChoice)),
+      expectFalse(
+        checkUnres(ctx2, kctx, MultiplicityType(Linear, intTy, None))
+      ),
+      expectTrue(
+        checkUnres(
+          ctx2,
+          kctx,
+          PiGroup(
+            [mkB("x", intTy, Default)],
+            intTy,
+            True,
+            Default,
+            Default,
+            None
+          )
+        )
+      ),
+      expectFalse(
+        checkUnres(
+          ctx2,
+          kctx,
+          PiGroup(
+            [mkB("x", intTy, Default)],
+            intTy,
+            True,
+            Default,
+            Linear,
+            None
+          )
+        )
+      ),
+      expectFalse(unrestrictedTypeP(ctx2, kctxNoDict, tyVar0).unrestricted),
+      expectTrue(unrestrictedTypeP(ctx2, kctxWithDict, tyVar0).unrestricted)
+    ])
+)
+
+tests: List(Test) = [
+  suite(
+    "core/multiplicity",
+    [
+      testCombineAlgebra,
+      testLinearAndAffineUsage,
+      testBranchUsageMerging,
+      testPathSensitiveRecordFieldSplitting,
+      testClosureCaptureRules,
+      testSealedUnrestrictedStructuralCheck
+    ]
+  )
+]
+
+export { tests }

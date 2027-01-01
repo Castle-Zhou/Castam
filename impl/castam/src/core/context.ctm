@@ -1,0 +1,730 @@
+M = import("std:map")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
+@{
+  Multiplicity,
+  Visibility,
+  LiteralValue,
+  CoreDefKind,
+  Binder,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listLenInt,
+  listGetInt,
+  coreTermSpan,
+  lookupCoreDef,
+  coreVisit
+} = import("core/ast")
+import impl "core/ast"
+@{ builtinLiteralTypeId } = import("core/builtins")
+@{
+  SemLevel,
+  SemVal,
+  SemEnv,
+  SemNeutralHead,
+  EvalCtx,
+  EvalOut,
+  makeSemNeutralVar,
+  semTypeAttachSource
+} = import("core/value")
+import impl "core/value"
+@{
+  LevelOrder,
+  ConvertReason,
+  RefineEntry,
+  definitionSourceExpandableP,
+  semChoiceConstructorSpecs,
+  forceSem,
+  evalCore,
+  readbackValue,
+  typeCompat,
+  refineContext,
+  familyContextRefine
+} = import("core/nbe")
+import impl "core/nbe"
+
+KernelBinding = {
+  name: Maybe(String),
+  type: SemVal,
+  multiplicity: Multiplicity,
+  visibility: Visibility,
+  definition: Maybe(SemVal),
+  dictionaryInterfaceId: Maybe(String),
+  dictionaryArguments: List(SemVal),
+  span: Maybe(Span)
+}
+
+KernelContext = {
+  bindings: List(KernelBinding),
+  depth: Int,
+  allowedDefinitionIds: List(String),
+  typePositionGlobalEnv: Maybe(GlobalEnv)
+}
+
+kernelErr: (String, String, Maybe(Span)) -> Diagnostic
+kernelErr = (code, msg, span) => makeDiag(PhaseKernel, code, msg, span, None)
+
+emptyKernelContext: () -> KernelContext
+emptyKernelContext = () => {
+  bindings = [],
+  depth = 0,
+  allowedDefinitionIds = [],
+  typePositionGlobalEnv = None
+}
+
+makeKernelContext: (List(String), Maybe(GlobalEnv)) -> KernelContext
+makeKernelContext = (allowedIds, typePosEnv) => {
+  bindings = [],
+  depth = 0,
+  allowedDefinitionIds = allowedIds,
+  typePositionGlobalEnv = typePosEnv
+}
+
+kernelContextVarTypesLoop: (List(KernelBinding), Int) -> List(Pair(Int, SemVal))
+kernelContextVarTypesLoop <- (bindings, level) =>
+  match (bindings) {
+    @[] => [],
+    @[b, ...rest] => [
+      { first = level, second = b.type },
+      ...kernelContextVarTypesLoop(rest, level - 1)
+    ]
+  }
+
+kernelContextVariableTypes: KernelContext -> List(Pair(Int, SemVal))
+kernelContextVariableTypes = kctx =>
+  kernelContextVarTypesLoop(kctx.bindings, kctx.depth - 1)
+
+kernelExtendDict: (
+  KernelContext,
+  Maybe(String),
+  SemVal,
+  Multiplicity,
+  Visibility,
+  Maybe(SemVal),
+  Maybe(String),
+  List(SemVal),
+  Maybe(Span)
+) -> KernelContext
+kernelExtendDict = (
+  kctx,
+  name,
+  ty,
+  mult,
+  vis,
+  defVal,
+  dictIfaceId,
+  dictArgs,
+  span
+) =>
+  let binding: KernelBinding = {
+    name = name,
+    type = ty,
+    multiplicity = mult,
+    visibility = vis,
+    definition = defVal,
+    dictionaryInterfaceId = dictIfaceId,
+    dictionaryArguments = dictArgs,
+    span = span
+  } in
+  { ...kctx, bindings = [binding, ...kctx.bindings], depth = kctx.depth + 1 }
+
+kernelExtendLocal: (
+  KernelContext,
+  Maybe(String),
+  SemVal,
+  Multiplicity,
+  Visibility,
+  Maybe(SemVal),
+  Maybe(Span)
+) -> KernelContext
+kernelExtendLocal = (kctx, name, ty, mult, vis, defVal, span) =>
+  kernelExtendDict(kctx, name, ty, mult, vis, defVal, None, [], span)
+
+kernelLookup: (KernelContext, Int, CoreTerm) ->
+  Result(KernelBinding, Diagnostic)
+kernelLookup = (kctx, index, term) =>
+  if index < 0 then
+    Err(
+      kernelErr(
+        "unbound-variable",
+        "unbound de Bruijn variable " + show(index),
+        coreTermSpan(term)
+      )
+    )
+  else
+    match (listGetInt<KernelBinding>(kctx.bindings, index)) {
+      @Some(b) => Ok(b),
+      @None =>
+        Err(
+          kernelErr(
+            "unbound-variable",
+            "unbound de Bruijn variable " + show(index),
+            coreTermSpan(term)
+          )
+        )
+    }
+
+kernelEnvForDepthLoop: Int -> SemEnv
+kernelEnvForDepthLoop <- level =>
+  if level < 0 then
+    []
+  else
+    [makeSemNeutralVar(level), ...kernelEnvForDepthLoop(level - 1)]
+
+kernelEnvForDepth: Int -> SemEnv
+kernelEnvForDepth = depth => kernelEnvForDepthLoop(depth - 1)
+
+kernelEnvForContextLoop: (List(KernelBinding), Int) -> SemEnv
+kernelEnvForContextLoop <- (bindings, level) =>
+  match (bindings) {
+    @[] => [],
+    @[b, ...rest] =>
+      let val = match (b.definition) {
+        @Some(d) => d,
+        @None => makeSemNeutralVar(level)
+      } in
+      [val, ...kernelEnvForContextLoop(rest, level - 1)]
+  }
+
+kernelEnvForContext: KernelContext -> SemEnv
+kernelEnvForContext = kctx =>
+  kernelEnvForContextLoop(kctx.bindings, kctx.depth - 1)
+
+kernelEvaluateType: (EvalCtx, KernelContext, CoreTerm) -> EvalOut(SemVal)
+kernelEvaluateType = (ctx, kctx, term) =>
+  evalCore(ctx, term, kernelEnvForContext(kctx))
+
+kernelMakeLazyValue: (
+  EvalCtx,
+  KernelContext,
+  CoreTerm,
+  Maybe(String),
+  Maybe(Span)
+) -> SemVal
+kernelMakeLazyValue = (ctx, kctx, term, name, span) =>
+  SemLazy(term, kernelEnvForContext(kctx), ctx.globals, name, None, None, span)
+
+kernelPrimitiveType: (EvalCtx, String) -> EvalOut(SemVal)
+kernelPrimitiveType = (ctx, id) => evalCore(ctx, Global(id, None), [])
+
+strMember: (String, List(String)) -> Bool
+strMember <- (target, xs) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else strMember(target, rest)
+  }
+
+kernelResolveProjectedGlobalId: (EvalCtx, CoreTerm, GlobalEnv) -> Maybe(String)
+kernelResolveProjectedGlobalId = (ctx, node, gEnv) =>
+  match (node) {
+    @Projection(_, _, _) =>
+      let tmpCtx: EvalCtx = {
+        ...ctx,
+        globals = gEnv,
+        globalCache = M.empty<String, SemVal>()
+      } in
+      match (evalCore(tmpCtx, node, [])) {
+        @Err(_) => None,
+        @Ok(r) =>
+          match (r.value) {
+            @SemNeutral(@NeutralGlobal(id), @[], _, _) => Some(id),
+            _ => None
+          }
+      },
+    _ => None
+  }
+
+TypeGlobalCheckState = {
+  checked: M.Map(String, Bool),
+  error: Maybe(Diagnostic)
+}
+
+checkSingleTypeGlobalId: (
+  String,
+  CoreTerm,
+  GlobalEnv,
+  List(String),
+  TypeGlobalCheckState
+) -> TypeGlobalCheckState
+checkSingleTypeGlobalId = (id, rootTerm, gEnv, allowedIds, st) =>
+  match (st.error) {
+    @Some(_) => st,
+    @None =>
+      if M.member<String, Bool>(st.checked, id) then
+        st
+      else
+        let nextChecked = M.insert<String, Bool>(st.checked, id, True) in
+        if strMember(id, allowedIds) then
+          { ...st, checked = nextChecked }
+        else
+          match (lookupCoreDef(gEnv, id)) {
+            @None => { ...st, checked = nextChecked },
+            @Some(def) =>
+              if !def.pureP then
+                {
+                  checked = nextChecked,
+                  error = Some(
+                    kernelErr(
+                      "impure-in-type",
+                      "definition "
+                        + id
+                        + " is not pure and cannot be used in a type-level computation",
+                      coreTermSpan(rootTerm)
+                    )
+                  )
+                }
+              else if !def.totalP then
+                {
+                  checked = nextChecked,
+                  error = Some(
+                    kernelErr(
+                      "non-total-in-type",
+                      "definition "
+                        + id
+                        + " lacks a termination proof and cannot be used in a type-level computation",
+                      coreTermSpan(rootTerm)
+                    )
+                  )
+                }
+              else
+                { ...st, checked = nextChecked }
+          }
+  }
+
+kernelCheckTypeTermGlobals: (
+  EvalCtx,
+  CoreTerm,
+  Maybe(GlobalEnv),
+  List(String)
+) -> Result(Unit, Diagnostic)
+kernelCheckTypeTermGlobals = (ctx, term, typePosEnvOpt, allowedIds) =>
+  match (typePosEnvOpt) {
+    @None => Ok({}),
+    @Some(gEnv) =>
+      let initState: TypeGlobalCheckState = {
+        checked = M.empty<String, Bool>(),
+        error = None
+      } in
+      let finalState = coreVisit<TypeGlobalCheckState>(
+        term,
+        initState,
+        0,
+        False,
+        (st, node, _) =>
+          match (st.error) {
+            @Some(_) => st,
+            @None =>
+              match (node) {
+                @Global(id, _) =>
+                  checkSingleTypeGlobalId(id, term, gEnv, allowedIds, st),
+                @Projection(_, _, _) =>
+                  match (kernelResolveProjectedGlobalId(ctx, node, gEnv)) {
+                    @None => st,
+                    @Some(id) =>
+                      checkSingleTypeGlobalId(id, term, gEnv, allowedIds, st)
+                  },
+                _ => st
+              }
+          }
+      ) in
+      match (finalState.error) {
+        @Some(err) => Err(err),
+        @None => Ok({})
+      }
+  }
+
+kernelRequireUniverse: (EvalCtx, SemVal, CoreTerm, KernelContext) ->
+  EvalOut(SemVal)
+kernelRequireUniverse = (ctx, ty, term, kctx) =>
+  let @Ok(@{ forced = value, ctx1 = ctx }) = forceSem(ctx, ty)
+    else! @Err(e) => Err(e) in
+  match (forced) {
+    @SemUniverse(_, _, _, _) =>
+      let @Ok(_) = kernelCheckTypeTermGlobals(
+        ctx1,
+        term,
+        kctx.typePositionGlobalEnv,
+        kctx.allowedDefinitionIds
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = forced, ctx = ctx1 }),
+    _ =>
+      Err(
+        kernelErr(
+          "not-a-type",
+          "expected a term of a universe type",
+          coreTermSpan(term)
+        )
+      )
+  }
+
+kernelCheckCompatible: (EvalCtx, SemVal, SemVal, CoreTerm, KernelContext) ->
+  EvalOut(Unit)
+kernelCheckCompatible = (ctx, actual, expected, term, kctx) =>
+  let res = typeCompat(
+    ctx,
+    actual,
+    expected,
+    kernelContextVariableTypes(kctx)
+  ) in
+  match (res.order) {
+    @LevelYes => Ok({ value = {}, ctx = res.ctx }),
+    _ =>
+      let code = match (res.reason) {
+        @ReasonTotalDirection => "total-direction",
+        _ => "type-mismatch"
+      } in
+      Err(kernelErr(code, "type mismatch", coreTermSpan(term)))
+  }
+
+kernelLiteralTypeName: (LiteralValue, Maybe(Span)) -> Result(String, Diagnostic)
+kernelLiteralTypeName = (lit, _) => Ok(builtinLiteralTypeId(lit))
+
+kernelErasedType: (EvalCtx, SemVal) -> { erased: Bool, ctx: EvalCtx }
+kernelErasedType <- (ctx, val) =>
+  match (forceSem(ctx, val)) {
+    @Err(_) => { erased = False, ctx = ctx },
+    @Ok(@{ forced = value, ctx1 = ctx }) =>
+      match (forced) {
+        @SemUniverse(_, _, _, _) => { erased = True, ctx = ctx1 },
+        @SemEqualType(_, _, _, _, _, _) => { erased = True, ctx = ctx1 },
+        @SemAccType(_, _, _, _, _, _) => { erased = True, ctx = ctx1 },
+        @SemMultiplicityType(mult, inner, _, _, _) =>
+          if mult == Erased then
+            { erased = True, ctx = ctx1 }
+          else
+            kernelErasedType(ctx1, inner),
+        @SemNewtypeType(_, _, _, _, underlying, _, _) =>
+          kernelErasedType(ctx1, underlying),
+        @SemChoiceType(_, _, _, _, _, _) => {
+          erased = listLenInt<ConstructorSpec>(
+            semChoiceConstructorSpecs(forced)
+          )
+            == 0,
+          ctx = ctx1
+        },
+        _ => { erased = False, ctx = ctx1 }
+      }
+  }
+
+kernelResolveChoiceValue: (EvalCtx, SemVal) -> {
+  choice: Maybe(SemVal),
+  ctx: EvalCtx
+}
+kernelResolveChoiceValue = (ctx, val) =>
+  match (forceSem(ctx, val)) {
+    @Err(_) => { choice = None, ctx = ctx },
+    @Ok(@{ forced = value, ctx1 = ctx }) =>
+      match (forced) {
+        @SemChoiceType(_, _, _, _, _, _) => {
+          choice = Some(forced),
+          ctx = ctx1
+        },
+        @SemNeutral(@NeutralGlobal(id), @[], _, _) =>
+          match (lookupCoreDef(ctx1.globals, id)) {
+            @None => { choice = None, ctx = ctx1 },
+            @Some(def) =>
+              let isChoiceKind = def.kind == DefInductive
+                || def.kind == DefNominal in
+              if !isChoiceKind then
+                { choice = None, ctx = ctx1 }
+              else
+                match (def.body) {
+                  @Some(body) =>
+                    match (body) {
+                      @Choice(_, _, _) =>
+                        match (evalCore(ctx1, body, [])) {
+                          @Err(_) => { choice = None, ctx = ctx1 },
+                          @Ok(@{ chVal = value, ctx2 = ctx }) =>
+                            let withNominal = match (chVal) {
+                              @SemChoiceType(t, e, g, _, src, sp) =>
+                                SemChoiceType(t, e, g, Some(id), src, sp),
+                              other => other
+                            } in
+                            let withSource = semTypeAttachSource(
+                              withNominal,
+                              id,
+                              [],
+                              definitionSourceExpandableP(def),
+                              Some(def.kind),
+                              [],
+                              None
+                            ) in
+                            { choice = Some(withSource), ctx = ctx2 }
+                        },
+                      _ => { choice = None, ctx = ctx1 }
+                    },
+                  @None => { choice = None, ctx = ctx1 }
+                }
+          },
+        _ => { choice = None, ctx = ctx1 }
+      }
+  }
+
+bindingsToRefineEntries: List(KernelBinding) -> List(RefineEntry)
+bindingsToRefineEntries = bindings =>
+  mapList<KernelBinding, RefineEntry>(
+    bindings,
+    b => { type = b.type, definition = b.definition }
+  )
+
+applyRefineEntriesToBindings: (List(KernelBinding), List(RefineEntry)) ->
+  List(KernelBinding)
+applyRefineEntriesToBindings <- (bindings, entries) =>
+  match (bindings) {
+    @[] => [],
+    @[b, ...restB] =>
+      match (entries) {
+        @[] => [b, ...restB],
+        @[e, ...restE] => [
+          { ...b, type = e.type, definition = e.definition },
+          ...applyRefineEntriesToBindings(restB, restE)
+        ]
+      }
+  }
+
+kernelRefineContext: (EvalCtx, KernelContext, Int, SemVal) -> {
+  kctx: KernelContext,
+  ctx: EvalCtx
+}
+kernelRefineContext = (ctx, kctx, targetLevel, rep) =>
+  let r = refineContext(
+    ctx,
+    bindingsToRefineEntries(kctx.bindings),
+    kctx.depth,
+    targetLevel,
+    rep
+  ) in
+  {
+    kctx = {
+      ...kctx,
+      bindings = applyRefineEntriesToBindings(kctx.bindings, r.entries)
+    },
+    ctx = r.ctx
+  }
+
+kernelFamilyRefineContext: (
+  EvalCtx,
+  KernelContext,
+  List(Pair(Int, SemVal))
+) -> { kctx: KernelContext, ctx: EvalCtx }
+kernelFamilyRefineContext = (ctx, kctx, substs) =>
+  let r = familyContextRefine(
+    ctx,
+    bindingsToRefineEntries(kctx.bindings),
+    kctx.depth,
+    substs
+  ) in
+  {
+    kctx = {
+      ...kctx,
+      bindings = applyRefineEntriesToBindings(kctx.bindings, r.entries)
+    },
+    ctx = r.ctx
+  }
+
+eqMaybeStr: (Maybe(String), Maybe(String)) -> Bool
+eqMaybeStr = (a, b) =>
+  match (a) {
+    @None =>
+      match (b) {
+        @None => True,
+        @Some(_) => False
+      },
+    @Some(sa) =>
+      match (b) {
+        @None => False,
+        @Some(sb) => sa == sb
+      }
+  }
+
+kernelCtorMatchesSpec: (SemVal, ConstructorSpec) -> Bool
+kernelCtorMatchesSpec = (val, spec) =>
+  match (val) {
+    @SemConstructor(_, _, name, uid, _, _, _) =>
+      name == spec.name && eqMaybeStr(uid, spec.uniqueId),
+    _ => False
+  }
+
+extendBranchBindersLoop: (
+  KernelContext,
+  List(Binder),
+  List(SemVal),
+  List(SemVal),
+  Bool
+) -> KernelContext
+extendBranchBindersLoop <- (kctx, binders, payloadTypes, args, matched) =>
+  match (binders) {
+    @[] => kctx,
+    @[b, ...restB] =>
+      match (payloadTypes) {
+        @[] => kctx,
+        @[pt, ...restPt] =>
+          match (args) {
+            @[] => kctx,
+            @[arg, ...restArg] =>
+              let defVal = if matched then Some(arg) else None in
+              let next = kernelExtendLocal(
+                kctx,
+                b.name,
+                pt,
+                b.multiplicity,
+                b.visibility,
+                defVal,
+                b.span
+              ) in
+              extendBranchBindersLoop(next, restB, restPt, restArg, matched)
+          }
+      }
+  }
+
+makeNeutralsFrom: (Int, Int) -> List(SemVal)
+makeNeutralsFrom <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralsFrom(start + 1, count - 1)]
+
+kernelCaseRefineBranchContext: (
+  EvalCtx,
+  KernelContext,
+  CoreTerm,
+  SemVal,
+  ConstructorSpec,
+  List(Binder),
+  List(SemVal),
+  Maybe(Span)
+) -> { kctx: KernelContext, ctorVal: SemVal, ctx: EvalCtx }
+kernelCaseRefineBranchContext = (
+  ctx,
+  kctx,
+  scrutinee,
+  choiceType,
+  spec,
+  binders,
+  payloadTypes,
+  span
+) =>
+  let depth = kctx.depth in
+  let binderCount = listLenInt<Binder>(binders) in
+  let scrRes: {
+    scrVal: Maybe(SemVal),
+    ctx: EvalCtx
+  } = match (kernelEvaluateType(ctx, kctx, scrutinee)) {
+    @Err(_) => { scrVal = None, ctx = ctx },
+    @Ok(r) =>
+      match (forceSem(r.ctx, r.value)) {
+        @Err(_) => { scrVal = Some(r.value), ctx = r.ctx },
+        @Ok(rf) => { scrVal = Some(rf.value), ctx = rf.ctx }
+      }
+  } in
+  let matchedInfo: {
+    matched: Bool,
+    args: List(SemVal),
+    matchedVal: Maybe(SemVal)
+  } = match (scrRes.scrVal) {
+    @Some(sv) =>
+      if kernelCtorMatchesSpec(sv, spec) then
+        match (sv) {
+          @SemConstructor(_, _, _, _, cArgs, _, _) =>
+            if listLenInt<SemVal>(cArgs) == binderCount then
+              { matched = True, args = cArgs, matchedVal = Some(sv) }
+            else
+              {
+                matched = False,
+                args = makeNeutralsFrom(depth, binderCount),
+                matchedVal = None
+              },
+          _ => {
+            matched = False,
+            args = makeNeutralsFrom(depth, binderCount),
+            matchedVal = None
+          }
+        }
+      else
+        {
+          matched = False,
+          args = makeNeutralsFrom(depth, binderCount),
+          matchedVal = None
+        },
+    @None => {
+      matched = False,
+      args = makeNeutralsFrom(depth, binderCount),
+      matchedVal = None
+    }
+  } in
+  let extended = extendBranchBindersLoop(
+    kctx,
+    binders,
+    payloadTypes,
+    matchedInfo.args,
+    matchedInfo.matched
+  ) in
+  let ctorRes: {
+    ctorVal: SemVal,
+    ctx: EvalCtx
+  } = match (matchedInfo.matchedVal) {
+    @Some(sv) => { ctorVal = sv, ctx = scrRes.ctx },
+    @None =>
+      let ownerTermRes: {
+        ownerTerm: CoreTerm,
+        ctx: EvalCtx
+      } = match (readbackValue(scrRes.ctx, choiceType, depth)) {
+        @Ok(rb) => { ownerTerm = rb.value, ctx = rb.ctx },
+        @Err(_) => { ownerTerm = Global("<choice>", None), ctx = scrRes.ctx }
+      } in
+      {
+        ctorVal = SemConstructor(
+          choiceType,
+          Some(ownerTermRes.ownerTerm),
+          spec.name,
+          spec.uniqueId,
+          matchedInfo.args,
+          None,
+          span
+        ),
+        ctx = ownerTermRes.ctx
+      }
+  } in
+  match (scrutinee) {
+    @Var(varIdx, _) =>
+      let targetLevel = depth - 1 - varIdx in
+      if targetLevel >= 0 then
+        let refRes = kernelRefineContext(
+          ctorRes.ctx,
+          extended,
+          targetLevel,
+          ctorRes.ctorVal
+        ) in
+        { kctx = refRes.kctx, ctorVal = ctorRes.ctorVal, ctx = refRes.ctx }
+      else
+        { kctx = extended, ctorVal = ctorRes.ctorVal, ctx = ctorRes.ctx },
+    _ => { kctx = extended, ctorVal = ctorRes.ctorVal, ctx = ctorRes.ctx }
+  }
+
+export {
+  KernelBinding,
+  KernelContext,
+  kernelErr,
+  emptyKernelContext,
+  makeKernelContext,
+  kernelContextVariableTypes,
+  kernelExtendDict,
+  kernelExtendLocal,
+  kernelLookup,
+  kernelEnvForDepth,
+  kernelEnvForContext,
+  kernelEvaluateType,
+  kernelMakeLazyValue,
+  kernelPrimitiveType,
+  kernelCheckTypeTermGlobals,
+  kernelRequireUniverse,
+  kernelCheckCompatible,
+  kernelLiteralTypeName,
+  kernelErasedType,
+  kernelResolveChoiceValue,
+  kernelRefineContext,
+  kernelFamilyRefineContext,
+  kernelCaseRefineBranchContext
+}

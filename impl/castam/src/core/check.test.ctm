@@ -1,0 +1,1366 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+M = import("std:map")
+@{ Span, Diagnostic } = import("frontend/span")
+import impl "frontend/span"
+@{
+  boolTypeId,
+  equalTypeId,
+  trueCtorName,
+  falseCtorName,
+  trueCtorUid,
+  falseCtorUid,
+  reflCtorName,
+  reflCtorUid,
+  accIntroCtorName,
+  accIntroCtorUid,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  makeBinder,
+  makeKey,
+  makeEqualTypeApplication
+} = import("core/ast")
+import impl "core/ast"
+@{ standardCoreEnv } = import("core/builtins")
+@{
+  MetaStatus,
+  SemLevel,
+  SemVal,
+  MetaEntry,
+  EvalCtx,
+  makeEvalCtx,
+  evalCtxRegisterDef,
+  evalCtxInsertMeta,
+  makeSemNeutralVar
+} = import("core/value")
+import impl "core/value"
+@{ LevelOrder, levelEqual, evalCore, convertType } = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  emptyKernelContext,
+  makeKernelContext,
+  kernelExtendLocal
+} = import("core/context")
+@{
+  coreTermHasUnsolvedMeta,
+  coreStrictlyPositive,
+  coreTypeDependencySccs,
+  checkMutualTypeSccGuard
+} = import("core/positivity")
+@{ inferCore, checkCore } = import("core/check")
+@{
+  checkCoreDefinition,
+  checkCoreMutualDefinitions,
+  checkCoreProgram
+} = import("core/program")
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+typeOne: CoreTerm = Universe(
+  AppGroup(Global("std:S", None), [Global("std:Z", None)], None),
+  None
+)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+strTy: CoreTerm = Global("std:String", None)
+
+natTy: CoreTerm = Global("std:Nat", None)
+
+boolTy: CoreTerm = Global(boolTypeId, None)
+
+unitTy: CoreTerm = Global("std:Unit", None)
+
+mkB: (String, CoreTerm) -> Binder
+mkB = (name, ty) =>
+  makeBinder(Some(name), ty, Default, Explicit, NoneRole, None)
+
+mkBErased: (String, CoreTerm) -> Binder
+mkBErased = (name, ty) =>
+  makeBinder(Some(name), ty, Erased, Explicit, NoneRole, None)
+
+mkBImpl: (String, CoreTerm) -> Binder
+mkBImpl = (name, ty) =>
+  makeBinder(Some(name), ty, Erased, Implicit, NoneRole, None)
+
+mkNatZ: CoreTerm = Constructor(natTy, "Z", Some("std:Nat:ctor:Z"), [], None)
+
+mkNatS: CoreTerm -> CoreTerm
+mkNatS = n => Constructor(natTy, "S", Some("std:Nat:ctor:S"), [n], None)
+
+mkBoolTrue: CoreTerm = Constructor(
+  boolTy,
+  trueCtorName,
+  Some(trueCtorUid),
+  [],
+  None
+)
+
+mkBoolFalse: CoreTerm = Constructor(
+  boolTy,
+  falseCtorName,
+  Some(falseCtorUid),
+  [],
+  None
+)
+
+mkDef: (String, CoreDefKind, CoreTerm, Maybe(CoreTerm)) -> CoreDef
+mkDef = (id, kind, sig, body) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = body,
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = False,
+  runtimeRepresentation = ReprNone,
+  mutualGroupId = None,
+  span = None
+}
+
+mkMutualDef: (String, CoreDefKind, CoreTerm, CoreTerm, String) -> CoreDef
+mkMutualDef = (id, kind, sig, body, gid) => {
+  ...mkDef(id, kind, sig, Some(body)),
+  mutualGroupId = Some(gid)
+}
+
+expectErrCode: <A: Type>(Result(A, Diagnostic), String) -> TestResult
+expectErrCode = <A: Type>(res, expectedCode) =>
+  match (res) {
+    @Ok(_) => fail("expected Err(" + expectedCode + "), got Ok"),
+    @Err(d) => expectEq<String>(d.code, expectedCode)
+  }
+
+expectOkResult: <A: Type>(Result(A, Diagnostic)) -> TestResult
+expectOkResult = <A: Type>(res) =>
+  match (res) {
+    @Ok(_) => expectTrue(True),
+    @Err(d) => fail("expected Ok, got Err(" + d.code + "): " + d.message)
+  }
+
+mkVectDef: () -> CoreDef
+mkVectDef = () =>
+  let sig = PiGroup(
+    [mkB("A", typeZero), mkB("n", natTy)],
+    typeZero,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let nilSpec: ConstructorSpec = {
+    name = "Nil",
+    uniqueId = Some("test:Vect:Nil"),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let consSpec: ConstructorSpec = {
+    name = "Cons",
+    uniqueId = Some("test:Vect:Cons"),
+    payloadTypes = [
+      Var(2, None),
+      AppGroup(Global("test:Vect", None), [Var(2, None), Var(0, None)], None)
+    ],
+    payloadMultiplicities = [Default, Default],
+    payloadNames = [Some("head"), Some("tail")],
+    proofBinders = [],
+    span = None
+  } in
+  let nilBranch: CaseAlternative = {
+    constructorName = "Z",
+    constructorUniqueId = Some("std:Nat:ctor:Z"),
+    binders = [],
+    indexBinders = [],
+    isImpossible = False,
+    body = Some(Choice(Some("test:Vect"), [nilSpec], None)),
+    span = None
+  } in
+  let consBranch: CaseAlternative = {
+    constructorName = "S",
+    constructorUniqueId = Some("std:Nat:ctor:S"),
+    binders = [mkB("k", natTy)],
+    indexBinders = [],
+    isImpossible = False,
+    body = Some(Choice(Some("test:Vect"), [consSpec], None)),
+    span = None
+  } in
+  let body = LamGroup(
+    [mkB("A", typeZero), mkB("n", natTy)],
+    Case(Var(0, None), natTy, typeZero, None, [nilBranch, consBranch], None),
+    None
+  ) in
+  mkDef("test:Vect", DefRecursiveFunction, sig, Some(body))
+
+mkLtNatDef: () -> CoreDef
+mkLtNatDef = () =>
+  let sig = PiGroup(
+    [mkB("a", natTy), mkB("b", natTy)],
+    typeZero,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let body = LamGroup(
+    [mkB("a", natTy), mkB("b", natTy)],
+    makeEqualTypeApplication(natTy, mkNatS(Var(1, None)), Var(0, None), None),
+    None
+  ) in
+  mkDef("test:LtNat", DefFunction, sig, Some(body))
+
+testPiLamApp: Test = test(
+  "dependent PiGroup/LamGroup/AppGroup accept and reject",
+  () =>
+    let ctx0 = makeEvalCtx(standardCoreEnv()) in
+    let kctx = emptyKernelContext() in
+    let polyIdTy = PiGroup(
+      [mkBImpl("A", typeZero), mkB("x", Var(0, None))],
+      Var(1, None),
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let polyId = LamGroup(
+      [mkBImpl("A", typeZero), mkB("x", Var(0, None))],
+      Var(0, None),
+      None
+    ) in
+    let appGood = AppGroup(polyId, [intTy, Literal(IntVal(42), None)], None) in
+    let appBadArity = AppGroup(polyId, [intTy], None) in
+    let appBadArg = AppGroup(
+      polyId,
+      [intTy, Literal(StringVal("oops"), None)],
+      None
+    ) in
+    let badMetaLam = LamGroup(
+      [mkB("A", typeZero), mkB("x", Var(0, None))],
+      Var(0, None),
+      None
+    ) in
+    let badNonFn = AppGroup(
+      Literal(IntVal(1), None),
+      [Literal(IntVal(2), None)],
+      None
+    ) in
+    let @Ok(tyRes) = evalCore(ctx0, polyIdTy, [])
+      else! @Err(e) => fail(e.message) in
+    let @Ok(appRes) = inferCore(tyRes.ctx, kctx, appGood)
+      else! @Err(e) => fail(e.message) in
+    let @Ok(intSem) = evalCore(appRes.ctx, intTy, [])
+      else! @Err(e) => fail(e.message) in
+    let conv = convertType(intSem.ctx, appRes.value, intSem.value, []) in
+    expectAll([
+      expectOkResult<Unit>(
+        match (checkCore(tyRes.ctx, kctx, polyId, tyRes.value)) {
+          @Ok(_) => Ok({}),
+          @Err(e) => Err(e)
+        }
+      ),
+      expectTrue(conv.ok),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, appBadArity),
+        "arity-mismatch"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, appBadArg),
+        "type-mismatch"
+      ),
+      expectErrCode<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(tyRes.ctx, kctx, badMetaLam, tyRes.value),
+        "binder-mismatch"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, badNonFn),
+        "not-a-function"
+      )
+    ])
+)
+
+testUniverseAndTypePositionGlobals: Test = test(
+  "universe levels and pure/total type-position enforcement",
+  () =>
+    let impureDef: CoreDef = {
+      ...mkDef("test:impureTy", DefFunction, typeZero, Some(intTy)),
+      pureP = False
+    } in
+    let nonTotalDef: CoreDef = {
+      ...mkDef("test:nonTotalTy", DefFunction, typeZero, Some(intTy)),
+      totalP = False
+    } in
+    let ctx0 = evalCtxRegisterDef(
+      evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), impureDef),
+      nonTotalDef
+    ) in
+    let kctx = makeKernelContext([], Some(ctx0.globals)) in
+    let univDepPi = PiGroup(
+      [mkBErased("i", natTy)],
+      Universe(Var(0, None), None),
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let badUnivLvl = Universe(Literal(StringVal("bad"), None), None) in
+    let piUsingImpure = PiGroup(
+      [mkB("x", Global("test:impureTy", None))],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let piUsingNonTotal = PiGroup(
+      [mkB("x", Global("test:nonTotalTy", None))],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let @Ok(uRes) = inferCore(ctx0, kctx, univDepPi)
+      else! @Err(e) => fail(e.message) in
+    let isOmega = match (uRes.value) {
+      @SemUniverse(@SemLevelOmega, _, _, _) => True,
+      _ => False
+    } in
+    expectAll([
+      expectTrue(isOmega),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, badUnivLvl),
+        "invalid-universe-level"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, piUsingImpure),
+        "impure-in-type"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, piUsingNonTotal),
+        "non-total-in-type"
+      )
+    ])
+)
+
+testDependentRecords: Test = test(
+  "dependent RecordType, RecordValue, and Projection",
+  () =>
+    let ctx0 = makeEvalCtx(standardCoreEnv()) in
+    let kctx = emptyKernelContext() in
+    let depRecTy = RecordType(
+      [
+        makeKey("T", typeZero, Erased, None),
+        makeKey("val", Var(0, None), Default, None)
+      ],
+      None
+    ) in
+    let depRecVal = RecordValue(
+      [
+        { name = "T", value = intTy, span = None },
+        { name = "val", value = Literal(IntVal(7), None), span = None }
+      ],
+      None
+    ) in
+    let badRecVal = RecordValue(
+      [
+        { name = "T", value = intTy, span = None },
+        { name = "val", value = Literal(StringVal("no"), None), span = None }
+      ],
+      None
+    ) in
+    let dupRecTy = RecordType(
+      [makeKey("x", intTy, Default, None), makeKey("x", strTy, Default, None)],
+      None
+    ) in
+    let @Ok(tySem) = evalCore(ctx0, depRecTy, [])
+      else! @Err(e) => fail(e.message) in
+    let letProj = Let(
+      mkB("r", depRecTy),
+      depRecVal,
+      Projection(Var(0, None), "val", None),
+      None
+    ) in
+    let badMissingProj = Projection(depRecVal, "nope", None) in
+    let badNonRecProj = Projection(Literal(IntVal(1), None), "x", None) in
+    let @Ok(projRes) = inferCore(tySem.ctx, kctx, letProj)
+      else! @Err(e) => fail(e.message) in
+    let @Ok(intSem) = evalCore(projRes.ctx, intTy, [])
+      else! @Err(e) => fail(e.message) in
+    let conv = convertType(intSem.ctx, projRes.value, intSem.value, []) in
+    expectAll([
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, depRecTy)
+      ),
+      expectOkResult<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(tySem.ctx, kctx, depRecVal, tySem.value)
+      ),
+      expectTrue(conv.ok),
+      expectErrCode<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(tySem.ctx, kctx, badRecVal, tySem.value),
+        "type-mismatch"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, dupRecTy),
+        "duplicate-field"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, badMissingProj),
+        "missing-field"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, badNonRecProj),
+        "not-a-record"
+      )
+    ])
+)
+
+testChoiceProofBindersAndCase: Test = test(
+  "Choice with dependent proof binders, Constructor, and Case",
+  () =>
+    let ctx0 = makeEvalCtx(standardCoreEnv()) in
+    let kctx = emptyKernelContext() in
+    let proofSpec: ConstructorSpec = {
+      name = "Witness",
+      uniqueId = Some("test:Witness"),
+      payloadTypes = [natTy],
+      payloadMultiplicities = [Default],
+      payloadNames = [Some("n")],
+      proofBinders = [
+        mkBErased(
+          "eq",
+          makeEqualTypeApplication(natTy, Var(0, None), mkNatZ, None)
+        )
+      ],
+      span = None
+    } in
+    let boxChoice = Choice(Some("test:ZeroBox"), [proofSpec], None) in
+    let goodCtor = Constructor(
+      boxChoice,
+      "Witness",
+      Some("test:Witness"),
+      [mkNatZ, CoreRefl(natTy, mkNatZ, None)],
+      None
+    ) in
+    let badCtorProof = Constructor(
+      boxChoice,
+      "Witness",
+      Some("test:Witness"),
+      [mkNatS(mkNatZ), CoreRefl(natTy, mkNatZ, None)],
+      None
+    ) in
+    let goodCase = Case(
+      goodCtor,
+      boxChoice,
+      natTy,
+      None,
+      [
+        {
+          constructorName = "Witness",
+          constructorUniqueId = Some("test:Witness"),
+          binders = [
+            mkB("n", natTy),
+            mkBErased(
+              "eq",
+              makeEqualTypeApplication(natTy, Var(0, None), mkNatZ, None)
+            )
+          ],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Var(1, None)),
+          span = None
+        }
+      ],
+      None
+    ) in
+    let badImpossible = Case(
+      mkBoolTrue,
+      boolTy,
+      intTy,
+      None,
+      [
+        {
+          constructorName = trueCtorName,
+          constructorUniqueId = Some(trueCtorUid),
+          binders = [],
+          indexBinders = [],
+          isImpossible = True,
+          body = None,
+          span = None
+        }
+      ],
+      None
+    ) in
+    expectAll([
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, boxChoice)
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, goodCtor)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, badCtorProof),
+        "type-mismatch"
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, goodCase)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, badImpossible),
+        "invalid-impossible-branch"
+      )
+    ])
+)
+
+mkSameDef: () -> CoreDef
+mkSameDef = () =>
+  let sig = PiGroup(
+    [mkB("a", natTy), mkB("b", natTy)],
+    typeZero,
+    True,
+    Default,
+    Default,
+    None
+  ) in
+  let bothZSpec: ConstructorSpec = {
+    name = "BothZ",
+    uniqueId = Some("test:Same:BothZ"),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let bothSSpec: ConstructorSpec = {
+    name = "BothS",
+    uniqueId = Some("test:Same:BothS"),
+    payloadTypes = [],
+    payloadMultiplicities = [],
+    payloadNames = [],
+    proofBinders = [],
+    span = None
+  } in
+  let body = LamGroup(
+    [mkB("a", natTy), mkB("b", natTy)],
+    Case(
+      Var(1, None),
+      natTy,
+      typeZero,
+      None,
+      [
+        {
+          constructorName = "Z",
+          constructorUniqueId = Some("std:Nat:ctor:Z"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(
+            Case(
+              Var(0, None),
+              natTy,
+              typeZero,
+              None,
+              [
+                {
+                  constructorName = "Z",
+                  constructorUniqueId = Some("std:Nat:ctor:Z"),
+                  binders = [],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(Choice(Some("test:Same"), [bothZSpec], None)),
+                  span = None
+                },
+                {
+                  constructorName = "S",
+                  constructorUniqueId = Some("std:Nat:ctor:S"),
+                  binders = [mkB("j", natTy)],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(Choice(Some("test:Same"), [], None)),
+                  span = None
+                }
+              ],
+              None
+            )
+          ),
+          span = None
+        },
+        {
+          constructorName = "S",
+          constructorUniqueId = Some("std:Nat:ctor:S"),
+          binders = [mkB("k", natTy)],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(
+            Case(
+              Var(1, None),
+              natTy,
+              typeZero,
+              None,
+              [
+                {
+                  constructorName = "Z",
+                  constructorUniqueId = Some("std:Nat:ctor:Z"),
+                  binders = [],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(Choice(Some("test:Same"), [], None)),
+                  span = None
+                },
+                {
+                  constructorName = "S",
+                  constructorUniqueId = Some("std:Nat:ctor:S"),
+                  binders = [mkB("j", natTy)],
+                  indexBinders = [],
+                  isImpossible = False,
+                  body = Some(Choice(Some("test:Same"), [bothSSpec], None)),
+                  span = None
+                }
+              ],
+              None
+            )
+          ),
+          span = None
+        }
+      ],
+      None
+    ),
+    None
+  ) in
+  mkDef("test:Same", DefRecursiveFunction, sig, Some(body))
+
+testIndexedFamilyVectCase: Test = test(
+  "indexed family Vect Case with impossible branch and index binder refinement",
+  () =>
+    let ctx0 = evalCtxRegisterDef(
+      evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), mkVectDef()),
+      mkSameDef()
+    ) in
+    let vectIntZ = AppGroup(Global("test:Vect", None), [intTy, mkNatZ], None) in
+    let vectIntVar: CoreTerm -> CoreTerm = nTerm =>
+      AppGroup(Global("test:Vect", None), [intTy, nTerm], None) in
+    let sameVarZ: CoreTerm -> CoreTerm = nTerm =>
+      AppGroup(Global("test:Same", None), [nTerm, mkNatZ], None) in
+    let kctx0 = emptyKernelContext() in
+    let @Ok(vzSem) = evalCore(ctx0, vectIntZ, [])
+      else! @Err(e) => fail(e.message) in
+    let kctxZ = kernelExtendLocal(
+      kctx0,
+      Some("v"),
+      vzSem.value,
+      Default,
+      Explicit,
+      None,
+      None
+    ) in
+    let goodCaseZ = Case(
+      Var(0, None),
+      vectIntZ,
+      intTy,
+      None,
+      [
+        {
+          constructorName = "Nil",
+          constructorUniqueId = Some("test:Vect:Nil"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Literal(IntVal(0), None)),
+          span = None
+        },
+        {
+          constructorName = "Cons",
+          constructorUniqueId = Some("test:Vect:Cons"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = True,
+          body = None,
+          span = None
+        }
+      ],
+      None
+    ) in
+    let badCaseZ = Case(
+      Var(0, None),
+      vectIntZ,
+      intTy,
+      None,
+      [
+        {
+          constructorName = "Cons",
+          constructorUniqueId = Some("test:Vect:Cons"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Literal(IntVal(1), None)),
+          span = None
+        }
+      ],
+      None
+    ) in
+    let @Ok(natSem) = evalCore(vzSem.ctx, natTy, [])
+      else! @Err(e) => fail(e.message) in
+    let kctxN = kernelExtendLocal(
+      kctx0,
+      Some("n"),
+      natSem.value,
+      Default,
+      Explicit,
+      None,
+      None
+    ) in
+    let @Ok(vnSem) = evalCore(
+      natSem.ctx,
+      vectIntVar(Var(0, None)),
+      [makeSemNeutralVar(0)]
+    )
+      else! @Err(e) => fail(e.message) in
+    let kctxNVec = kernelExtendLocal(
+      kctxN,
+      Some("v"),
+      vnSem.value,
+      Default,
+      Explicit,
+      None,
+      None
+    ) in
+    let goodFamilyCase = Case(
+      Var(0, None),
+      vectIntVar(Var(1, None)),
+      intTy,
+      None,
+      [
+        {
+          constructorName = "Nil",
+          constructorUniqueId = Some("test:Vect:Nil"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Literal(IntVal(0), None)),
+          span = None
+        },
+        {
+          constructorName = "Cons",
+          constructorUniqueId = Some("test:Vect:Cons"),
+          binders = [
+            mkB("h", intTy),
+            mkB(
+              "t",
+              AppGroup(Global("test:Vect", None), [intTy, Var(1, None)], None)
+            )
+          ],
+          indexBinders = [mkBErased("k", natTy)],
+          isImpossible = False,
+          body = Some(Var(1, None)),
+          span = None
+        }
+      ],
+      None
+    ) in
+    let @Ok(sameSem) = evalCore(
+      vnSem.ctx,
+      sameVarZ(Var(0, None)),
+      [makeSemNeutralVar(0)]
+    )
+      else! @Err(e) => fail(e.message) in
+    let kctxSame = kernelExtendLocal(
+      kctxN,
+      Some("s"),
+      sameSem.value,
+      Default,
+      Explicit,
+      None,
+      None
+    ) in
+    let goodSameImpossible = Case(
+      Var(0, None),
+      sameVarZ(Var(1, None)),
+      intTy,
+      None,
+      [
+        {
+          constructorName = "BothZ",
+          constructorUniqueId = Some("test:Same:BothZ"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Literal(IntVal(1), None)),
+          span = None
+        },
+        {
+          constructorName = "BothS",
+          constructorUniqueId = Some("test:Same:BothS"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = True,
+          body = None,
+          span = None
+        }
+      ],
+      None
+    ) in
+    let badSameReachable = Case(
+      Var(0, None),
+      sameVarZ(Var(1, None)),
+      intTy,
+      None,
+      [
+        {
+          constructorName = "BothS",
+          constructorUniqueId = Some("test:Same:BothS"),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Literal(IntVal(2), None)),
+          span = None
+        }
+      ],
+      None
+    ) in
+    expectAll([
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(vzSem.ctx, kctxZ, goodCaseZ)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(vzSem.ctx, kctxZ, badCaseZ),
+        "unknown-constructor"
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(vnSem.ctx, kctxNVec, goodFamilyCase)
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(sameSem.ctx, kctxSame, goodSameImpossible)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(sameSem.ctx, kctxSame, badSameReachable),
+        "invalid-index-refinement"
+      )
+    ])
+)
+
+testReflRewriteAndEqualityCase: Test = test(
+  "CoreRefl, Rewrite, and Equality Case (including impossible Refl)",
+  () =>
+    let ctx0 = makeEvalCtx(standardCoreEnv()) in
+    let kctx = emptyKernelContext() in
+    let reflGood = CoreRefl(natTy, mkNatZ, None) in
+    let reflBadLevel = CoreRefl(typeZero, intTy, None) in
+    let motive = LamGroup([mkB("x", natTy)], intTy, None) in
+    let rwGood = Rewrite(motive, reflGood, Literal(IntVal(9), None), None) in
+    let rwBadProof = Rewrite(
+      motive,
+      Literal(IntVal(1), None),
+      Literal(IntVal(9), None),
+      None
+    ) in
+    let absurdEqTy = makeEqualTypeApplication(
+      natTy,
+      mkNatZ,
+      mkNatS(mkNatZ),
+      None
+    ) in
+    let @Ok(absurdSem) = evalCore(ctx0, absurdEqTy, [])
+      else! @Err(e) => fail(e.message) in
+    let kctxAbsurd = kernelExtendLocal(
+      kctx,
+      Some("pf"),
+      absurdSem.value,
+      Erased,
+      Explicit,
+      None,
+      None
+    ) in
+    let eqCaseImpossible = Case(
+      Var(0, None),
+      absurdEqTy,
+      intTy,
+      None,
+      [
+        {
+          constructorName = reflCtorName,
+          constructorUniqueId = Some(reflCtorUid),
+          binders = [],
+          indexBinders = [],
+          isImpossible = True,
+          body = None,
+          span = None
+        }
+      ],
+      None
+    ) in
+    let eqCaseReachableBad = Case(
+      Var(0, None),
+      absurdEqTy,
+      intTy,
+      None,
+      [
+        {
+          constructorName = reflCtorName,
+          constructorUniqueId = Some(reflCtorUid),
+          binders = [],
+          indexBinders = [],
+          isImpossible = False,
+          body = Some(Literal(IntVal(0), None)),
+          span = None
+        }
+      ],
+      None
+    ) in
+    expectAll([
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, reflGood)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, reflBadLevel),
+        "type-mismatch"
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, rwGood)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, rwBadProof),
+        "not-an-equality"
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(absurdSem.ctx, kctxAbsurd, eqCaseImpossible)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(absurdSem.ctx, kctxAbsurd, eqCaseReachableBad),
+        "invalid-refl-refinement"
+      )
+    ])
+)
+
+testAccAndWfRec: Test = test(
+  "CoreAcc, CoreAccIntro, and WfRec accept and reject",
+  () =>
+    let ctx0 = evalCtxRegisterDef(
+      makeEvalCtx(standardCoreEnv()),
+      mkLtNatDef()
+    ) in
+    let kctx = emptyKernelContext() in
+    let relTerm = Global("test:LtNat", None) in
+    let accZ = CoreAcc([natTy], relTerm, [mkNatZ], None) in
+    let belowFn = LamGroup(
+      [
+        mkB("y", natTy),
+        mkBErased("lt", AppGroup(relTerm, [Var(0, None), mkNatZ], None))
+      ],
+      Case(
+        Var(0, None),
+        makeEqualTypeApplication(natTy, mkNatS(Var(1, None)), mkNatZ, None),
+        CoreAcc([natTy], relTerm, [Var(1, None)], None),
+        None,
+        [
+          {
+            constructorName = reflCtorName,
+            constructorUniqueId = Some(reflCtorUid),
+            binders = [],
+            indexBinders = [],
+            isImpossible = True,
+            body = None,
+            span = None
+          }
+        ],
+        None
+      ),
+      None
+    ) in
+    let accIntroZ = CoreAccIntro([natTy], relTerm, [mkNatZ], belowFn, None) in
+    let recParamTy = PiGroup(
+      [
+        mkB("y", natTy),
+        mkBErased("lt", AppGroup(relTerm, [Var(0, None), Var(1, None)], None))
+      ],
+      intTy,
+      True,
+      Default,
+      Default,
+      None
+    ) in
+    let stepFn = LamGroup(
+      [mkB("x", natTy), mkB("rec", recParamTy)],
+      Literal(IntVal(123), None),
+      None
+    ) in
+    let wfGood = WfRec(accIntroZ, stepFn, [mkNatZ], None) in
+    let wfBadEvidence = WfRec(
+      Literal(IntVal(0), None),
+      stepFn,
+      [mkNatZ],
+      None
+    ) in
+    let wfBadIdx = WfRec(accIntroZ, stepFn, [mkNatS(mkNatZ)], None) in
+    expectAll([
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, accZ)
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, accIntroZ)
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, wfGood)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, wfBadEvidence),
+        "not-an-acc-proof"
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, wfBadIdx),
+        "wf-rec-index-mismatch"
+      )
+    ])
+)
+
+testNewtypeCoerceMultiplicityAndFixedInts: Test = test(
+  "Newtype, Coerce, MultiplicityType, and fixed-width integer literal bounds",
+  () =>
+    let userIdDef = mkDef(
+      "test:UserId",
+      DefNominal,
+      typeZero,
+      Some(Newtype(Some("test:UserId"), intTy, None))
+    ) in
+    let ctx0 = evalCtxRegisterDef(makeEvalCtx(standardCoreEnv()), userIdDef) in
+    let kctx = emptyKernelContext() in
+    let userIdTy = Global("test:UserId", None) in
+    let coerceToNewtype = Coerce(Literal(IntVal(42), None), userIdTy, None) in
+    let coerceBack = Coerce(coerceToNewtype, intTy, None) in
+    let coerceInvalid = Coerce(Literal(IntVal(42), None), strTy, None) in
+    let multTy = MultiplicityType(Linear, intTy, None) in
+    let @Ok(i8Sem) = evalCore(ctx0, Global("std:Int8", None), [])
+      else! @Err(e) => fail(e.message) in
+    let @Ok(u8Sem) = evalCore(i8Sem.ctx, Global("std:UInt8", None), [])
+      else! @Err(e) => fail(e.message) in
+    expectAll([
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, coerceToNewtype)
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, coerceBack)
+      ),
+      expectErrCode<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, coerceInvalid),
+        "invalid-coercion"
+      ),
+      expectOkResult<{ value: SemVal, ctx: EvalCtx }>(
+        inferCore(ctx0, kctx, multTy)
+      ),
+      expectOkResult<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(i8Sem.ctx, kctx, Literal(IntVal(127), None), i8Sem.value)
+      ),
+      expectOkResult<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(i8Sem.ctx, kctx, Literal(IntVal(-128), None), i8Sem.value)
+      ),
+      expectErrCode<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(i8Sem.ctx, kctx, Literal(IntVal(128), None), i8Sem.value),
+        "integer-literal-out-of-range"
+      ),
+      expectOkResult<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(u8Sem.ctx, kctx, Literal(IntVal(255), None), u8Sem.value)
+      ),
+      expectErrCode<{ value: Unit, ctx: EvalCtx }>(
+        checkCore(u8Sem.ctx, kctx, Literal(IntVal(-1), None), u8Sem.value),
+        "integer-literal-out-of-range"
+      )
+    ])
+)
+
+testPositivityAndUnsolvedMeta: Test = test(
+  "strict positivity rejection and unsolved metavariable detection",
+  () =>
+    let baseEnv = standardCoreEnv() in
+    let badNegBody = Choice(
+      Some("test:Bad"),
+      [
+        {
+          name = "MkBad",
+          uniqueId = Some("test:Bad:MkBad"),
+          payloadTypes = [
+            PiGroup(
+              [mkB("f", Global("test:Bad", None))],
+              natTy,
+              True,
+              Default,
+              Default,
+              None
+            )
+          ],
+          payloadMultiplicities = [Default],
+          payloadNames = [Some("f")],
+          proofBinders = [],
+          span = None
+        }
+      ],
+      None
+    ) in
+    let badDef = mkDef("test:Bad", DefInductive, typeZero, Some(badNegBody)) in
+    let goodListBody = LamGroup(
+      [mkB("A", typeZero)],
+      Choice(
+        Some("test:MyList"),
+        [
+          {
+            name = "MyNil",
+            uniqueId = Some("test:MyList:Nil"),
+            payloadTypes = [],
+            payloadMultiplicities = [],
+            payloadNames = [],
+            proofBinders = [],
+            span = None
+          },
+          {
+            name = "MyCons",
+            uniqueId = Some("test:MyList:Cons"),
+            payloadTypes = [
+              Var(0, None),
+              AppGroup(Global("test:MyList", None), [Var(0, None)], None)
+            ],
+            payloadMultiplicities = [Default, Default],
+            payloadNames = [Some("h"), Some("t")],
+            proofBinders = [],
+            span = None
+          }
+        ],
+        None
+      ),
+      None
+    ) in
+    let goodListDef = mkDef(
+      "test:MyList",
+      DefInductive,
+      PiGroup([mkB("A", typeZero)], typeZero, True, Default, Default, None),
+      Some(goodListBody)
+    ) in
+    let unsolvedEntry: MetaEntry = {
+      id = 1,
+      depth = 0,
+      typeCore = Some(typeZero),
+      typeSemantic = None,
+      status = MetaUnsolved,
+      solutionCore = None,
+      solutionValue = None,
+      rigidLevels = [],
+      globals = None,
+      span = None,
+      reason = None
+    } in
+    let solvedEntry: MetaEntry = {
+      ...unsolvedEntry,
+      id = 2,
+      status = MetaSolved,
+      solutionCore = Some(intTy)
+    } in
+    let metaStore = M.insert<Int, MetaEntry>(
+      M.insert<Int, MetaEntry>(M.empty<Int, MetaEntry>(), 1, unsolvedEntry),
+      2,
+      solvedEntry
+    ) in
+    expectAll([
+      expectFalse(coreStrictlyPositive(badNegBody, "test:Bad", baseEnv, 0, 0)),
+      expectTrue(
+        coreStrictlyPositive(goodListBody, "test:MyList", baseEnv, 1, 0)
+      ),
+      expectTrue(coreTermHasUnsolvedMeta(Meta(1, None), metaStore)),
+      expectFalse(coreTermHasUnsolvedMeta(Meta(2, None), metaStore)),
+      expectErrCode<{ value: CoreDef, ctx: EvalCtx }>(
+        checkCoreDefinition(makeEvalCtx(baseEnv), badDef),
+        "non-positive-recursive-type"
+      ),
+      expectOkResult<{ value: CoreDef, ctx: EvalCtx }>(
+        checkCoreDefinition(makeEvalCtx(baseEnv), goodListDef)
+      )
+    ])
+)
+
+testProgramMutualSccs: Test = test(
+  "checkCoreProgram with guarded mutual types, unguarded alias cycle, and non-positive mutual cycle",
+  () =>
+    let baseEnv = standardCoreEnv() in
+    let evenDef = mkMutualDef(
+      "test:EvenTree",
+      DefInductive,
+      typeZero,
+      Choice(
+        Some("test:EvenTree"),
+        [
+          {
+            name = "ELeaf",
+            uniqueId = Some("test:EvenTree:ELeaf"),
+            payloadTypes = [],
+            payloadMultiplicities = [],
+            payloadNames = [],
+            proofBinders = [],
+            span = None
+          },
+          {
+            name = "ENode",
+            uniqueId = Some("test:EvenTree:ENode"),
+            payloadTypes = [Global("test:OddTree", None)],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("child")],
+            proofBinders = [],
+            span = None
+          }
+        ],
+        None
+      ),
+      "grp-trees"
+    ) in
+    let oddDef = mkMutualDef(
+      "test:OddTree",
+      DefInductive,
+      typeZero,
+      Choice(
+        Some("test:OddTree"),
+        [
+          {
+            name = "ONode",
+            uniqueId = Some("test:OddTree:ONode"),
+            payloadTypes = [Global("test:EvenTree", None)],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("child")],
+            proofBinders = [],
+            span = None
+          }
+        ],
+        None
+      ),
+      "grp-trees"
+    ) in
+    let fnDef = mkMutualDef(
+      "test:mkLeaf",
+      DefFunction,
+      Global("test:EvenTree", None),
+      Constructor(
+        Global("test:EvenTree", None),
+        "ELeaf",
+        Some("test:EvenTree:ELeaf"),
+        [],
+        None
+      ),
+      "grp-trees"
+    ) in
+    let aliasA = mkMutualDef(
+      "test:AliasA",
+      DefAlias,
+      typeZero,
+      Global("test:AliasB", None),
+      "grp-alias"
+    ) in
+    let aliasB = mkMutualDef(
+      "test:AliasB",
+      DefAlias,
+      typeZero,
+      Global("test:AliasA", None),
+      "grp-alias"
+    ) in
+    let negA = mkMutualDef(
+      "test:NegA",
+      DefInductive,
+      typeZero,
+      Choice(
+        Some("test:NegA"),
+        [
+          {
+            name = "MkNegA",
+            uniqueId = Some("test:NegA:Mk"),
+            payloadTypes = [
+              PiGroup(
+                [mkB("b", Global("test:NegB", None))],
+                natTy,
+                True,
+                Default,
+                Default,
+                None
+              )
+            ],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("f")],
+            proofBinders = [],
+            span = None
+          }
+        ],
+        None
+      ),
+      "grp-neg"
+    ) in
+    let negB = mkMutualDef(
+      "test:NegB",
+      DefInductive,
+      typeZero,
+      Choice(
+        Some("test:NegB"),
+        [
+          {
+            name = "MkNegB",
+            uniqueId = Some("test:NegB:Mk"),
+            payloadTypes = [Global("test:NegA", None)],
+            payloadMultiplicities = [Default],
+            payloadNames = [Some("a")],
+            proofBinders = [],
+            span = None
+          }
+        ],
+        None
+      ),
+      "grp-neg"
+    ) in
+    expectAll([
+      expectOkResult(checkCoreProgram(baseEnv, [evenDef, oddDef, fnDef], [])),
+      expectErrCode(
+        checkCoreProgram(baseEnv, [aliasA, aliasB], []),
+        "non-positive-recursive-type"
+      ),
+      expectErrCode(
+        checkCoreProgram(baseEnv, [negA, negB], []),
+        "non-positive-recursive-type"
+      )
+    ])
+)
+
+tests: List(Test) = [
+  suite(
+    "core/check",
+    [
+      testPiLamApp,
+      testUniverseAndTypePositionGlobals,
+      testDependentRecords,
+      testChoiceProofBindersAndCase,
+      testIndexedFamilyVectCase,
+      testReflRewriteAndEqualityCase,
+      testAccAndWfRec,
+      testNewtypeCoerceMultiplicityAndFixedInts,
+      testPositivityAndUnsolvedMeta,
+      testProgramMutualSccs
+    ]
+  )
+]
+
+export { tests }

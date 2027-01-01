@@ -1,0 +1,579 @@
+M = import("std:map")
+@{ Diagnostic } = import("frontend/span")
+@{
+  CoreDefKind,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  lookupCoreDef,
+  registerCoreDef,
+  coreTermHasMeta
+} = import("core/ast")
+import impl "core/ast"
+@{
+  EvalCtx,
+  EvalOut,
+  makeEvalCtx,
+  evalCtxWithGlobals,
+  evalCtxRegisterDef
+} = import("core/value")
+@{ evalCore } = import("core/nbe")
+@{
+  kernelErr,
+  makeKernelContext,
+  kernelRequireUniverse
+} = import("core/context")
+@{
+  coreTermContainsGlobal,
+  coreLeadingLambdaParamCount,
+  coreLeadingLambdaBody,
+  coreStrictlyPositiveInTargets,
+  coreStrictlyPositive,
+  coreDefTypeLevel,
+  coreTypeDependencySccs,
+  checkMutualTypeSccGuard
+} = import("core/positivity")
+@{ inferCore, checkCore } = import("core/check")
+@{ checkCoreDefinitionMultiplicity } = import("core/multiplicity")
+
+isSupportedDefKind: CoreDefKind -> Bool
+isSupportedDefKind =
+  @DefAlias => True
+  <| @DefFunction => True
+  <| @DefRecursiveFunction => True
+  <| @DefInductive => True
+  <| @DefNominal => True
+  <| @DefOracle => True
+  <| @DefTypeFamily => False
+
+isChoiceExpr: CoreTerm -> Bool
+isChoiceExpr = term =>
+  match (coreLeadingLambdaBody(term)) {
+    @Choice(_, _, _) => True,
+    _ => False
+  }
+
+isNewtypeExpr: CoreTerm -> Bool
+isNewtypeExpr = term =>
+  match (coreLeadingLambdaBody(term)) {
+    @Newtype(_, _, _) => True,
+    _ => False
+  }
+
+defBodyHasMeta: Maybe(CoreTerm) -> Bool
+defBodyHasMeta = @None => False <| @Some(b) => coreTermHasMeta(b)
+
+checkCoreDefinition: (EvalCtx, CoreDef) -> EvalOut(CoreDef)
+checkCoreDefinition = (ctx, def) =>
+  if def.id == "" then
+    Err(
+      kernelErr(
+        "invalid-definition",
+        "definition id must be a non-empty string",
+        def.span
+      )
+    )
+  else if !isSupportedDefKind(def.kind) then
+    Err(
+      kernelErr(
+        "unsupported-definition-kind",
+        "unsupported definition kind for " + def.id,
+        def.span
+      )
+    )
+  else if coreTermHasMeta(def.signature) || defBodyHasMeta(def.body) then
+    Err(
+      kernelErr(
+        "unsolved-metavariable",
+        "definition contains an unsolved metavariable",
+        def.span
+      )
+    )
+  else
+    let isRecursive = def.kind == DefRecursiveFunction
+      || def.kind == DefInductive
+      || def.kind == DefNominal in
+    let checkCtx = if isRecursive
+      && isNone(lookupCoreDef(ctx.globals, def.id)) then
+      let placeholder: CoreDef = {
+        ...def,
+        body = None,
+        totalP = False,
+        pureP = True
+      } in
+      evalCtxRegisterDef(ctx, placeholder)
+    else
+      ctx in
+    let kctx = makeKernelContext([def.id], Some(checkCtx.globals)) in
+    let @Ok(@{ sigTy = value, ctx1 = ctx }) = inferCore(
+      checkCtx,
+      kctx,
+      def.signature
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+      ctx1,
+      sigTy,
+      def.signature,
+      kctx
+    )
+      else! @Err(e) => Err(e) in
+    if def.kind == DefOracle then
+      match (def.body) {
+        @Some(_) =>
+          Err(
+            kernelErr(
+              "invalid-oracle-definition",
+              "oracle definition must not have a body",
+              def.span
+            )
+          ),
+        @None =>
+          Ok({ value = def, ctx = evalCtxWithGlobals(ctx2, ctx.globals) })
+      }
+    else
+      match (def.body) {
+        @None =>
+          Err(kernelErr("missing-body", "definition has no body", def.span)),
+        @Some(body) =>
+          let @Ok(@{ declaredTy = value, ctx3 = ctx }) = evalCore(
+            ctx2,
+            def.signature,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ ctx4 = ctx }) = checkCore(ctx3, kctx, body, declaredTy)
+            else! @Err(e) => Err(e) in
+          let @Ok(
+            _
+          ) = if def.kind == DefInductive || def.kind == DefNominal then
+            if !isChoiceExpr(body) && !isNewtypeExpr(body) then
+              Err(
+                kernelErr(
+                  "invalid-choice-definition",
+                  "inductive or nominal definition must contain a choice or newtype",
+                  def.span
+                )
+              )
+            else if !coreStrictlyPositive(
+              body,
+              def.id,
+              ctx4.globals,
+              coreLeadingLambdaParamCount(body),
+              0
+            ) then
+              Err(
+                kernelErr(
+                  "non-positive-recursive-type",
+                  "recursive type "
+                    + def.id
+                    + " contains a non-positive occurrence",
+                  def.span
+                )
+              )
+            else
+              Ok({})
+          else
+            Ok({})
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ ctx5 = ctx }) = checkCoreDefinitionMultiplicity(
+            ctx4,
+            def,
+            Some(inferCore)
+          )
+            else! @Err(e) => Err(e) in
+          Ok({ value = def, ctx = evalCtxWithGlobals(ctx5, ctx.globals) })
+      }
+
+validateMutualDefsLoop: (GlobalEnv, List(CoreDef), M.Map(String, Bool)) ->
+  Result(Unit, Diagnostic)
+validateMutualDefsLoop <- (baseEnv, defs, seen) =>
+  match (defs) {
+    @[] => Ok({}),
+    @[def, ...rest] =>
+      if def.id == "" then
+        Err(
+          kernelErr(
+            "invalid-definition",
+            "definition id must be a non-empty string",
+            def.span
+          )
+        )
+      else if M.member<String, Bool>(seen, def.id)
+        || isSome(lookupCoreDef(baseEnv, def.id)) then
+        Err(
+          kernelErr(
+            "duplicate-definition",
+            "duplicate definition " + def.id,
+            def.span
+          )
+        )
+      else if !isSupportedDefKind(def.kind) then
+        Err(
+          kernelErr(
+            "unsupported-definition-kind",
+            "unsupported definition kind for " + def.id,
+            def.span
+          )
+        )
+      else if coreTermHasMeta(def.signature) || defBodyHasMeta(def.body) then
+        Err(
+          kernelErr(
+            "unsolved-metavariable",
+            "definition contains an unsolved metavariable",
+            def.span
+          )
+        )
+      else if def.kind != DefOracle && isNone(def.body) then
+        Err(kernelErr("missing-body", "definition has no body", def.span))
+      else
+        validateMutualDefsLoop(
+          baseEnv,
+          rest,
+          M.insert<String, Bool>(seen, def.id, True)
+        )
+  }
+
+registerPlaceholders: (EvalCtx, List(CoreDef)) -> EvalCtx
+registerPlaceholders <- (ctx, defs) =>
+  match (defs) {
+    @[] => ctx,
+    @[def, ...rest] =>
+      let placeholder: CoreDef = { ...def, body = None } in
+      registerPlaceholders(evalCtxRegisterDef(ctx, placeholder), rest)
+  }
+
+checkMutualSigsLoop: (EvalCtx, List(String), List(CoreDef)) -> EvalOut(Unit)
+checkMutualSigsLoop <- (ctx, pureTypeIds, defs) =>
+  match (defs) {
+    @[] => Ok({ value = {}, ctx = ctx }),
+    @[def, ...rest] =>
+      let sigCtx = makeKernelContext(pureTypeIds, Some(ctx.globals)) in
+      let @Ok(@{ sigTy = value, ctx1 = ctx }) = inferCore(
+        ctx,
+        sigCtx,
+        def.signature
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+        ctx1,
+        sigTy,
+        def.signature,
+        sigCtx
+      )
+        else! @Err(e) => Err(e) in
+      checkMutualSigsLoop(ctx2, pureTypeIds, rest)
+  }
+
+checkMutualTypeSccBodiesLoop: (EvalCtx, List(String), List(CoreDef)) ->
+  EvalOut(Unit)
+checkMutualTypeSccBodiesLoop <- (ctx, pureTypeIds, defs) =>
+  match (defs) {
+    @[] => Ok({ value = {}, ctx = ctx }),
+    @[def, ...rest] =>
+      match (def.body) {
+        @None =>
+          Err(kernelErr("missing-body", "definition has no body", def.span)),
+        @Some(body) =>
+          let kctx = makeKernelContext(pureTypeIds, Some(ctx.globals)) in
+          let @Ok(@{ declaredTy = value, ctx1 = ctx }) = evalCore(
+            ctx,
+            def.signature,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ ctx2 = ctx }) = checkCore(ctx1, kctx, body, declaredTy)
+            else! @Err(e) => Err(e) in
+          let @Ok(
+            _
+          ) = if def.kind == DefInductive || def.kind == DefNominal then
+            if !isChoiceExpr(body) && !isNewtypeExpr(body) then
+              Err(
+                kernelErr(
+                  "invalid-choice-definition",
+                  "inductive or nominal definition must contain a choice or newtype",
+                  def.span
+                )
+              )
+            else
+              Ok({})
+          else
+            Ok({})
+            else! @Err(e) => Err(e) in
+          let promoted = evalCtxRegisterDef(ctx2, def) in
+          checkMutualTypeSccBodiesLoop(promoted, pureTypeIds, rest)
+      }
+  }
+
+checkMutualSccPositivityLoop: (GlobalEnv, List(String), List(CoreDef)) ->
+  Result(Unit, Diagnostic)
+checkMutualSccPositivityLoop <- (gEnv, sccIds, defs) =>
+  match (defs) {
+    @[] => Ok({}),
+    @[def, ...rest] =>
+      match (def.body) {
+        @None => checkMutualSccPositivityLoop(gEnv, sccIds, rest),
+        @Some(body) =>
+          if !coreStrictlyPositiveInTargets(
+            body,
+            sccIds,
+            gEnv,
+            0,
+            None,
+            None
+          ) then
+            Err(
+              kernelErr(
+                "non-positive-recursive-type",
+                "mutual recursive type "
+                  + def.id
+                  + " contains a non-positive occurrence",
+                def.span
+              )
+            )
+          else
+            checkMutualSccPositivityLoop(gEnv, sccIds, rest)
+      }
+  }
+
+checkMutualTypeSccsLoop: (EvalCtx, List(String), List(List(CoreDef))) ->
+  EvalOut(Unit)
+checkMutualTypeSccsLoop <- (ctx, pureTypeIds, sccs) =>
+  match (sccs) {
+    @[] => Ok({ value = {}, ctx = ctx }),
+    @[scc, ...rest] =>
+      let sccLen = listLenInt<CoreDef>(scc) in
+      let sccIds = mapList<CoreDef, String>(scc, d => d.id) in
+      let selfRecursive = if sccLen == 1 then
+        match (scc) {
+          @[single] =>
+            match (single.body) {
+              @Some(b) => coreTermContainsGlobal(b, single.id),
+              @None => False
+            },
+          _ => False
+        }
+      else
+        False in
+      let recursiveScc = sccLen > 1 || selfRecursive in
+      let @Ok(_) = if recursiveScc then checkMutualTypeSccGuard(scc) else Ok({})
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx1 = ctx }) = checkMutualTypeSccBodiesLoop(
+        ctx,
+        pureTypeIds,
+        scc
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(_) = if recursiveScc then
+        if sccLen == 1 then
+          match (scc) {
+            @[single] =>
+              match (single.body) {
+                @Some(body) =>
+                  if !coreStrictlyPositive(
+                    body,
+                    single.id,
+                    ctx1.globals,
+                    coreLeadingLambdaParamCount(body),
+                    0
+                  ) then
+                    Err(
+                      kernelErr(
+                        "non-positive-recursive-type",
+                        "recursive type "
+                          + single.id
+                          + " contains a non-positive occurrence",
+                        single.span
+                      )
+                    )
+                  else
+                    Ok({}),
+                @None => Ok({})
+              },
+            _ => Ok({})
+          }
+        else
+          checkMutualSccPositivityLoop(ctx1.globals, sccIds, scc)
+      else
+        Ok({})
+        else! @Err(e) => Err(e) in
+      checkMutualTypeSccsLoop(ctx1, pureTypeIds, rest)
+  }
+
+checkMutualOtherDefsLoop: (EvalCtx, List(String), List(CoreDef)) ->
+  EvalOut(Unit)
+checkMutualOtherDefsLoop <- (ctx, pureTypeIds, defs) =>
+  match (defs) {
+    @[] => Ok({ value = {}, ctx = ctx }),
+    @[def, ...rest] =>
+      let @Ok(@{ ctx1 = ctx }) = if def.kind == DefOracle then
+        Ok({ value = {}, ctx = ctx })
+      else
+        match (def.body) {
+          @None =>
+            Err(kernelErr("missing-body", "definition has no body", def.span)),
+          @Some(body) =>
+            let kctx = makeKernelContext(pureTypeIds, Some(ctx.globals)) in
+            let @Ok(@{ declaredTy = value, ctxE = ctx }) = evalCore(
+              ctx,
+              def.signature,
+              []
+            )
+              else! @Err(e) => Err(e) in
+            checkCore(ctxE, kctx, body, declaredTy)
+        }
+        else! @Err(e) => Err(e) in
+      let promoted = evalCtxRegisterDef(ctx1, def) in
+      checkMutualOtherDefsLoop(promoted, pureTypeIds, rest)
+  }
+
+checkMutualMultiplicityLoop: (EvalCtx, List(CoreDef)) -> EvalOut(Unit)
+checkMutualMultiplicityLoop <- (ctx, defs) =>
+  match (defs) {
+    @[] => Ok({ value = {}, ctx = ctx }),
+    @[def, ...rest] =>
+      let @Ok(@{ ctx1 = ctx }) = checkCoreDefinitionMultiplicity(
+        ctx,
+        def,
+        Some(inferCore)
+      )
+        else! @Err(e) => Err(e) in
+      checkMutualMultiplicityLoop(ctx1, rest)
+  }
+
+checkCoreMutualDefinitions: (EvalCtx, List(CoreDef)) -> EvalOut(List(CoreDef))
+checkCoreMutualDefinitions = (ctx, defs) =>
+  match (defs) {
+    @[] => Ok({ value = [], ctx = ctx }),
+    _ =>
+      let @Ok(_) = validateMutualDefsLoop(
+        ctx.globals,
+        defs,
+        M.empty<String, Bool>()
+      )
+        else! @Err(e) => Err(e) in
+      let typeDefs = filter<CoreDef>(defs, coreDefTypeLevel) in
+      let otherDefs = filter<CoreDef>(defs, d => !coreDefTypeLevel(d)) in
+      let pureTypeIds = mapList<CoreDef, String>(
+        filter<CoreDef>(typeDefs, d => d.pureP),
+        d => d.id
+      ) in
+      let checkCtx0 = registerPlaceholders(ctx, defs) in
+      let @Ok(@{ ctx1 = ctx }) = checkMutualSigsLoop(
+        checkCtx0,
+        pureTypeIds,
+        defs
+      )
+        else! @Err(e) => Err(e) in
+      let typeSccs = coreTypeDependencySccs(typeDefs) in
+      let @Ok(@{ ctx2 = ctx }) = checkMutualTypeSccsLoop(
+        ctx1,
+        pureTypeIds,
+        typeSccs
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx3 = ctx }) = checkMutualOtherDefsLoop(
+        ctx2,
+        pureTypeIds,
+        otherDefs
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx4 = ctx }) = checkMutualMultiplicityLoop(ctx3, defs)
+        else! @Err(e) => Err(e) in
+      Ok({ value = defs, ctx = evalCtxWithGlobals(ctx4, ctx.globals) })
+  }
+
+takeMutualGroup: (String, List(CoreDef), List(CoreDef)) -> {
+  group: List(CoreDef),
+  rest: List(CoreDef)
+}
+takeMutualGroup <- (groupId, defs, revAcc) =>
+  match (defs) {
+    @[] => { group = reverse<CoreDef>(revAcc), rest = [] },
+    @[d, ...tail] =>
+      match (d.mutualGroupId) {
+        @Some(gid) =>
+          if gid == groupId then
+            takeMutualGroup(groupId, tail, [d, ...revAcc])
+          else
+            { group = reverse<CoreDef>(revAcc), rest = defs },
+        @None => { group = reverse<CoreDef>(revAcc), rest = defs }
+      }
+  }
+
+registerCheckedList: (EvalCtx, List(CoreDef), List(CoreDef)) ->
+  Result({ ctx: EvalCtx, revChecked: List(CoreDef) }, Diagnostic)
+registerCheckedList <- (ctx, defs, revChecked) =>
+  match (defs) {
+    @[] => Ok({ ctx = ctx, revChecked = revChecked }),
+    @[def, ...rest] =>
+      let @Ok(nextEnv) = registerCoreDef(ctx.globals, def)
+        else! @Err(e) => Err(e) in
+      registerCheckedList(
+        evalCtxWithGlobals(ctx, nextEnv),
+        rest,
+        [def, ...revChecked]
+      )
+  }
+
+checkProgramDefsLoop: (EvalCtx, List(CoreDef), List(CoreDef)) ->
+  Result({ ctx: EvalCtx, checked: List(CoreDef) }, Diagnostic)
+checkProgramDefsLoop <- (ctx, defs, revAcc) =>
+  match (defs) {
+    @[] => Ok({ ctx = ctx, checked = reverse<CoreDef>(revAcc) }),
+    @[head, ...tail] =>
+      match (head.mutualGroupId) {
+        @Some(gid) =>
+          let split = takeMutualGroup(gid, tail, [head]) in
+          let @Ok(
+            @{ groupChecked = value, ctx1 = ctx }
+          ) = checkCoreMutualDefinitions(ctx, split.group)
+            else! @Err(e) => Err(e) in
+          let @Ok(reg) = registerCheckedList(ctx1, groupChecked, revAcc)
+            else! @Err(e) => Err(e) in
+          checkProgramDefsLoop(reg.ctx, split.rest, reg.revChecked),
+        @None =>
+          if isSome(lookupCoreDef(ctx.globals, head.id)) then
+            Err(
+              kernelErr(
+                "duplicate-definition",
+                "duplicate definition " + head.id,
+                head.span
+              )
+            )
+          else
+            let @Ok(@{ checkedDef = value, ctx1 = ctx }) = checkCoreDefinition(
+              ctx,
+              head
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(nextEnv) = registerCoreDef(ctx1.globals, checkedDef)
+              else! @Err(e) => Err(e) in
+            checkProgramDefsLoop(
+              evalCtxWithGlobals(ctx1, nextEnv),
+              tail,
+              [checkedDef, ...revAcc]
+            )
+      }
+  }
+
+checkCoreProgram: (GlobalEnv, List(CoreDef), List(CoreDef)) ->
+  Result(CheckedProgram, Diagnostic)
+checkCoreProgram = (globalEnv, definitions, preludeDefinitions) =>
+  let ctx0 = makeEvalCtx(globalEnv) in
+  let @Ok(preRes) = checkProgramDefsLoop(ctx0, preludeDefinitions, [])
+    else! @Err(e) => Err(e) in
+  let @Ok(userRes) = checkProgramDefsLoop(preRes.ctx, definitions, [])
+    else! @Err(e) => Err(e) in
+  let runtimeDefs = appendList<CoreDef>(preRes.checked, userRes.checked) in
+  let oracles = filter<CoreDef>(runtimeDefs, d => d.kind == DefOracle) in
+  Ok({
+    definitions = userRes.checked,
+    globalEnv = userRes.ctx.globals,
+    runtimeDefinitions = runtimeDefs,
+    oracles = oracles
+  })
+
+export { checkCoreDefinition, checkCoreMutualDefinitions, checkCoreProgram }

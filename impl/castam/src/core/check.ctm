@@ -1,0 +1,4338 @@
+M = import("std:map")
+@{ Span, Diagnostic } = import("frontend/span")
+@{
+  reflCtorUid,
+  accIntroCtorUid,
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  binderRoleSameKind,
+  listLenInt,
+  listGetInt,
+  makeBinder,
+  makeKey,
+  coreTermSpan,
+  coreConstructorPayloadMultiplicity,
+  lookupCoreDef,
+  coreShift
+} = import("core/ast")
+import impl "core/ast"
+@{
+  NumericKind,
+  NumericTypeDesc,
+  builtinNumericTypeById
+} = import("core/builtins")
+import impl "core/builtins"
+@{
+  SemLevel,
+  SemVal,
+  EvalCtx,
+  EvalOut,
+  enterCapturedGlobals,
+  exitCapturedGlobals,
+  evalCtxLookupMeta,
+  makeSemNeutralVar,
+  semEnvExtend,
+  unwrapSemNewtype
+} = import("core/value")
+import impl "core/value"
+@{
+  LevelOrder,
+  UnifyStatus,
+  FamilyInfo,
+  FamilyBranchPlan,
+  findChoiceConstructorSpecByKey,
+  kernelLevelMaxList,
+  forceSem,
+  applySem,
+  evalCore,
+  evalChoicePayloadTypes,
+  evalLevel,
+  levelLeq,
+  semPrimitiveTypeId,
+  instantiatePiDomain,
+  instantiatePiResult,
+  instantiateRecordFieldType,
+  instantiateRecordFieldTypeLazy,
+  readbackValue,
+  convertValue,
+  convertType,
+  semSameRepresentation,
+  typeCompat,
+  substSem,
+  semContainsLevel,
+  reversibleUnify,
+  extractFamilyCaseSchemas,
+  familyCaseBranchPlan,
+  familyCaseUnifyBranch,
+  familyCasePlanIndexBinderTypes,
+  familyCasePlanPayloadTypes
+} = import("core/nbe")
+import impl "core/nbe"
+@{
+  KernelContext,
+  kernelErr,
+  kernelContextVariableTypes,
+  kernelExtendLocal,
+  kernelLookup,
+  kernelEnvForContext,
+  kernelEvaluateType,
+  kernelMakeLazyValue,
+  kernelPrimitiveType,
+  kernelCheckTypeTermGlobals,
+  kernelRequireUniverse,
+  kernelCheckCompatible,
+  kernelLiteralTypeName,
+  kernelErasedType,
+  kernelResolveChoiceValue,
+  kernelRefineContext,
+  kernelFamilyRefineContext,
+  kernelCaseRefineBranchContext
+} = import("core/context")
+@{
+  coreTermTargetVarOccurs,
+  coreLeadingLambdaBody,
+  coreMutualPositive
+} = import("core/positivity")
+
+listTake: <A: Type>(List(A), Int) -> List(A)
+listTake <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    []
+  else
+    match (xs) {
+      @[] => [],
+      @[x, ...rest] => [x, ...listTake<A>(rest, n - 1)]
+    }
+
+listDrop: <A: Type>(List(A), Int) -> List(A)
+listDrop <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    xs
+  else
+    match (xs) {
+      @[] => [],
+      @[_, ...rest] => listDrop<A>(rest, n - 1)
+    }
+
+makeNeutralRangeFrom: (Int, Int) -> List(SemVal)
+makeNeutralRangeFrom <- (start, count) =>
+  if count <= 0 then
+    []
+  else
+    [makeSemNeutralVar(start), ...makeNeutralRangeFrom(start + 1, count - 1)]
+
+binderMetadataEqual: (Binder, Binder) -> Bool
+binderMetadataEqual = (left, right) =>
+  left.multiplicity == right.multiplicity
+    && left.visibility == right.visibility
+    && binderRoleSameKind(left.role, right.role)
+
+piBindersOf: CoreTerm -> List(Binder)
+piBindersOf = term =>
+  match (term) {
+    @PiGroup(bs, _, _, _, _, _) => bs,
+    _ => []
+  }
+
+piResultOf: CoreTerm -> CoreTerm
+piResultOf = term =>
+  match (term) {
+    @PiGroup(_, res, _, _, _, _) => res,
+    _ => term
+  }
+
+recordKeysOf: CoreTerm -> List(Key)
+recordKeysOf = term =>
+  match (term) {
+    @RecordType(ks, _) => ks,
+    _ => []
+  }
+
+findKeyIndexLoop: (List(Key), String, Int) -> Maybe(Int)
+findKeyIndexLoop <- (keys, target, idx) =>
+  match (keys) {
+    @[] => None,
+    @[k, ...rest] =>
+      if k.name == target then
+        Some(idx)
+      else
+        findKeyIndexLoop(rest, target, idx + 1)
+  }
+
+semLevelContainsRangeLoop: (EvalCtx, SemVal, Int, Int) -> {
+  found: Bool,
+  ctx: EvalCtx
+}
+semLevelContainsRangeLoop <- (ctx, val, cur, maxDepth) =>
+  if cur >= maxDepth then
+    { found = False, ctx = ctx }
+  else
+    let r = semContainsLevel(ctx, val, cur) in
+    if r.found then
+      r
+    else
+      semLevelContainsRangeLoop(r.ctx, val, cur + 1, maxDepth)
+
+kernelLevelContainsBinder: (EvalCtx, SemLevel, Int, Int) -> {
+  found: Bool,
+  ctx: EvalCtx
+}
+kernelLevelContainsBinder <- (ctx, lvl, minDepth, maxDepth) =>
+  if minDepth >= maxDepth then
+    { found = False, ctx = ctx }
+  else
+    match (lvl) {
+      @SemLevelZero => { found = False, ctx = ctx },
+      @SemLevelOmega => { found = False, ctx = ctx },
+      @SemLevelSucc(inner) =>
+        kernelLevelContainsBinder(ctx, inner, minDepth, maxDepth),
+      @SemLevelMax(left, right) =>
+        let lr = kernelLevelContainsBinder(ctx, left, minDepth, maxDepth) in
+        if lr.found then
+          lr
+        else
+          kernelLevelContainsBinder(lr.ctx, right, minDepth, maxDepth),
+      @SemLevelNeutral(val) =>
+        semLevelContainsRangeLoop(ctx, val, minDepth, maxDepth)
+    }
+
+levelsAnyContainBinder: (EvalCtx, List(SemLevel), Int, Int) -> {
+  found: Bool,
+  ctx: EvalCtx
+}
+levelsAnyContainBinder <- (ctx, levels, baseDepth, finalDepth) =>
+  match (levels) {
+    @[] => { found = False, ctx = ctx },
+    @[lvl, ...rest] =>
+      let r = kernelLevelContainsBinder(ctx, lvl, baseDepth, finalDepth) in
+      if r.found then
+        r
+      else
+        levelsAnyContainBinder(r.ctx, rest, baseDepth, finalDepth)
+  }
+
+kernelLevelCloseBinderLevels: (EvalCtx, List(SemLevel), Int, Int) -> {
+  level: SemLevel,
+  ctx: EvalCtx
+}
+kernelLevelCloseBinderLevels = (ctx, levels, baseDepth, finalDepth) =>
+  let r = levelsAnyContainBinder(ctx, levels, baseDepth, finalDepth) in
+  if r.found then
+    { level = SemLevelOmega, ctx = r.ctx }
+  else
+    { level = kernelLevelMaxList(levels), ctx = r.ctx }
+
+semUniverseLevelOf: SemVal -> SemLevel
+semUniverseLevelOf = val =>
+  match (val) {
+    @SemUniverse(lvl, _, _, _) => lvl,
+    _ => SemLevelZero
+  }
+
+applySubstsToSem: (EvalCtx, SemVal, List(Pair(Int, SemVal))) -> {
+  value: SemVal,
+  ctx: EvalCtx
+}
+applySubstsToSem <- (ctx, val, substs) =>
+  match (substs) {
+    @[] => { value = val, ctx = ctx },
+    @[sub, ...rest] =>
+      let r = substSem(ctx, val, sub.first, sub.second) in
+      applySubstsToSem(r.ctx, r.value, rest)
+  }
+
+pow2Int: Int -> Int
+pow2Int <- n => if n <= 0 then 1 else 2 * pow2Int(n - 1)
+
+fixedIntegerRange: (Int, Bool) -> { minVal: Int, maxVal: Int }
+fixedIntegerRange = (bits, signed) =>
+  if signed then
+    let half = pow2Int(bits - 1) in
+    { minVal = 0 - half, maxVal = half - 1 }
+  else
+    { minVal = 0, maxVal = pow2Int(bits) - 1 }
+
+fixedNumericTypeDescriptor: (EvalCtx, SemVal) -> {
+  desc: Maybe(NumericTypeDesc),
+  ctx: EvalCtx
+}
+fixedNumericTypeDescriptor = (ctx, ty) =>
+  let idRes = semPrimitiveTypeId(ctx, ty) in
+  match (idRes.id) {
+    @None => { desc = None, ctx = idRes.ctx },
+    @Some(id) =>
+      match (builtinNumericTypeById(id)) {
+        @None => { desc = None, ctx = idRes.ctx },
+        @Some(d) =>
+          match (d.kind) {
+            @NumInteger =>
+              match (d.bits) {
+                @Some(_) => { desc = Some(d), ctx = idRes.ctx },
+                @None => { desc = None, ctx = idRes.ctx }
+              },
+            @NumFloat =>
+              match (d.bits) {
+                @Some(b) =>
+                  if b == 32 then
+                    { desc = Some(d), ctx = idRes.ctx }
+                  else
+                    { desc = None, ctx = idRes.ctx },
+                @None => { desc = None, ctx = idRes.ctx }
+              }
+          }
+      }
+  }
+
+checkFixedNumericLiteral: (
+  CoreTerm,
+  LiteralValue,
+  Maybe(Span),
+  NumericTypeDesc
+) -> Result(Unit, Diagnostic)
+checkFixedNumericLiteral = (term, lit, span, desc) =>
+  match (desc.kind) {
+    @NumInteger =>
+      match (lit) {
+        @IntVal(n) =>
+          match (desc.bits) {
+            @Some(bits) =>
+              let rng = fixedIntegerRange(bits, desc.signed) in
+              if n >= rng.minVal && n <= rng.maxVal then
+                Ok({})
+              else
+                Err(
+                  kernelErr(
+                    "integer-literal-out-of-range",
+                    "integer literal "
+                      + show(n)
+                      + " is outside the range of "
+                      + desc.id,
+                    span
+                  )
+                ),
+            @None => Ok({})
+          },
+        _ =>
+          Err(
+            kernelErr(
+              "invalid-literal",
+              "fixed-width integer literal must be an integer",
+              coreTermSpan(term)
+            )
+          )
+      },
+    @NumFloat =>
+      match (lit) {
+        @FloatVal(_) => Ok({}),
+        _ =>
+          Err(
+            kernelErr(
+              "invalid-literal",
+              "float literal must hold a float",
+              coreTermSpan(term)
+            )
+          )
+      }
+  }
+
+evalTermsLoop: (EvalCtx, KernelContext, List(CoreTerm)) -> EvalOut(List(SemVal))
+evalTermsLoop <- (ctx, kctx, terms) =>
+  match (terms) {
+    @[] => Ok({ value = [], ctx = ctx }),
+    @[t, ...rest] =>
+      let @Ok(@{ v = value, ctx1 = ctx }) = kernelEvaluateType(ctx, kctx, t)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ tail = value, ctx2 = ctx }) = evalTermsLoop(ctx1, kctx, rest)
+        else! @Err(e) => Err(e) in
+      Ok({ value = [v, ...tail], ctx = ctx2 })
+  }
+
+buildAccBelowYBinders: (EvalCtx, List(SemVal), Int, Int, Int, Maybe(Span)) ->
+  EvalOut(List(Binder))
+buildAccBelowYBinders <- (ctx, domains, depth, idx, arity, span) =>
+  match (domains) {
+    @[] => Ok({ value = [], ctx = ctx }),
+    @[dom, ...rest] =>
+      let @Ok(@{ tyCore = value, ctx1 = ctx }) = readbackValue(
+        ctx,
+        dom,
+        depth + idx
+      )
+        else! @Err(e) => Err(e) in
+      let name = if arity == 1 then "$acc-y" else "$acc-y" + show(idx) in
+      let binder = makeBinder(
+        Some(name),
+        tyCore,
+        Default,
+        Explicit,
+        NoneRole,
+        span
+      ) in
+      let @Ok(@{ tail = value, ctx2 = ctx }) = buildAccBelowYBinders(
+        ctx1,
+        rest,
+        depth,
+        idx + 1,
+        arity,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({ value = [binder, ...tail], ctx = ctx2 })
+  }
+
+kernelAccBelowType: (EvalCtx, KernelContext, SemVal) -> EvalOut(SemVal)
+kernelAccBelowType = (ctx, kctx, accType) =>
+  match (accType) {
+    @SemAccType(domains, relation, indices, _, _, span) =>
+      let depth = kctx.depth in
+      let arity = listLenInt<SemVal>(domains) in
+      let yNeutrals = makeNeutralRangeFrom(depth, arity) in
+      let @Ok(@{ relRes = value, ctx1 = ctx }) = applySem(
+        ctx,
+        relation,
+        appendList<SemVal>(yNeutrals, indices)
+      )
+        else! @Err(e) => Err(kernelErr("invalid-acc-type", e.message, span)) in
+      let @Ok(@{ yBinders = value, ctx2 = ctx }) = buildAccBelowYBinders(
+        ctx1,
+        domains,
+        depth,
+        0,
+        arity,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ proofTyCore = value, ctx3 = ctx }) = readbackValue(
+        ctx2,
+        relRes,
+        depth + arity
+      )
+        else! @Err(e) => Err(e) in
+      let proofBinder = makeBinder(
+        Some("$acc-proof"),
+        proofTyCore,
+        Erased,
+        Explicit,
+        NoneRole,
+        span
+      ) in
+      let resAcc = SemAccType(domains, relation, yNeutrals, None, [], span) in
+      let @Ok(@{ resCore = value, ctx4 = ctx }) = readbackValue(
+        ctx3,
+        resAcc,
+        depth + arity + 1
+      )
+        else! @Err(e) => Err(e) in
+      let piTerm = PiGroup(
+        appendList<Binder>(yBinders, [proofBinder]),
+        resCore,
+        True,
+        Default,
+        Default,
+        span
+      ) in
+      kernelEvaluateType(ctx4, kctx, piTerm),
+    _ => Err(kernelErr("invalid-acc-type", "expected an Acc type", None))
+  }
+
+extendChoiceProofRuntimeCtx: (
+  KernelContext,
+  ConstructorSpec,
+  List(SemVal),
+  Int
+) -> KernelContext
+extendChoiceProofRuntimeCtx <- (kctx, spec, runtimeTypes, idx) =>
+  match (runtimeTypes) {
+    @[] => kctx,
+    @[rt, ...rest] =>
+      let mult0 = coreConstructorPayloadMultiplicity(spec, idx) in
+      let isUniv = match (rt) {
+        @SemUniverse(_, _, _, _) => True,
+        _ => False
+      } in
+      let effMult = if mult0 == Erased || isUniv then Erased else mult0 in
+      let pName = match (listGetInt<Maybe(String)>(spec.payloadNames, idx)) {
+        @Some(@Some(n)) => Some(n),
+        _ => Some("$payload" + show(idx))
+      } in
+      let next = kernelExtendLocal(
+        kctx,
+        pName,
+        rt,
+        effMult,
+        Explicit,
+        None,
+        spec.span
+      ) in
+      extendChoiceProofRuntimeCtx(next, spec, rest, idx + 1)
+  }
+
+makeRecTargets: (Int, Int) -> List(Int)
+makeRecTargets <- (entryCount, idx) =>
+  if idx >= entryCount then
+    []
+  else
+    [entryCount - 1 - idx, ...makeRecTargets(entryCount, idx + 1)]
+
+extendRecGroupCtx: (KernelContext, List(RecEntry), List(SemVal)) ->
+  KernelContext
+extendRecGroupCtx <- (kctx, entries, types) =>
+  match (entries) {
+    @[] => kctx,
+    @[e, ...restE] =>
+      match (types) {
+        @[] => kctx,
+        @[ty, ...restT] =>
+          let next = kernelExtendLocal(
+            kctx,
+            Some(e.name),
+            ty,
+            Default,
+            Explicit,
+            None,
+            e.span
+          ) in
+          extendRecGroupCtx(next, restE, restT)
+      }
+  }
+
+buildRecGroupFields: (EvalCtx, List(RecEntry), List(SemVal), Int, Int) ->
+  EvalOut(List(Key))
+buildRecGroupFields <- (ctx, entries, types, depth, idx) =>
+  match (entries) {
+    @[] => Ok({ value = [], ctx = ctx }),
+    @[e, ...restE] =>
+      match (types) {
+        @[] => Ok({ value = [], ctx = ctx }),
+        @[ty, ...restT] =>
+          let @Ok(@{ tyCore = value, ctx1 = ctx }) = readbackValue(
+            ctx,
+            ty,
+            depth
+          )
+            else! @Err(err) => Err(err) in
+          let shifted = if idx == 0 then
+            tyCore
+          else
+            coreShift(tyCore, idx, 0) in
+          let key = makeKey(e.name, shifted, Default, e.span) in
+          let @Ok(@{ tail = value, ctx2 = ctx }) = buildRecGroupFields(
+            ctx1,
+            restE,
+            restT,
+            depth,
+            idx + 1
+          )
+            else! @Err(err) => Err(err) in
+          Ok({ value = [key, ...tail], ctx = ctx2 })
+      }
+  }
+
+checkRecEntriesPositivity: (List(RecEntry), List(SemVal), List(Int), EvalCtx) ->
+  Result(Unit, Diagnostic)
+checkRecEntriesPositivity <- (entries, types, targets, ctx) =>
+  match (entries) {
+    @[] => Ok({}),
+    @[e, ...restE] =>
+      match (types) {
+        @[] => Ok({}),
+        @[ty, ...restT] =>
+          let isUniv = match (ty) {
+            @SemUniverse(_, _, _, _) => True,
+            _ => False
+          } in
+          if isUniv then
+            let inner = coreLeadingLambdaBody(e.body) in
+            let needsPos = match (inner) {
+              @Choice(_, _, _) => True,
+              @Newtype(_, _, _) => True,
+              @RecordType(_, _) => True,
+              _ => False
+            } in
+            if needsPos
+              && !coreMutualPositive(e.body, targets, ctx.globals, 0) then
+              Err(
+                kernelErr(
+                  "non-positive-recursive-type",
+                  "mutual recursive type "
+                    + e.name
+                    + " contains a non-positive occurrence",
+                  e.span
+                )
+              )
+            else
+              checkRecEntriesPositivity(restE, restT, targets, ctx)
+          else
+            checkRecEntriesPositivity(restE, restT, targets, ctx)
+      }
+  }
+
+checkAccRelDomainsLoop: (
+  EvalCtx,
+  SemVal,
+  List(SemVal),
+  Int,
+  Int,
+  Int,
+  List(SemVal),
+  Maybe(Span)
+) -> EvalOut(List(SemVal))
+checkAccRelDomainsLoop <- (
+  ctx,
+  relType,
+  domains,
+  arity,
+  depth,
+  i,
+  prior,
+  span
+) =>
+  if i >= 2 * arity then
+    Ok({ value = prior, ctx = ctx })
+  else
+    let expectedDom = match (listGetInt<SemVal>(domains, i % arity)) {
+      @Some(d) => d,
+      @None => makeSemNeutralVar(0)
+    } in
+    let @Ok(@{ actualDom = value, ctx1 = ctx }) = instantiatePiDomain(
+      ctx,
+      relType,
+      prior
+    )
+      else! @Err(e) => Err(e) in
+    let conv = convertType(ctx1, actualDom, expectedDom, []) in
+    if !conv.ok then
+      Err(
+        kernelErr(
+          "invalid-acc-relation",
+          "Acc relation domain does not match indexed type",
+          span
+        )
+      )
+    else
+      checkAccRelDomainsLoop(
+        conv.ctx,
+        relType,
+        domains,
+        arity,
+        depth,
+        i + 1,
+        appendList<SemVal>(prior, [makeSemNeutralVar(depth + i)]),
+        span
+      )
+
+checkDomainsAgainstPiLoop: (
+  EvalCtx,
+  SemVal,
+  List(SemVal),
+  Int,
+  Int,
+  List(SemVal),
+  String,
+  String,
+  Maybe(Span)
+) -> EvalOut(List(SemVal))
+checkDomainsAgainstPiLoop <- (
+  ctx,
+  piType,
+  domains,
+  baseLevel,
+  i,
+  prior,
+  errCode,
+  errMsg,
+  span
+) =>
+  match (domains) {
+    @[] => Ok({ value = prior, ctx = ctx }),
+    @[dom, ...rest] =>
+      let @Ok(@{ actualDom = value, ctx1 = ctx }) = instantiatePiDomain(
+        ctx,
+        piType,
+        prior
+      )
+        else! @Err(e) => Err(e) in
+      let conv = convertType(ctx1, actualDom, dom, []) in
+      if !conv.ok then
+        Err(kernelErr(errCode, errMsg, span))
+      else
+        checkDomainsAgainstPiLoop(
+          conv.ctx,
+          piType,
+          rest,
+          baseLevel,
+          i + 1,
+          appendList<SemVal>(prior, [makeSemNeutralVar(baseLevel + i)]),
+          errCode,
+          errMsg,
+          span
+        )
+  }
+
+makeIndexedVarTypes: (List(SemVal), Int, Int) -> List(Pair(Int, SemVal))
+makeIndexedVarTypes <- (domains, baseLevel, i) =>
+  match (domains) {
+    @[] => [],
+    @[d, ...rest] => [
+      { first = baseLevel + i, second = d },
+      ...makeIndexedVarTypes(rest, baseLevel, i + 1)
+    ]
+  }
+
+mutual {
+  inferPiBindersLoop: (
+    EvalCtx,
+    KernelContext,
+    KernelContext,
+    List(Binder),
+    List(SemLevel)
+  ) -> EvalOut({ kctx: KernelContext, levels: List(SemLevel) })
+  inferPiBindersLoop <- (ctx, outerCtx, curCtx, binders, revLevels) =>
+    match (binders) {
+      @[] =>
+        Ok({
+          value = { kctx = curCtx, levels = reverse<SemLevel>(revLevels) },
+          ctx = ctx
+        }),
+      @[b, ...rest] =>
+        let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, curCtx, b.type)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+          ctx1,
+          uTy,
+          b.type,
+          outerCtx
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ dom = value, ctx3 = ctx }) = kernelEvaluateType(
+          ctx2,
+          curCtx,
+          b.type
+        )
+          else! @Err(e) => Err(e) in
+        let nextCtx = kernelExtendLocal(
+          curCtx,
+          b.name,
+          dom,
+          b.multiplicity,
+          b.visibility,
+          None,
+          b.span
+        ) in
+        inferPiBindersLoop(
+          ctx3,
+          outerCtx,
+          nextCtx,
+          rest,
+          [semUniverseLevelOf(uForced), ...revLevels]
+        )
+    }
+
+  inferPiGroup: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    List(Binder),
+    CoreTerm,
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferPiGroup <- (ctx, kctx, term, binders, result, span) =>
+    let baseDepth = kctx.depth in
+    let @Ok(@{ bRes = value, ctx1 = ctx }) = inferPiBindersLoop(
+      ctx,
+      kctx,
+      kctx,
+      binders,
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ rTy = value, ctx2 = ctx }) = inferCore(ctx1, bRes.kctx, result)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ rForced = value, ctx3 = ctx }) = kernelRequireUniverse(
+      ctx2,
+      rTy,
+      result,
+      kctx
+    )
+      else! @Err(e) => Err(e) in
+    let allLevels = appendList<SemLevel>(
+      bRes.levels,
+      [semUniverseLevelOf(rForced)]
+    ) in
+    let closed = kernelLevelCloseBinderLevels(
+      ctx3,
+      allLevels,
+      baseDepth,
+      bRes.kctx.depth
+    ) in
+    Ok({
+      value = SemUniverse(closed.level, Some(term), [], span),
+      ctx = closed.ctx
+    })
+
+  inferLamBindersLoop: (EvalCtx, KernelContext, KernelContext, List(Binder)) ->
+    EvalOut(KernelContext)
+  inferLamBindersLoop <- (ctx, outerCtx, curCtx, binders) =>
+    match (binders) {
+      @[] => Ok({ value = curCtx, ctx = ctx }),
+      @[b, ...rest] =>
+        let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, curCtx, b.type)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+          ctx1,
+          uTy,
+          b.type,
+          outerCtx
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ dom = value, ctx3 = ctx }) = kernelEvaluateType(
+          ctx2,
+          curCtx,
+          b.type
+        )
+          else! @Err(e) => Err(e) in
+        let nextCtx = kernelExtendLocal(
+          curCtx,
+          b.name,
+          dom,
+          b.multiplicity,
+          b.visibility,
+          None,
+          b.span
+        ) in
+        inferLamBindersLoop(ctx3, outerCtx, nextCtx, rest)
+    }
+
+  inferLamGroup: (
+    EvalCtx,
+    KernelContext,
+    List(Binder),
+    CoreTerm,
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferLamGroup <- (ctx, kctx, params, body, span) =>
+    let @Ok(@{ innerCtx = value, ctx1 = ctx }) = inferLamBindersLoop(
+      ctx,
+      kctx,
+      kctx,
+      params
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ bodyTy = value, ctx2 = ctx }) = inferCore(ctx1, innerCtx, body)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ resTerm = value, ctx3 = ctx }) = readbackValue(
+      ctx2,
+      bodyTy,
+      innerCtx.depth
+    )
+      else! @Err(e) => Err(e) in
+    let piTerm = PiGroup(params, resTerm, False, Default, Default, span) in
+    Ok({
+      value = SemPiGroup(
+        piTerm,
+        kernelEnvForContext(kctx),
+        ctx3.globals,
+        [],
+        span
+      ),
+      ctx = ctx3
+    })
+
+  checkAppArgsLoop: (
+    EvalCtx,
+    KernelContext,
+    SemVal,
+    List(CoreTerm),
+    List(SemVal)
+  ) -> EvalOut(List(SemVal))
+  checkAppArgsLoop <- (ctx, kctx, fnType, args, priorValues) =>
+    match (args) {
+      @[] => Ok({ value = priorValues, ctx = ctx }),
+      @[arg, ...rest] =>
+        let @Ok(@{ dom = value, ctx1 = ctx }) = instantiatePiDomain(
+          ctx,
+          fnType,
+          priorValues
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ctx2 = ctx }) = checkCore(ctx1, kctx, arg, dom)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ argVal = value, ctx3 = ctx }) = kernelEvaluateType(
+          ctx2,
+          kctx,
+          arg
+        )
+          else! @Err(e) => Err(e) in
+        checkAppArgsLoop(
+          ctx3,
+          kctx,
+          fnType,
+          rest,
+          appendList<SemVal>(priorValues, [argVal])
+        )
+    }
+
+  inferAppGroup: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferAppGroup <- (ctx, kctx, fnTerm, args, span) =>
+    let @Ok(@{ rawFnTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, fnTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ fnType = value, ctx2 = ctx }) = forceSem(ctx1, rawFnTy)
+      else! @Err(e) => Err(e) in
+    match (fnType) {
+      @SemPiGroup(piTerm, _, _, _, _) =>
+        let binders = piBindersOf(piTerm) in
+        let expectedLen = listLenInt<Binder>(binders) in
+        let actualLen = listLenInt<CoreTerm>(args) in
+        if expectedLen != actualLen then
+          Err(
+            kernelErr(
+              "arity-mismatch",
+              "expected "
+                + show(expectedLen)
+                + " argument(s), got "
+                + show(actualLen),
+              span
+            )
+          )
+        else
+          let @Ok(@{ priorValues = value, ctx3 = ctx }) = checkAppArgsLoop(
+            ctx2,
+            kctx,
+            fnType,
+            args,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          instantiatePiResult(ctx3, fnType, priorValues),
+      _ =>
+        let errSpan = match (span) {
+          @Some(_) => span,
+          @None => coreTermSpan(fnTerm)
+        } in
+        Err(
+          kernelErr(
+            "not-a-function",
+            "function position does not have a PiGroup type",
+            errSpan
+          )
+        )
+    }
+
+  inferRecordKeysLoop: (
+    EvalCtx,
+    KernelContext,
+    KernelContext,
+    List(Key),
+    M.Map(String, Bool),
+    List(SemLevel)
+  ) -> EvalOut({ kctx: KernelContext, levels: List(SemLevel) })
+  inferRecordKeysLoop <- (ctx, outerCtx, curCtx, keys, seen, revLevels) =>
+    match (keys) {
+      @[] =>
+        Ok({
+          value = { kctx = curCtx, levels = reverse<SemLevel>(revLevels) },
+          ctx = ctx
+        }),
+      @[k, ...rest] =>
+        if M.member<String, Bool>(seen, k.name) then
+          Err(
+            kernelErr(
+              "duplicate-field",
+              "duplicate record field name " + k.name,
+              k.span
+            )
+          )
+        else
+          let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, curCtx, k.type)
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+            ctx1,
+            uTy,
+            k.type,
+            outerCtx
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ dom = value, ctx3 = ctx }) = kernelEvaluateType(
+            ctx2,
+            curCtx,
+            k.type
+          )
+            else! @Err(e) => Err(e) in
+          let nextCtx = kernelExtendLocal(
+            curCtx,
+            Some(k.name),
+            dom,
+            k.multiplicity,
+            Explicit,
+            None,
+            k.span
+          ) in
+          inferRecordKeysLoop(
+            ctx3,
+            outerCtx,
+            nextCtx,
+            rest,
+            M.insert<String, Bool>(seen, k.name, True),
+            [semUniverseLevelOf(uForced), ...revLevels]
+          )
+    }
+
+  inferRecordType: (EvalCtx, KernelContext, CoreTerm, List(Key), Maybe(Span)) ->
+    EvalOut(SemVal)
+  inferRecordType <- (ctx, kctx, term, keys, span) =>
+    let baseDepth = kctx.depth in
+    let @Ok(@{ r = value, ctx1 = ctx }) = inferRecordKeysLoop(
+      ctx,
+      kctx,
+      kctx,
+      keys,
+      M.empty<String, Bool>(),
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let closed = kernelLevelCloseBinderLevels(
+      ctx1,
+      r.levels,
+      baseDepth,
+      r.kctx.depth
+    ) in
+    Ok({
+      value = SemUniverse(closed.level, Some(term), [], span),
+      ctx = closed.ctx
+    })
+
+  inferRecordEntriesLoop: (
+    EvalCtx,
+    KernelContext,
+    List(RecordEntry),
+    M.Map(String, Bool),
+    Int
+  ) -> EvalOut(List(Key))
+  inferRecordEntriesLoop <- (ctx, kctx, entries, seen, idx) =>
+    match (entries) {
+      @[] => Ok({ value = [], ctx = ctx }),
+      @[e, ...rest] =>
+        if M.member<String, Bool>(seen, e.name) then
+          Err(
+            kernelErr(
+              "duplicate-field",
+              "duplicate record entry " + e.name,
+              e.span
+            )
+          )
+        else
+          let @Ok(@{ valTy = value, ctx1 = ctx }) = inferCore(
+            ctx,
+            kctx,
+            e.value
+          )
+            else! @Err(err) => Err(err) in
+          let @Ok(@{ tyCore = value, ctx2 = ctx }) = readbackValue(
+            ctx1,
+            valTy,
+            kctx.depth
+          )
+            else! @Err(err) => Err(err) in
+          let shifted = if idx == 0 then
+            tyCore
+          else
+            coreShift(tyCore, idx, 0) in
+          let key = makeKey(e.name, shifted, Default, e.span) in
+          let @Ok(@{ tail = value, ctx3 = ctx }) = inferRecordEntriesLoop(
+            ctx2,
+            kctx,
+            rest,
+            M.insert<String, Bool>(seen, e.name, True),
+            idx + 1
+          )
+            else! @Err(err) => Err(err) in
+          Ok({ value = [key, ...tail], ctx = ctx3 })
+    }
+
+  inferRecordValue: (EvalCtx, KernelContext, List(RecordEntry), Maybe(Span)) ->
+    EvalOut(SemVal)
+  inferRecordValue <- (ctx, kctx, entries, span) =>
+    let @Ok(@{ keys = value, ctx1 = ctx }) = inferRecordEntriesLoop(
+      ctx,
+      kctx,
+      entries,
+      M.empty<String, Bool>(),
+      0
+    )
+      else! @Err(e) => Err(e) in
+    let recTypeTerm = RecordType(keys, span) in
+    Ok({
+      value = SemRecordType(
+        recTypeTerm,
+        kernelEnvForContext(kctx),
+        ctx1.globals,
+        [],
+        span
+      ),
+      ctx = ctx1
+    })
+
+  inferProjection: (EvalCtx, KernelContext, CoreTerm, String, Maybe(Span)) ->
+    EvalOut(SemVal)
+  inferProjection <- (ctx, kctx, objTerm, key, span) =>
+    let @Ok(@{ rawTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, objTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ forcedTy = value, ctx2 = ctx }) = forceSem(ctx1, rawTy)
+      else! @Err(e) => Err(e) in
+    let objType = unwrapSemNewtype(forcedTy) in
+    match (objType) {
+      @SemRecordType(recTerm, _, _, _, _) =>
+        match (findKeyIndexLoop(recordKeysOf(recTerm), key, 0)) {
+          @None =>
+            Err(
+              kernelErr(
+                "missing-field",
+                "record type has no field " + key,
+                span
+              )
+            ),
+          @Some(idx) =>
+            instantiateRecordFieldTypeLazy(
+              ctx2,
+              objType,
+              idx,
+              c => kernelEvaluateType(c, kctx, objTerm)
+            )
+        },
+      _ =>
+        Err(
+          kernelErr(
+            "not-a-record",
+            "projection object does not have a record type",
+            span
+          )
+        )
+    }
+
+  inferLet: (EvalCtx, KernelContext, Binder, CoreTerm, CoreTerm) ->
+    EvalOut(SemVal)
+  inferLet <- (ctx, kctx, binder, valTerm, bodyTerm) =>
+    let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, binder.type)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+      ctx1,
+      uTy,
+      binder.type,
+      kctx
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ bTy = value, ctx3 = ctx }) = kernelEvaluateType(
+      ctx2,
+      kctx,
+      binder.type
+    )
+      else! @Err(e) => Err(e) in
+    let outerDepth = kctx.depth in
+    let @Ok(@{ ctx4 = ctx }) = checkCore(ctx3, kctx, valTerm, bTy)
+      else! @Err(e) => Err(e) in
+    let valSem = kernelMakeLazyValue(
+      ctx4,
+      kctx,
+      valTerm,
+      binder.name,
+      binder.span
+    ) in
+    let innerCtx = kernelExtendLocal(
+      kctx,
+      binder.name,
+      bTy,
+      binder.multiplicity,
+      binder.visibility,
+      Some(valSem),
+      binder.span
+    ) in
+    let @Ok(@{ bodyTy = value, ctx5 = ctx }) = inferCore(
+      ctx4,
+      innerCtx,
+      bodyTerm
+    )
+      else! @Err(e) => Err(e) in
+    let subRes = substSem(ctx5, bodyTy, outerDepth, valSem) in
+    Ok({ value = subRes.value, ctx = subRes.ctx })
+
+  inferChoicePayloadsLoop: (
+    EvalCtx,
+    KernelContext,
+    List(CoreTerm),
+    List(SemLevel),
+    List(SemVal)
+  ) -> EvalOut({ levels: List(SemLevel), runtimeTypes: List(SemVal) })
+  inferChoicePayloadsLoop <- (ctx, kctx, payloadTypes, revLevels, revRts) =>
+    match (payloadTypes) {
+      @[] =>
+        Ok({
+          value = {
+            levels = revLevels,
+            runtimeTypes = reverse<SemVal>(revRts)
+          },
+          ctx = ctx
+        }),
+      @[pt, ...rest] =>
+        let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, pt)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+          ctx1,
+          uTy,
+          pt,
+          kctx
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ evalPt = value, ctx3 = ctx }) = kernelEvaluateType(
+          ctx2,
+          kctx,
+          pt
+        )
+          else! @Err(e) => Err(e) in
+        inferChoicePayloadsLoop(
+          ctx3,
+          kctx,
+          rest,
+          [semUniverseLevelOf(uForced), ...revLevels],
+          [evalPt, ...revRts]
+        )
+    }
+
+  inferChoiceProofBindersLoop: (
+    EvalCtx,
+    KernelContext,
+    List(Binder),
+    Maybe(Span),
+    List(SemLevel)
+  ) -> EvalOut({ kctx: KernelContext, levels: List(SemLevel) })
+  inferChoiceProofBindersLoop <- (
+    ctx,
+    proofCtx,
+    proofBinders,
+    specSpan,
+    revLevels
+  ) =>
+    match (proofBinders) {
+      @[] => Ok({ value = { kctx = proofCtx, levels = revLevels }, ctx = ctx }),
+      @[pb, ...rest] =>
+        if pb.multiplicity != Erased then
+          let errSpan = match (pb.span) {
+            @Some(_) => pb.span,
+            @None => specSpan
+          } in
+          Err(
+            kernelErr(
+              "invalid-multiplicity",
+              "constructor proof binder must be erased",
+              errSpan
+            )
+          )
+        else
+          let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(
+            ctx,
+            proofCtx,
+            pb.type
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+            ctx1,
+            uTy,
+            pb.type,
+            proofCtx
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ pbTy = value, ctx3 = ctx }) = kernelEvaluateType(
+            ctx2,
+            proofCtx,
+            pb.type
+          )
+            else! @Err(e) => Err(e) in
+          let nextCtx = kernelExtendLocal(
+            proofCtx,
+            pb.name,
+            pbTy,
+            Erased,
+            Implicit,
+            None,
+            pb.span
+          ) in
+          inferChoiceProofBindersLoop(
+            ctx3,
+            nextCtx,
+            rest,
+            specSpan,
+            [semUniverseLevelOf(uForced), ...revLevels]
+          )
+    }
+
+  inferChoiceSpecsLoop: (
+    EvalCtx,
+    KernelContext,
+    List(ConstructorSpec),
+    M.Map(String, Bool),
+    List(SemLevel),
+    Int
+  ) -> EvalOut({ levels: List(SemLevel), maxProofDepth: Int })
+  inferChoiceSpecsLoop <- (ctx, kctx, specs, seen, revLevels, maxProofDepth) =>
+    match (specs) {
+      @[] =>
+        Ok({
+          value = {
+            levels = reverse<SemLevel>(revLevels),
+            maxProofDepth = maxProofDepth
+          },
+          ctx = ctx
+        }),
+      @[spec, ...rest] =>
+        if M.member<String, Bool>(seen, spec.name) then
+          Err(
+            kernelErr(
+              "duplicate-constructor",
+              "duplicate constructor name " + spec.name,
+              spec.span
+            )
+          )
+        else
+          let multCount = listLenInt<Multiplicity>(
+            spec.payloadMultiplicities
+          ) in
+          let payloadCount = listLenInt<CoreTerm>(spec.payloadTypes) in
+          if multCount > 0 && multCount != payloadCount then
+            Err(
+              kernelErr(
+                "invalid-multiplicity",
+                "constructor payload multiplicities do not match payload count",
+                spec.span
+              )
+            )
+          else
+            let @Ok(@{ pRes = value, ctx1 = ctx }) = inferChoicePayloadsLoop(
+              ctx,
+              kctx,
+              spec.payloadTypes,
+              revLevels,
+              []
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(
+              @{ pbOut = value, ctx2 = ctx }
+            ) = match (spec.proofBinders) {
+              @[] =>
+                Ok({
+                  value = { levels = pRes.levels, maxDepth = maxProofDepth },
+                  ctx = ctx1
+                }),
+              pbs =>
+                let pCtx0 = extendChoiceProofRuntimeCtx(
+                  kctx,
+                  spec,
+                  pRes.runtimeTypes,
+                  0
+                ) in
+                let @Ok(
+                  @{ pbRes = value, ctxPb = ctx }
+                ) = inferChoiceProofBindersLoop(
+                  ctx1,
+                  pCtx0,
+                  pbs,
+                  spec.span,
+                  pRes.levels
+                )
+                  else! @Err(e) => Err(e) in
+                let nextMax = if pbRes.kctx.depth > maxProofDepth then
+                  pbRes.kctx.depth
+                else
+                  maxProofDepth in
+                Ok({
+                  value = { levels = pbRes.levels, maxDepth = nextMax },
+                  ctx = ctxPb
+                })
+            }
+              else! @Err(e) => Err(e) in
+            inferChoiceSpecsLoop(
+              ctx2,
+              kctx,
+              rest,
+              M.insert<String, Bool>(seen, spec.name, True),
+              pbOut.levels,
+              pbOut.maxDepth
+            )
+    }
+
+  inferChoice: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    List(ConstructorSpec),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferChoice <- (ctx, kctx, term, specs, span) =>
+    let baseDepth = kctx.depth in
+    let @Ok(@{ r = value, ctx1 = ctx }) = inferChoiceSpecsLoop(
+      ctx,
+      kctx,
+      specs,
+      M.empty<String, Bool>(),
+      [],
+      baseDepth
+    )
+      else! @Err(e) => Err(e) in
+    let closed = kernelLevelCloseBinderLevels(
+      ctx1,
+      r.levels,
+      baseDepth,
+      r.maxProofDepth
+    ) in
+    Ok({
+      value = SemUniverse(closed.level, Some(term), [], span),
+      ctx = closed.ctx
+    })
+
+  checkTermListAgainstTypes: (
+    EvalCtx,
+    KernelContext,
+    List(CoreTerm),
+    List(SemVal)
+  ) -> EvalOut(Unit)
+  checkTermListAgainstTypes <- (ctx, kctx, terms, types) =>
+    match (terms) {
+      @[] => Ok({ value = {}, ctx = ctx }),
+      @[t, ...restT] =>
+        match (types) {
+          @[] => Ok({ value = {}, ctx = ctx }),
+          @[ty, ...restTy] =>
+            let @Ok(@{ ctx1 = ctx }) = checkCore(ctx, kctx, t, ty)
+              else! @Err(e) => Err(e) in
+            checkTermListAgainstTypes(ctx1, kctx, restT, restTy)
+        }
+    }
+
+  checkCtorProofArgsLoop: (
+    EvalCtx,
+    KernelContext,
+    List(Binder),
+    List(CoreTerm),
+    List(SemVal),
+    SemVal
+  ) -> EvalOut(Unit)
+  checkCtorProofArgsLoop <- (
+    ctx,
+    kctx,
+    proofBinders,
+    proofArgs,
+    proofEnv,
+    ownerVal
+  ) =>
+    match (proofBinders) {
+      @[] => Ok({ value = {}, ctx = ctx }),
+      @[pb, ...restPb] =>
+        match (proofArgs) {
+          @[] => Ok({ value = {}, ctx = ctx }),
+          @[parg, ...restArg] =>
+            match (ownerVal) {
+              @SemChoiceType(_, _, choiceGlobals, _, _, _) =>
+                let capCtx = enterCapturedGlobals(ctx, choiceGlobals) in
+                let @Ok(@{ rawPty = value, ctxEval = ctx }) = evalCore(
+                  capCtx,
+                  pb.type,
+                  proofEnv
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(@{ pty = value, ctxF = ctx }) = forceSem(
+                  ctxEval,
+                  rawPty
+                )
+                  else! @Err(e) => Err(e) in
+                let ctxRestored = exitCapturedGlobals(ctx, ctxF) in
+                let @Ok(@{ ctxChecked = ctx }) = checkCore(
+                  ctxRestored,
+                  kctx,
+                  parg,
+                  pty
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(@{ pval = value, ctxNext = ctx }) = kernelEvaluateType(
+                  ctxChecked,
+                  kctx,
+                  parg
+                )
+                  else! @Err(e) => Err(e) in
+                checkCtorProofArgsLoop(
+                  ctxNext,
+                  kctx,
+                  restPb,
+                  restArg,
+                  semEnvExtend(proofEnv, [pval]),
+                  ownerVal
+                ),
+              _ => Ok({ value = {}, ctx = ctx })
+            }
+        }
+    }
+
+  inferConstructor: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    String,
+    Maybe(String),
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferConstructor <- (ctx, kctx, ownerTerm, name, uid, args, span) =>
+    let @Ok(_) = kernelCheckTypeTermGlobals(
+      ctx,
+      ownerTerm,
+      kctx.typePositionGlobalEnv,
+      kctx.allowedDefinitionIds
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ rawOwner = value, ctx1 = ctx }) = kernelEvaluateType(
+      ctx,
+      kctx,
+      ownerTerm
+    )
+      else! @Err(e) => Err(e) in
+    let resOwner = kernelResolveChoiceValue(ctx1, rawOwner) in
+    match (resOwner.choice) {
+      @None =>
+        Err(
+          kernelErr(
+            "not-a-choice",
+            "constructor owner does not have a choice type",
+            span
+          )
+        ),
+      @Some(ownerVal) =>
+        match (findChoiceConstructorSpecByKey(ownerVal, name, uid)) {
+          @None =>
+            Err(
+              kernelErr(
+                "unknown-constructor",
+                "choice has no constructor " + name,
+                span
+              )
+            ),
+          @Some(spec) =>
+            let @Ok(
+              @{ payloadTypes = value, ctx2 = ctx }
+            ) = evalChoicePayloadTypes(resOwner.ctx, ownerVal, spec)
+              else! @Err(e) => Err(e) in
+            let runtimeArity = listLenInt<SemVal>(payloadTypes) in
+            let proofCount = listLenInt<Binder>(spec.proofBinders) in
+            let totalArity = runtimeArity + proofCount in
+            let argCount = listLenInt<CoreTerm>(args) in
+            if totalArity != argCount then
+              Err(
+                kernelErr(
+                  "constructor-arity",
+                  "constructor "
+                    + name
+                    + " expects "
+                    + show(totalArity)
+                    + " payload(s), got "
+                    + show(argCount),
+                  span
+                )
+              )
+            else
+              let runtimeArgs = listTake<CoreTerm>(args, runtimeArity) in
+              let proofArgs = listDrop<CoreTerm>(args, runtimeArity) in
+              let @Ok(@{ ctx3 = ctx }) = checkTermListAgainstTypes(
+                ctx2,
+                kctx,
+                runtimeArgs,
+                payloadTypes
+              )
+                else! @Err(e) => Err(e) in
+              match (spec.proofBinders) {
+                @[] => Ok({ value = ownerVal, ctx = ctx3 }),
+                pbs =>
+                  let @Ok(@{ rtVals = value, ctx4 = ctx }) = evalTermsLoop(
+                    ctx3,
+                    kctx,
+                    runtimeArgs
+                  )
+                    else! @Err(e) => Err(e) in
+                  let baseEnv: List(SemVal) = match (ownerVal) {
+                    @SemChoiceType(_, e, _, _, _, _) => e,
+                    _ => []
+                  } in
+                  let proofEnv = semEnvExtend(baseEnv, rtVals) in
+                  let @Ok(@{ ctx5 = ctx }) = checkCtorProofArgsLoop(
+                    ctx4,
+                    kctx,
+                    pbs,
+                    proofArgs,
+                    proofEnv,
+                    ownerVal
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({ value = ownerVal, ctx = ctx5 })
+              }
+        }
+    }
+
+  checkCaseBindersLoop: (EvalCtx, KernelContext, List(Binder), List(SemVal)) ->
+    EvalOut(KernelContext)
+  checkCaseBindersLoop <- (ctx, curCtx, binders, payloadTypes) =>
+    match (binders) {
+      @[] => Ok({ value = curCtx, ctx = ctx }),
+      @[b, ...restB] =>
+        match (payloadTypes) {
+          @[] => Ok({ value = curCtx, ctx = ctx }),
+          @[pt, ...restPt] =>
+            let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(
+              ctx,
+              curCtx,
+              b.type
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+              ctx1,
+              uTy,
+              b.type,
+              curCtx
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ bDom = value, ctx3 = ctx }) = kernelEvaluateType(
+              ctx2,
+              curCtx,
+              b.type
+            )
+              else! @Err(e) => Err(e) in
+            let conv = convertType(ctx3, bDom, pt, []) in
+            if !conv.ok then
+              Err(
+                kernelErr(
+                  "binder-type-mismatch",
+                  "case payload binder type does not match constructor payload",
+                  b.span
+                )
+              )
+            else
+              let nextCtx = kernelExtendLocal(
+                curCtx,
+                b.name,
+                pt,
+                b.multiplicity,
+                b.visibility,
+                None,
+                b.span
+              ) in
+              checkCaseBindersLoop(conv.ctx, nextCtx, restB, restPt)
+        }
+    }
+
+  checkCaseProofBindersLoop: (
+    EvalCtx,
+    KernelContext,
+    List(Binder),
+    List(Binder),
+    List(SemVal),
+    SemVal,
+    Int,
+    List(SemVal)
+  ) -> EvalOut({ kctx: KernelContext, proofTypes: List(SemVal) })
+  checkCaseProofBindersLoop <- (
+    ctx,
+    curCtx,
+    proofBinders,
+    tailBinders,
+    proofEnv,
+    choiceType,
+    nextNeutralLevel,
+    revProofTypes
+  ) =>
+    match (proofBinders) {
+      @[] =>
+        Ok({
+          value = {
+            kctx = curCtx,
+            proofTypes = reverse<SemVal>(revProofTypes)
+          },
+          ctx = ctx
+        }),
+      @[pb, ...restPb] =>
+        match (tailBinders) {
+          @[] =>
+            Ok({
+              value = {
+                kctx = curCtx,
+                proofTypes = reverse<SemVal>(revProofTypes)
+              },
+              ctx = ctx
+            }),
+          @[b, ...restB] =>
+            if b.multiplicity != Erased then
+              Err(
+                kernelErr(
+                  "invalid-multiplicity",
+                  "case proof binder must be erased",
+                  b.span
+                )
+              )
+            else
+              let choiceGlobals = match (choiceType) {
+                @SemChoiceType(_, _, g, _, _, _) => g,
+                _ => ctx.globals
+              } in
+              let capCtx = enterCapturedGlobals(ctx, choiceGlobals) in
+              let @Ok(@{ rawExp = value, ctxE = ctx }) = evalCore(
+                capCtx,
+                pb.type,
+                proofEnv
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(@{ expProofTy = value, ctxF = ctx }) = forceSem(
+                ctxE,
+                rawExp
+              )
+                else! @Err(e) => Err(e) in
+              let ctx1 = exitCapturedGlobals(ctx, ctxF) in
+              let @Ok(@{ uTy = value, ctx2 = ctx }) = inferCore(
+                ctx1,
+                curCtx,
+                b.type
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(@{ ctx3 = ctx }) = kernelRequireUniverse(
+                ctx2,
+                uTy,
+                b.type,
+                curCtx
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(@{ bDom = value, ctx4 = ctx }) = kernelEvaluateType(
+                ctx3,
+                curCtx,
+                b.type
+              )
+                else! @Err(e) => Err(e) in
+              let conv = convertType(ctx4, bDom, expProofTy, []) in
+              if !conv.ok then
+                Err(
+                  kernelErr(
+                    "binder-type-mismatch",
+                    "case proof binder type does not match constructor proof",
+                    b.span
+                  )
+                )
+              else
+                let nextCtx = kernelExtendLocal(
+                  curCtx,
+                  b.name,
+                  expProofTy,
+                  Erased,
+                  b.visibility,
+                  None,
+                  b.span
+                ) in
+                let nextProofEnv = semEnvExtend(
+                  proofEnv,
+                  [makeSemNeutralVar(nextNeutralLevel)]
+                ) in
+                checkCaseProofBindersLoop(
+                  conv.ctx,
+                  nextCtx,
+                  restPb,
+                  restB,
+                  nextProofEnv,
+                  choiceType,
+                  nextNeutralLevel + 1,
+                  [expProofTy, ...revProofTypes]
+                )
+        }
+    }
+
+  checkChoiceCaseAlt: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    SemVal,
+    SemVal,
+    CoreTerm,
+    Maybe(SemVal),
+    CaseAlternative
+  ) -> EvalOut(Unit)
+  checkChoiceCaseAlt <- (
+    ctx,
+    kctx,
+    scrutinee,
+    choiceType,
+    resultType,
+    resultTerm,
+    motiveValOpt,
+    alt
+  ) =>
+    if listLenInt<Binder>(alt.indexBinders) > 0 then
+      Err(
+        kernelErr(
+          "invalid-case-index-binders",
+          "index binders require an indexed family case scrutinee",
+          alt.span
+        )
+      )
+    else
+      let specOpt = findChoiceConstructorSpecByKey(
+        choiceType,
+        alt.constructorName,
+        alt.constructorUniqueId
+      ) in
+      if alt.isImpossible then
+        match (specOpt) {
+          @Some(_) =>
+            Err(
+              kernelErr(
+                "invalid-impossible-branch",
+                "impossible branch names reachable constructor "
+                  + alt.constructorName,
+                alt.span
+              )
+            ),
+          @None => Ok({ value = {}, ctx = ctx })
+        }
+      else
+        match (specOpt) {
+          @None =>
+            Err(
+              kernelErr(
+                "unknown-constructor",
+                "case alternative names unknown constructor "
+                  + alt.constructorName,
+                alt.span
+              )
+            ),
+          @Some(spec) =>
+            let @Ok(
+              @{ runtimeTypes = value, ctx1 = ctx }
+            ) = evalChoicePayloadTypes(ctx, choiceType, spec)
+              else! @Err(e) => Err(e) in
+            let runtimeArity = listLenInt<SemVal>(runtimeTypes) in
+            let totalArity = runtimeArity
+              + listLenInt<Binder>(spec.proofBinders) in
+            let binderCount = listLenInt<Binder>(alt.binders) in
+            if totalArity != binderCount then
+              Err(
+                kernelErr(
+                  "case-alternative-arity",
+                  "case alternative "
+                    + alt.constructorName
+                    + " binds "
+                    + show(binderCount)
+                    + " value(s), constructor has "
+                    + show(totalArity),
+                  alt.span
+                )
+              )
+            else
+              let runtimeBinders = listTake<Binder>(
+                alt.binders,
+                runtimeArity
+              ) in
+              let tailBinders = listDrop<Binder>(alt.binders, runtimeArity) in
+              let @Ok(@{ rtCtx = value, ctx2 = ctx }) = checkCaseBindersLoop(
+                ctx1,
+                kctx,
+                runtimeBinders,
+                runtimeTypes
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(
+                @{ allPayloadTypes = value, ctx3 = ctx }
+              ) = match (spec.proofBinders) {
+                @[] => Ok({ value = runtimeTypes, ctx = ctx2 }),
+                pbs =>
+                  let depth = kctx.depth in
+                  let rtNeutrals = makeNeutralRangeFrom(depth, runtimeArity) in
+                  let baseChoiceEnv: List(SemVal) = match (choiceType) {
+                    @SemChoiceType(_, e, _, _, _, _) => e,
+                    _ => []
+                  } in
+                  let proofEnv = semEnvExtend(baseChoiceEnv, rtNeutrals) in
+                  let @Ok(
+                    @{ pRes = value, ctxP = ctx }
+                  ) = checkCaseProofBindersLoop(
+                    ctx2,
+                    rtCtx,
+                    pbs,
+                    tailBinders,
+                    proofEnv,
+                    choiceType,
+                    depth + runtimeArity,
+                    []
+                  )
+                    else! @Err(e) => Err(e) in
+                  Ok({
+                    value = appendList<SemVal>(runtimeTypes, pRes.proofTypes),
+                    ctx = ctxP
+                  })
+              }
+                else! @Err(e) => Err(e) in
+              let refRes = kernelCaseRefineBranchContext(
+                ctx3,
+                kctx,
+                scrutinee,
+                choiceType,
+                spec,
+                alt.binders,
+                allPayloadTypes,
+                alt.span
+              ) in
+              let @Ok(
+                @{ branchType = value, ctx4 = ctx }
+              ) = match (motiveValOpt) {
+                @Some(mVal) => applySem(refRes.ctx, mVal, [refRes.ctorVal]),
+                @None => kernelEvaluateType(refRes.ctx, kctx, resultTerm)
+              }
+                else! @Err(e) => Err(e) in
+              match (alt.body) {
+                @None =>
+                  Err(
+                    kernelErr(
+                      "missing-branch-body",
+                      "case alternative has no body",
+                      alt.span
+                    )
+                  ),
+                @Some(bodyTerm) =>
+                  checkCore(ctx4, refRes.kctx, bodyTerm, branchType)
+              }
+        }
+
+  checkAccCaseAlt: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    SemVal,
+    CoreTerm,
+    Maybe(SemVal),
+    CaseAlternative
+  ) -> EvalOut(Unit)
+  checkAccCaseAlt <- (
+    ctx,
+    kctx,
+    scrutinee,
+    accType,
+    resultTerm,
+    motiveValOpt,
+    alt
+  ) =>
+    if listLenInt<Binder>(alt.indexBinders) > 0 then
+      Err(
+        kernelErr(
+          "invalid-case-index-binders",
+          "index binders are not valid on Acc case alternatives",
+          alt.span
+        )
+      )
+    else
+      let uidOk = match (alt.constructorUniqueId) {
+        @Some(u) => u == accIntroCtorUid,
+        @None => False
+      } in
+      if !uidOk then
+        Err(
+          kernelErr(
+            "unknown-constructor",
+            "Acc case alternative has unknown constructor identity",
+            alt.span
+          )
+        )
+      else if listLenInt<Binder>(alt.binders) != 1 then
+        Err(
+          kernelErr(
+            "case-alternative-arity",
+            "AccIntro branch must bind the below function",
+            alt.span
+          )
+        )
+      else if alt.isImpossible then
+        Err(
+          kernelErr(
+            "invalid-impossible-branch",
+            "AccIntro branch is reachable",
+            alt.span
+          )
+        )
+      else
+        let @Ok(@{ belowType = value, ctx1 = ctx }) = kernelAccBelowType(
+          ctx,
+          kctx,
+          accType
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ctx2 = ctx }) = checkCaseBindersLoop(
+          ctx1,
+          kctx,
+          alt.binders,
+          [belowType]
+        )
+          else! @Err(e) => Err(e) in
+        let binder: Binder = match (alt.binders) {
+          @[b, ..._] => b,
+          @[] =>
+            makeBinder(
+              None,
+              Global("std:Unit", None),
+              Default,
+              Explicit,
+              NoneRole,
+              None
+            )
+        } in
+        let depth = kctx.depth in
+        let scrRes: {
+          matched: Bool,
+          belowVal: SemVal,
+          ctorVal: SemVal,
+          ctx: EvalCtx
+        } = match (kernelEvaluateType(ctx2, kctx, scrutinee)) {
+          @Ok(r) =>
+            match (forceSem(r.ctx, r.value)) {
+              @Ok(@{ sv = value, ctxF = ctx }) =>
+                match (sv) {
+                  @SemAccIntro(_, _, _, below, _, _) => {
+                    matched = True,
+                    belowVal = below,
+                    ctorVal = sv,
+                    ctx = ctxF
+                  },
+                  _ =>
+                    let bv = makeSemNeutralVar(depth) in
+                    let cv = match (accType) {
+                      @SemAccType(doms, rel, idxs, _, _, _) =>
+                        SemAccIntro(doms, rel, idxs, bv, None, alt.span),
+                      _ => bv
+                    } in
+                    { matched = False, belowVal = bv, ctorVal = cv, ctx = ctxF }
+                },
+              @Err(_) =>
+                let bv = makeSemNeutralVar(depth) in
+                let cv = match (accType) {
+                  @SemAccType(doms, rel, idxs, _, _, _) =>
+                    SemAccIntro(doms, rel, idxs, bv, None, alt.span),
+                  _ => bv
+                } in
+                { matched = False, belowVal = bv, ctorVal = cv, ctx = r.ctx }
+            },
+          @Err(_) =>
+            let bv = makeSemNeutralVar(depth) in
+            let cv = match (accType) {
+              @SemAccType(doms, rel, idxs, _, _, _) =>
+                SemAccIntro(doms, rel, idxs, bv, None, alt.span),
+              _ => bv
+            } in
+            { matched = False, belowVal = bv, ctorVal = cv, ctx = ctx2 }
+        } in
+        let extCtx = kernelExtendLocal(
+          kctx,
+          binder.name,
+          belowType,
+          binder.multiplicity,
+          binder.visibility,
+          if scrRes.matched then Some(scrRes.belowVal) else None,
+          binder.span
+        ) in
+        let refRes: { kctx: KernelContext, ctx: EvalCtx } = match (scrutinee) {
+          @Var(vIdx, _) =>
+            let tLvl = depth - 1 - vIdx in
+            if tLvl >= 0 then
+              kernelRefineContext(scrRes.ctx, extCtx, tLvl, scrRes.ctorVal)
+            else
+              { kctx = extCtx, ctx = scrRes.ctx },
+          _ => { kctx = extCtx, ctx = scrRes.ctx }
+        } in
+        let @Ok(@{ branchType = value, ctx3 = ctx }) = match (motiveValOpt) {
+          @Some(mVal) => applySem(refRes.ctx, mVal, [scrRes.ctorVal]),
+          @None => kernelEvaluateType(refRes.ctx, refRes.kctx, resultTerm)
+        }
+          else! @Err(e) => Err(e) in
+        match (alt.body) {
+          @None =>
+            Err(
+              kernelErr(
+                "missing-branch-body",
+                "case alternative has no body",
+                alt.span
+              )
+            ),
+          @Some(bodyTerm) => checkCore(ctx3, refRes.kctx, bodyTerm, branchType)
+        }
+
+  checkEqualityCaseAlt: (
+    EvalCtx,
+    KernelContext,
+    SemVal,
+    CoreTerm,
+    Maybe(SemVal),
+    CaseAlternative
+  ) -> EvalOut(Unit)
+  checkEqualityCaseAlt <- (ctx, kctx, eqType, resultTerm, motiveValOpt, alt) =>
+    if listLenInt<Binder>(alt.indexBinders) > 0 then
+      Err(
+        kernelErr(
+          "invalid-case-index-binders",
+          "index binders are not valid on equality case alternatives",
+          alt.span
+        )
+      )
+    else
+      let uidOk = match (alt.constructorUniqueId) {
+        @Some(u) => u == reflCtorUid,
+        @None => False
+      } in
+      if !uidOk then
+        Err(
+          kernelErr(
+            "unknown-constructor",
+            "equality case alternative has unknown constructor identity",
+            alt.span
+          )
+        )
+      else if listLenInt<Binder>(alt.binders) > 0 then
+        Err(
+          kernelErr(
+            "case-alternative-arity",
+            "Refl branch must not bind payload values",
+            alt.span
+          )
+        )
+      else
+        match (eqType) {
+          @SemEqualType(domTy, leftVal, rightVal, _, _, _) =>
+            let uRes = reversibleUnify(
+              ctx,
+              Some(domTy),
+              leftVal,
+              rightVal,
+              kernelContextVariableTypes(kctx)
+            ) in
+            match (uRes.status) {
+              @UnifyImpossible =>
+                if alt.isImpossible then
+                  Ok({ value = {}, ctx = uRes.ctx })
+                else
+                  Err(
+                    kernelErr(
+                      "invalid-refl-refinement",
+                      "Refl pattern cannot match contradictory equality indices",
+                      alt.span
+                    )
+                  ),
+              @UnifyUnresolved =>
+                Err(
+                  kernelErr(
+                    "cannot-refine-equality",
+                    "Refl pattern requires reversible index refinement",
+                    alt.span
+                  )
+                ),
+              @UnifyOk =>
+                if alt.isImpossible then
+                  Err(
+                    kernelErr(
+                      "invalid-impossible-branch",
+                      "impossible branch is reachable under Refl refinement",
+                      alt.span
+                    )
+                  )
+                else
+                  match (alt.body) {
+                    @None =>
+                      Err(
+                        kernelErr(
+                          "missing-branch-body",
+                          "case alternative has no body",
+                          alt.span
+                        )
+                      ),
+                    @Some(bodyTerm) =>
+                      let refRes = kernelFamilyRefineContext(
+                        uRes.ctx,
+                        kctx,
+                        uRes.substs
+                      ) in
+                      let reflVal = SemRefl(domTy, leftVal, None, alt.span) in
+                      let @Ok(
+                        @{ rawBranchTy = value, ctx1 = ctx }
+                      ) = match (motiveValOpt) {
+                        @Some(mVal) => applySem(refRes.ctx, mVal, [reflVal]),
+                        @None =>
+                          kernelEvaluateType(
+                            refRes.ctx,
+                            refRes.kctx,
+                            resultTerm
+                          )
+                      }
+                        else! @Err(e) => Err(e) in
+                      let subRes = applySubstsToSem(
+                        ctx1,
+                        rawBranchTy,
+                        uRes.substs
+                      ) in
+                      checkCore(subRes.ctx, refRes.kctx, bodyTerm, subRes.value)
+                  }
+            },
+          _ =>
+            Err(
+              kernelErr(
+                "not-an-equality",
+                "expected an equality type",
+                alt.span
+              )
+            )
+        }
+
+  checkFamilyIndexBindersLoop: (
+    EvalCtx,
+    KernelContext,
+    List(Binder),
+    List(SemVal),
+    List(SemVal)
+  ) -> EvalOut(KernelContext)
+  checkFamilyIndexBindersLoop <- (
+    ctx,
+    idxCtx,
+    indexBinders,
+    expTypes,
+    idxVals
+  ) =>
+    match (indexBinders) {
+      @[] => Ok({ value = idxCtx, ctx = ctx }),
+      @[b, ...restB] =>
+        match (expTypes) {
+          @[] => Ok({ value = idxCtx, ctx = ctx }),
+          @[expTy, ...restTy] =>
+            match (idxVals) {
+              @[] => Ok({ value = idxCtx, ctx = ctx }),
+              @[kval, ...restVal] =>
+                let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(
+                  ctx,
+                  idxCtx,
+                  b.type
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+                  ctx1,
+                  uTy,
+                  b.type,
+                  idxCtx
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(@{ bDom = value, ctx3 = ctx }) = kernelEvaluateType(
+                  ctx2,
+                  idxCtx,
+                  b.type
+                )
+                  else! @Err(e) => Err(e) in
+                let conv = convertType(ctx3, bDom, expTy, []) in
+                if !conv.ok then
+                  Err(
+                    kernelErr(
+                      "binder-type-mismatch",
+                      "family index binder type mismatch",
+                      b.span
+                    )
+                  )
+                else
+                  let nextCtx = kernelExtendLocal(
+                    idxCtx,
+                    b.name,
+                    bDom,
+                    Erased,
+                    Explicit,
+                    Some(kval),
+                    b.span
+                  ) in
+                  checkFamilyIndexBindersLoop(
+                    conv.ctx,
+                    nextCtx,
+                    restB,
+                    restTy,
+                    restVal
+                  )
+            }
+        }
+    }
+
+  checkFamilyCaseAlt: (
+    EvalCtx,
+    KernelContext,
+    FamilyInfo,
+    CoreTerm,
+    Maybe(SemVal),
+    CaseAlternative
+  ) -> EvalOut(Unit)
+  checkFamilyCaseAlt <- (
+    ctx,
+    kctx,
+    familyInfo,
+    resultTerm,
+    motiveValOpt,
+    alt
+  ) =>
+    let depth = kctx.depth in
+    let bc = listLenInt<Binder>(alt.indexBinders) in
+    let pc = listLenInt<Binder>(alt.binders) in
+    let planRes = familyCaseBranchPlan(
+      ctx,
+      familyInfo,
+      alt.constructorName,
+      alt.constructorUniqueId,
+      depth
+    ) in
+    match (planRes.plan) {
+      @None =>
+        Err(
+          kernelErr(
+            "unknown-constructor",
+            "family case alternative names unknown constructor "
+              + alt.constructorName,
+            alt.span
+          )
+        ),
+      @Some(plan) =>
+        let uRes = familyCaseUnifyBranch(
+          planRes.ctx,
+          plan,
+          familyInfo.spineArgs,
+          depth
+        ) in
+        match (uRes.status) {
+          @UnifyImpossible =>
+            if alt.isImpossible then
+              Ok({ value = {}, ctx = uRes.ctx })
+            else
+              Err(
+                kernelErr(
+                  "invalid-index-refinement",
+                  "case branch "
+                    + alt.constructorName
+                    + " is impossible under the scrutinee index",
+                  alt.span
+                )
+              ),
+          _ =>
+            if alt.isImpossible then
+              Err(
+                kernelErr(
+                  "invalid-impossible-branch",
+                  "impossible branch is reachable under family index refinement",
+                  alt.span
+                )
+              )
+            else if bc != listLenInt<SemVal>(plan.indexBinderTypes) then
+              Err(
+                kernelErr(
+                  "case-alternative-arity",
+                  "index binder count does not match family branch binders",
+                  alt.span
+                )
+              )
+            else
+              let refOuter = kernelFamilyRefineContext(
+                uRes.ctx,
+                kctx,
+                uRes.contextSubsts
+              ) in
+              let idxTypesRes = familyCasePlanIndexBinderTypes(
+                refOuter.ctx,
+                plan,
+                uRes.allSubsts
+              ) in
+              let payTypesRes = familyCasePlanPayloadTypes(
+                idxTypesRes.ctx,
+                plan,
+                uRes.allSubsts
+              ) in
+              let @Ok(
+                @{ idxCtx = value, ctx1 = ctx }
+              ) = checkFamilyIndexBindersLoop(
+                payTypesRes.ctx,
+                refOuter.kctx,
+                alt.indexBinders,
+                idxTypesRes.types,
+                uRes.indexValues
+              )
+                else! @Err(e) => Err(e) in
+              let spec = plan.spec in
+              let runtimeArity = listLenInt<SemVal>(payTypesRes.types) in
+              let totalArity = runtimeArity
+                + listLenInt<Binder>(spec.proofBinders) in
+              if totalArity != pc then
+                Err(
+                  kernelErr(
+                    "case-alternative-arity",
+                    "case alternative "
+                      + alt.constructorName
+                      + " binds "
+                      + show(pc)
+                      + " values, constructor has "
+                      + show(totalArity),
+                    alt.span
+                  )
+                )
+              else
+                let rtBinders = listTake<Binder>(alt.binders, runtimeArity) in
+                let tailBinders = listDrop<Binder>(alt.binders, runtimeArity) in
+                let @Ok(@{ rtCtx = value, ctx2 = ctx }) = checkCaseBindersLoop(
+                  ctx1,
+                  idxCtx,
+                  rtBinders,
+                  payTypesRes.types
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(
+                  @{ branchCtx = value, ctx3 = ctx }
+                ) = match (spec.proofBinders) {
+                  @[] => Ok({ value = rtCtx, ctx = ctx2 }),
+                  pbs =>
+                    let chSub = applySubstsToSem(
+                      ctx2,
+                      plan.choiceType,
+                      uRes.allSubsts
+                    ) in
+                    let rtNeutrals = makeNeutralRangeFrom(
+                      depth + bc,
+                      runtimeArity
+                    ) in
+                    let baseEnv: List(SemVal) = match (chSub.value) {
+                      @SemChoiceType(_, e, _, _, _, _) => e,
+                      _ => []
+                    } in
+                    let proofEnv = semEnvExtend(baseEnv, rtNeutrals) in
+                    let @Ok(
+                      @{ pRes = value, ctxP = ctx }
+                    ) = checkCaseProofBindersLoop(
+                      chSub.ctx,
+                      rtCtx,
+                      pbs,
+                      tailBinders,
+                      proofEnv,
+                      chSub.value,
+                      depth + bc + runtimeArity,
+                      []
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({ value = pRes.kctx, ctx = ctxP })
+                }
+                  else! @Err(e) => Err(e) in
+                let payloadNeutrals = makeNeutralRangeFrom(depth + bc, pc) in
+                let ctorVal = SemConstructor(
+                  plan.choiceType,
+                  None,
+                  alt.constructorName,
+                  alt.constructorUniqueId,
+                  payloadNeutrals,
+                  None,
+                  alt.span
+                ) in
+                let @Ok(
+                  @{ rawBranchTy = value, ctx4 = ctx }
+                ) = match (motiveValOpt) {
+                  @Some(mVal) => applySem(ctx3, mVal, [ctorVal]),
+                  @None => kernelEvaluateType(ctx3, refOuter.kctx, resultTerm)
+                }
+                  else! @Err(e) => Err(e) in
+                let subRes = applySubstsToSem(
+                  ctx4,
+                  rawBranchTy,
+                  uRes.allSubsts
+                ) in
+                match (alt.body) {
+                  @None =>
+                    Err(
+                      kernelErr(
+                        "missing-branch-body",
+                        "case alternative has no body",
+                        alt.span
+                      )
+                    ),
+                  @Some(bodyTerm) =>
+                    checkCore(subRes.ctx, branchCtx, bodyTerm, subRes.value)
+                }
+        }
+    }
+
+  checkCaseBranchesLoop: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    Maybe(SemVal),
+    Maybe(SemVal),
+    Maybe(SemVal),
+    Maybe(FamilyInfo),
+    SemVal,
+    CoreTerm,
+    Maybe(SemVal),
+    List(CaseAlternative),
+    M.Map(String, Bool)
+  ) -> EvalOut(Unit)
+  checkCaseBranchesLoop <- (
+    ctx,
+    kctx,
+    scrutineeTerm,
+    eqTypeOpt,
+    accTypeOpt,
+    choiceTypeOpt,
+    familyInfoOpt,
+    resultType,
+    resultTerm,
+    motiveValOpt,
+    branches,
+    seen
+  ) =>
+    match (branches) {
+      @[] => Ok({ value = {}, ctx = ctx }),
+      @[alt, ...rest] =>
+        let branchKey = match (alt.constructorUniqueId) {
+          @Some(uid) => "uid:" + uid,
+          @None => "name:" + alt.constructorName
+        } in
+        if M.member<String, Bool>(seen, branchKey) then
+          Err(
+            kernelErr(
+              "duplicate-case-alternative",
+              "duplicate case alternative for constructor "
+                + alt.constructorName,
+              alt.span
+            )
+          )
+        else
+          let nextSeen = M.insert<String, Bool>(seen, branchKey, True) in
+          let @Ok(@{ ctx1 = ctx }) = match (eqTypeOpt) {
+            @Some(eqTy) =>
+              checkEqualityCaseAlt(
+                ctx,
+                kctx,
+                eqTy,
+                resultTerm,
+                motiveValOpt,
+                alt
+              ),
+            @None =>
+              match (accTypeOpt) {
+                @Some(accTy) =>
+                  checkAccCaseAlt(
+                    ctx,
+                    kctx,
+                    scrutineeTerm,
+                    accTy,
+                    resultTerm,
+                    motiveValOpt,
+                    alt
+                  ),
+                @None =>
+                  match (familyInfoOpt) {
+                    @Some(fInfo) =>
+                      checkFamilyCaseAlt(
+                        ctx,
+                        kctx,
+                        fInfo,
+                        resultTerm,
+                        motiveValOpt,
+                        alt
+                      ),
+                    @None =>
+                      match (choiceTypeOpt) {
+                        @Some(chTy) =>
+                          checkChoiceCaseAlt(
+                            ctx,
+                            kctx,
+                            scrutineeTerm,
+                            chTy,
+                            resultType,
+                            resultTerm,
+                            motiveValOpt,
+                            alt
+                          ),
+                        @None =>
+                          Err(
+                            kernelErr(
+                              "not-a-choice",
+                              "case scrutinee does not have a choice type",
+                              alt.span
+                            )
+                          )
+                      }
+                  }
+              }
+          }
+            else! @Err(e) => Err(e) in
+          checkCaseBranchesLoop(
+            ctx1,
+            kctx,
+            scrutineeTerm,
+            eqTypeOpt,
+            accTypeOpt,
+            choiceTypeOpt,
+            familyInfoOpt,
+            resultType,
+            resultTerm,
+            motiveValOpt,
+            rest,
+            nextSeen
+          )
+    }
+
+  inferCase: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    CoreTerm,
+    CoreTerm,
+    Maybe(CoreTerm),
+    List(CaseAlternative),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferCase <- (
+    ctx,
+    kctx,
+    scrutineeTerm,
+    declaredTerm,
+    resultTerm,
+    motiveOpt,
+    branches,
+    span
+  ) =>
+    let @Ok(@{ scrTy = value, ctx1 = ctx }) = inferCore(
+      ctx,
+      kctx,
+      scrutineeTerm
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ forcedScrTy = value, ctx2 = ctx }) = forceSem(ctx1, scrTy)
+      else! @Err(e) => Err(e) in
+    let eqTypeOpt = match (forcedScrTy) {
+      @SemEqualType(_, _, _, _, _, _) => Some(forcedScrTy),
+      _ => None
+    } in
+    let accTypeOpt = match (forcedScrTy) {
+      @SemAccType(_, _, _, _, _, _) => Some(forcedScrTy),
+      _ => None
+    } in
+    let chRes: { choice: Maybe(SemVal), ctx: EvalCtx } = match (eqTypeOpt) {
+      @Some(_) => { choice = None, ctx = ctx2 },
+      @None =>
+        match (accTypeOpt) {
+          @Some(_) => { choice = None, ctx = ctx2 },
+          @None => kernelResolveChoiceValue(ctx2, scrTy)
+        }
+    } in
+    let famRes: { info: Maybe(FamilyInfo), ctx: EvalCtx } = match (eqTypeOpt) {
+      @Some(_) => { info = None, ctx = chRes.ctx },
+      @None =>
+        match (accTypeOpt) {
+          @Some(_) => { info = None, ctx = chRes.ctx },
+          @None =>
+            match (chRes.choice) {
+              @Some(_) => { info = None, ctx = chRes.ctx },
+              @None => extractFamilyCaseSchemas(chRes.ctx, scrTy)
+            }
+        }
+    } in
+    let hasValidTarget = match (eqTypeOpt) {
+      @Some(_) => True,
+      @None =>
+        match (accTypeOpt) {
+          @Some(_) => True,
+          @None =>
+            match (chRes.choice) {
+              @Some(_) => True,
+              @None =>
+                match (famRes.info) {
+                  @Some(_) => True,
+                  @None => False
+                }
+            }
+        }
+    } in
+    if !hasValidTarget then
+      Err(
+        kernelErr(
+          "not-a-choice",
+          "case scrutinee does not have a choice type",
+          span
+        )
+      )
+    else
+      let targetScrTy = match (eqTypeOpt) {
+        @Some(t) => t,
+        @None =>
+          match (accTypeOpt) {
+            @Some(t) => t,
+            @None =>
+              match (chRes.choice) {
+                @Some(t) => t,
+                @None => scrTy
+              }
+          }
+      } in
+      let @Ok(@{ declU = value, ctx3 = ctx }) = inferCore(
+        famRes.ctx,
+        kctx,
+        declaredTerm
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx4 = ctx }) = kernelRequireUniverse(
+        ctx3,
+        declU,
+        declaredTerm,
+        kctx
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ declVal = value, ctx5 = ctx }) = kernelEvaluateType(
+        ctx4,
+        kctx,
+        declaredTerm
+      )
+        else! @Err(e) => Err(e) in
+      let scrConv = convertType(ctx5, declVal, targetScrTy, []) in
+      if !scrConv.ok then
+        Err(
+          kernelErr(
+            "scrutinee-type-mismatch",
+            "case scrutinee type does not match declared type",
+            span
+          )
+        )
+      else
+        let @Ok(@{ resU = value, ctx6 = ctx }) = inferCore(
+          scrConv.ctx,
+          kctx,
+          resultTerm
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ctx7 = ctx }) = kernelRequireUniverse(
+          ctx6,
+          resU,
+          resultTerm,
+          kctx
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ resultType = value, ctx8 = ctx }) = kernelEvaluateType(
+          ctx7,
+          kctx,
+          resultTerm
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ motiveValOpt = value, ctx9 = ctx }) = match (motiveOpt) {
+          @None => Ok({ value = None, ctx = ctx8 }),
+          @Some(motiveTerm) =>
+            let @Ok(_) = kernelCheckTypeTermGlobals(
+              ctx8,
+              motiveTerm,
+              kctx.typePositionGlobalEnv,
+              kctx.allowedDefinitionIds
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ rawMotTy = value, ctxM1 = ctx }) = inferCore(
+              ctx8,
+              kctx,
+              motiveTerm
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ motTy = value, ctxM2 = ctx }) = forceSem(ctxM1, rawMotTy)
+              else! @Err(e) => Err(e) in
+            match (motTy) {
+              @SemPiGroup(mPiTerm, _, _, _, _) =>
+                if listLenInt<Binder>(piBindersOf(mPiTerm)) != 1 then
+                  Err(
+                    kernelErr(
+                      "invalid-motive",
+                      "case motive must take exactly one scrutinee",
+                      span
+                    )
+                  )
+                else
+                  let @Ok(@{ mDom = value, ctxM3 = ctx }) = instantiatePiDomain(
+                    ctxM2,
+                    motTy,
+                    []
+                  )
+                    else! @Err(e) => Err(e) in
+                  let domConv = convertType(ctxM3, mDom, scrTy, []) in
+                  if !domConv.ok then
+                    Err(
+                      kernelErr(
+                        "motive-domain-mismatch",
+                        "case motive domain does not match scrutinee type",
+                        span
+                      )
+                    )
+                  else
+                    let fresh = makeSemNeutralVar(kctx.depth) in
+                    let @Ok(
+                      @{ rawMRes = value, ctxM4 = ctx }
+                    ) = instantiatePiResult(domConv.ctx, motTy, [fresh])
+                      else! @Err(e) => Err(e) in
+                    let @Ok(@{ mRes = value, ctxM5 = ctx }) = forceSem(
+                      ctxM4,
+                      rawMRes
+                    )
+                      else! @Err(e) => Err(e) in
+                    match (mRes) {
+                      @SemUniverse(_, _, _, _) =>
+                        let @Ok(
+                          @{ mVal = value, ctxM6 = ctx }
+                        ) = kernelEvaluateType(ctxM5, kctx, motiveTerm)
+                          else! @Err(e) => Err(e) in
+                        let @Ok(
+                          @{ scrVal = value, ctxM7 = ctx }
+                        ) = kernelEvaluateType(ctxM6, kctx, scrutineeTerm)
+                          else! @Err(e) => Err(e) in
+                        let @Ok(@{ applied = value, ctxM8 = ctx }) = applySem(
+                          ctxM7,
+                          mVal,
+                          [scrVal]
+                        )
+                          else! @Err(e) => Err(e) in
+                        let resConv = convertType(
+                          ctxM8,
+                          applied,
+                          resultType,
+                          []
+                        ) in
+                        if !resConv.ok then
+                          Err(
+                            kernelErr(
+                              "motive-result-mismatch",
+                              "case motive applied to scrutinee does not match result type",
+                              span
+                            )
+                          )
+                        else
+                          Ok({ value = Some(mVal), ctx = resConv.ctx }),
+                      _ =>
+                        Err(
+                          kernelErr(
+                            "invalid-motive",
+                            "case motive result must be a type",
+                            span
+                          )
+                        )
+                    },
+              _ =>
+                Err(
+                  kernelErr(
+                    "invalid-motive",
+                    "case motive must have a function type",
+                    span
+                  )
+                )
+            }
+        }
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ctx10 = ctx }) = checkCaseBranchesLoop(
+          ctx9,
+          kctx,
+          scrutineeTerm,
+          eqTypeOpt,
+          accTypeOpt,
+          chRes.choice,
+          famRes.info,
+          resultType,
+          resultTerm,
+          motiveValOpt,
+          branches,
+          M.empty<String, Bool>()
+        )
+          else! @Err(e) => Err(e) in
+        Ok({ value = resultType, ctx = ctx10 })
+
+  inferRecEntryTypesLoop: (
+    EvalCtx,
+    KernelContext,
+    List(RecEntry),
+    M.Map(String, Bool)
+  ) -> EvalOut(List(SemVal))
+  inferRecEntryTypesLoop <- (ctx, kctx, entries, seen) =>
+    match (entries) {
+      @[] => Ok({ value = [], ctx = ctx }),
+      @[e, ...rest] =>
+        if M.member<String, Bool>(seen, e.name) then
+          Err(
+            kernelErr(
+              "duplicate-definition",
+              "duplicate recursive group member " + e.name,
+              e.span
+            )
+          )
+        else
+          let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, e.type)
+            else! @Err(err) => Err(err) in
+          let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+            ctx1,
+            uTy,
+            e.type,
+            kctx
+          )
+            else! @Err(err) => Err(err) in
+          let @Ok(@{ tyVal = value, ctx3 = ctx }) = kernelEvaluateType(
+            ctx2,
+            kctx,
+            e.type
+          )
+            else! @Err(err) => Err(err) in
+          let @Ok(@{ tail = value, ctx4 = ctx }) = inferRecEntryTypesLoop(
+            ctx3,
+            kctx,
+            rest,
+            M.insert<String, Bool>(seen, e.name, True)
+          )
+            else! @Err(err) => Err(err) in
+          Ok({ value = [tyVal, ...tail], ctx = ctx4 })
+    }
+
+  checkRecEntryBodiesLoop: (
+    EvalCtx,
+    KernelContext,
+    List(RecEntry),
+    List(SemVal)
+  ) -> EvalOut(Unit)
+  checkRecEntryBodiesLoop <- (ctx, bodyCtx, entries, types) =>
+    match (entries) {
+      @[] => Ok({ value = {}, ctx = ctx }),
+      @[e, ...restE] =>
+        match (types) {
+          @[] => Ok({ value = {}, ctx = ctx }),
+          @[ty, ...restT] =>
+            let @Ok(@{ ctx1 = ctx }) = checkCore(ctx, bodyCtx, e.body, ty)
+              else! @Err(err) => Err(err) in
+            checkRecEntryBodiesLoop(ctx1, bodyCtx, restE, restT)
+        }
+    }
+
+  inferRecGroup: (EvalCtx, KernelContext, List(RecEntry), Maybe(Span)) ->
+    EvalOut(SemVal)
+  inferRecGroup <- (ctx, kctx, entries, span) =>
+    let @Ok(@{ typeValues = value, ctx1 = ctx }) = inferRecEntryTypesLoop(
+      ctx,
+      kctx,
+      entries,
+      M.empty<String, Bool>()
+    )
+      else! @Err(e) => Err(e) in
+    let targets = makeRecTargets(listLenInt<RecEntry>(entries), 0) in
+    let @Ok(_) = checkRecEntriesPositivity(entries, typeValues, targets, ctx1)
+      else! @Err(e) => Err(e) in
+    let bodyCtx = extendRecGroupCtx(kctx, entries, typeValues) in
+    let @Ok(@{ ctx2 = ctx }) = checkRecEntryBodiesLoop(
+      ctx1,
+      bodyCtx,
+      entries,
+      typeValues
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ fields = value, ctx3 = ctx }) = buildRecGroupFields(
+      ctx2,
+      entries,
+      typeValues,
+      kctx.depth,
+      0
+    )
+      else! @Err(e) => Err(e) in
+    let recTypeTerm = RecordType(fields, span) in
+    Ok({
+      value = SemRecordType(
+        recTypeTerm,
+        kernelEnvForContext(kctx),
+        ctx3.globals,
+        [],
+        span
+      ),
+      ctx = ctx3
+    })
+
+  inferRefl: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    CoreTerm,
+    CoreTerm,
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferRefl <- (ctx, kctx, term, tyTerm, valTerm, span) =>
+    let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, tyTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+      ctx1,
+      uTy,
+      tyTerm,
+      kctx
+    )
+      else! @Err(e) => Err(e) in
+    let ordRes = levelLeq(ctx2, semUniverseLevelOf(uForced), SemLevelZero) in
+    match (ordRes.order) {
+      @LevelYes =>
+        let @Ok(@{ dom = value, ctx3 = ctx }) = kernelEvaluateType(
+          ordRes.ctx,
+          kctx,
+          tyTerm
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(_) = kernelCheckTypeTermGlobals(
+          ctx3,
+          valTerm,
+          kctx.typePositionGlobalEnv,
+          kctx.allowedDefinitionIds
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ctx4 = ctx }) = checkCore(ctx3, kctx, valTerm, dom)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ valSem = value, ctx5 = ctx }) = kernelEvaluateType(
+          ctx4,
+          kctx,
+          valTerm
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = SemEqualType(dom, valSem, valSem, Some(term), [], span),
+          ctx = ctx5
+        }),
+      _ =>
+        let errSpan = match (span) {
+          @Some(_) => span,
+          @None => coreTermSpan(tyTerm)
+        } in
+        Err(
+          kernelErr(
+            "type-mismatch",
+            "Refl domain type must inhabit TypeUniverse(0)",
+            errSpan
+          )
+        )
+    }
+
+  inferRewrite: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    CoreTerm,
+    CoreTerm,
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferRewrite <- (ctx, kctx, motiveTerm, proofTerm, valTerm, span) =>
+    let @Ok(@{ rawPfTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, proofTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ pfTy = value, ctx2 = ctx }) = forceSem(ctx1, rawPfTy)
+      else! @Err(e) => Err(e) in
+    match (pfTy) {
+      @SemEqualType(domain, leftVal, rightVal, _, _, _) =>
+        let @Ok(_) = kernelCheckTypeTermGlobals(
+          ctx2,
+          motiveTerm,
+          kctx.typePositionGlobalEnv,
+          kctx.allowedDefinitionIds
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ rawMotTy = value, ctx3 = ctx }) = inferCore(
+          ctx2,
+          kctx,
+          motiveTerm
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ motTy = value, ctx4 = ctx }) = forceSem(ctx3, rawMotTy)
+          else! @Err(e) => Err(e) in
+        match (motTy) {
+          @SemPiGroup(piTerm, _, _, _, _) =>
+            if listLenInt<Binder>(piBindersOf(piTerm)) != 1 then
+              Err(
+                kernelErr(
+                  "invalid-motive",
+                  "rewrite motive must take one argument",
+                  span
+                )
+              )
+            else
+              let @Ok(@{ mDom = value, ctx5 = ctx }) = instantiatePiDomain(
+                ctx4,
+                motTy,
+                []
+              )
+                else! @Err(e) => Err(e) in
+              let domConv = convertType(ctx5, mDom, domain, []) in
+              if !domConv.ok then
+                Err(
+                  kernelErr(
+                    "motive-domain-mismatch",
+                    "rewrite motive domain does not match equality type",
+                    span
+                  )
+                )
+              else
+                let fresh = makeSemNeutralVar(kctx.depth) in
+                let @Ok(@{ rawMRes = value, ctx6 = ctx }) = instantiatePiResult(
+                  domConv.ctx,
+                  motTy,
+                  [fresh]
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(@{ mRes = value, ctx7 = ctx }) = forceSem(ctx6, rawMRes)
+                  else! @Err(e) => Err(e) in
+                match (mRes) {
+                  @SemUniverse(_, _, _, _) =>
+                    let @Ok(@{ mVal = value, ctx8 = ctx }) = kernelEvaluateType(
+                      ctx7,
+                      kctx,
+                      motiveTerm
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(@{ leftTy = value, ctx9 = ctx }) = applySem(
+                      ctx8,
+                      mVal,
+                      [leftVal]
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(@{ rightTy = value, ctx10 = ctx }) = applySem(
+                      ctx9,
+                      mVal,
+                      [rightVal]
+                    )
+                      else! @Err(e) => Err(e) in
+                    let @Ok(@{ ctx11 = ctx }) = checkCore(
+                      ctx10,
+                      kctx,
+                      valTerm,
+                      leftTy
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({ value = rightTy, ctx = ctx11 }),
+                  _ =>
+                    Err(
+                      kernelErr(
+                        "invalid-motive",
+                        "rewrite motive result must be a type",
+                        span
+                      )
+                    )
+                },
+          _ =>
+            Err(
+              kernelErr(
+                "invalid-motive",
+                "rewrite motive must have a function type",
+                span
+              )
+            )
+        },
+      _ =>
+        Err(
+          kernelErr(
+            "not-an-equality",
+            "rewrite proof does not have an equality type",
+            span
+          )
+        )
+    }
+
+  inferAccDomainsLoop: (EvalCtx, KernelContext, List(CoreTerm)) ->
+    EvalOut({ levels: List(SemLevel), domains: List(SemVal) })
+  inferAccDomainsLoop <- (ctx, kctx, typeTerms) =>
+    match (typeTerms) {
+      @[] => Ok({ value = { levels = [], domains = [] }, ctx = ctx }),
+      @[t, ...rest] =>
+        let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, t)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+          ctx1,
+          uTy,
+          t,
+          kctx
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ dom = value, ctx3 = ctx }) = kernelEvaluateType(
+          ctx2,
+          kctx,
+          t
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ tail = value, ctx4 = ctx }) = inferAccDomainsLoop(
+          ctx3,
+          kctx,
+          rest
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = {
+            levels = [semUniverseLevelOf(uForced), ...tail.levels],
+            domains = [dom, ...tail.domains]
+          },
+          ctx = ctx4
+        })
+    }
+
+  validateAccRelation: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    List(SemVal),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  validateAccRelation <- (ctx, kctx, relTerm, domains, span) =>
+    let @Ok(_) = kernelCheckTypeTermGlobals(
+      ctx,
+      relTerm,
+      kctx.typePositionGlobalEnv,
+      kctx.allowedDefinitionIds
+    )
+      else! @Err(e) => Err(e) in
+    let arity = listLenInt<SemVal>(domains) in
+    if arity <= 0 then
+      Err(
+        kernelErr(
+          "invalid-acc-relation",
+          "Acc requires at least one indexed domain",
+          span
+        )
+      )
+    else
+      let @Ok(@{ rawRelTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, relTerm)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ relTy = value, ctx2 = ctx }) = forceSem(ctx1, rawRelTy)
+        else! @Err(e) => Err(e) in
+      match (relTy) {
+        @SemPiGroup(piTerm, _, _, _, _) =>
+          if listLenInt<Binder>(piBindersOf(piTerm)) != 2 * arity then
+            Err(
+              kernelErr(
+                "invalid-acc-relation",
+                "Acc relation must take " + show(2 * arity) + " arguments",
+                span
+              )
+            )
+          else
+            let @Ok(@{ prior = value, ctx3 = ctx }) = checkAccRelDomainsLoop(
+              ctx2,
+              relTy,
+              domains,
+              arity,
+              kctx.depth,
+              0,
+              [],
+              span
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ rawRes = value, ctx4 = ctx }) = instantiatePiResult(
+              ctx3,
+              relTy,
+              prior
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ resTy = value, ctx5 = ctx }) = forceSem(ctx4, rawRes)
+              else! @Err(e) => Err(e) in
+            match (resTy) {
+              @SemUniverse(_, _, _, _) =>
+                kernelEvaluateType(ctx5, kctx, relTerm),
+              _ =>
+                Err(
+                  kernelErr(
+                    "invalid-acc-relation",
+                    "Acc relation result must be a type",
+                    span
+                  )
+                )
+            },
+        _ =>
+          Err(
+            kernelErr(
+              "invalid-acc-relation",
+              "Acc relation must have a function type",
+              span
+            )
+          )
+      }
+
+  checkAccIndicesLoop: (
+    EvalCtx,
+    KernelContext,
+    List(CoreTerm),
+    List(SemVal),
+    String,
+    Maybe(Span)
+  ) -> EvalOut(List(SemVal))
+  checkAccIndicesLoop <- (ctx, kctx, indexTerms, domains, errMsg, span) =>
+    match (indexTerms) {
+      @[] => Ok({ value = [], ctx = ctx }),
+      @[it, ...restI] =>
+        match (domains) {
+          @[] => Ok({ value = [], ctx = ctx }),
+          @[dom, ...restD] =>
+            let @Ok(_) = kernelCheckTypeTermGlobals(
+              ctx,
+              it,
+              kctx.typePositionGlobalEnv,
+              kctx.allowedDefinitionIds
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ idxTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, it)
+              else! @Err(e) => Err(e) in
+            let conv = convertType(ctx1, idxTy, dom, []) in
+            if !conv.ok then
+              Err(kernelErr("type-mismatch", errMsg, span))
+            else
+              let @Ok(@{ idxVal = value, ctx2 = ctx }) = kernelEvaluateType(
+                conv.ctx,
+                kctx,
+                it
+              )
+                else! @Err(e) => Err(e) in
+              let @Ok(@{ tail = value, ctx3 = ctx }) = checkAccIndicesLoop(
+                ctx2,
+                kctx,
+                restI,
+                restD,
+                errMsg,
+                span
+              )
+                else! @Err(e) => Err(e) in
+              Ok({ value = [idxVal, ...tail], ctx = ctx3 })
+        }
+    }
+
+  inferAcc: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    List(CoreTerm),
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferAcc <- (ctx, kctx, term, typeTerms, relTerm, indexTerms, span) =>
+    let tLen = listLenInt<CoreTerm>(typeTerms) in
+    let iLen = listLenInt<CoreTerm>(indexTerms) in
+    if tLen <= 0 || tLen != iLen then
+      Err(
+        kernelErr(
+          "invalid-acc-type",
+          "Acc types and indices must be non-empty and have matching arity",
+          span
+        )
+      )
+    else
+      let @Ok(@{ domRes = value, ctx1 = ctx }) = inferAccDomainsLoop(
+        ctx,
+        kctx,
+        typeTerms
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx2 = ctx }) = validateAccRelation(
+        ctx1,
+        kctx,
+        relTerm,
+        domRes.domains,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ctx3 = ctx }) = checkAccIndicesLoop(
+        ctx2,
+        kctx,
+        indexTerms,
+        domRes.domains,
+        "Acc index does not match indexed type",
+        span
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = SemUniverse(
+          kernelLevelMaxList(domRes.levels),
+          Some(term),
+          [],
+          span
+        ),
+        ctx = ctx3
+      })
+
+  inferAccIntro: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    List(CoreTerm),
+    CoreTerm,
+    List(CoreTerm),
+    CoreTerm,
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferAccIntro <- (
+    ctx,
+    kctx,
+    term,
+    typeTerms,
+    relTerm,
+    indexTerms,
+    belowTerm,
+    span
+  ) =>
+    let tLen = listLenInt<CoreTerm>(typeTerms) in
+    let iLen = listLenInt<CoreTerm>(indexTerms) in
+    if tLen <= 0 || tLen != iLen then
+      Err(
+        kernelErr(
+          "invalid-acc-intro",
+          "AccIntro types and indices must be non-empty and have matching arity",
+          span
+        )
+      )
+    else
+      let @Ok(@{ domRes = value, ctx1 = ctx }) = inferAccDomainsLoop(
+        ctx,
+        kctx,
+        typeTerms
+      )
+        else! @Err(e) => Err(e) in
+      let domains = domRes.domains in
+      let arity = listLenInt<SemVal>(domains) in
+      let @Ok(@{ relVal = value, ctx2 = ctx }) = validateAccRelation(
+        ctx1,
+        kctx,
+        relTerm,
+        domains,
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ indexVals = value, ctx3 = ctx }) = checkAccIndicesLoop(
+        ctx2,
+        kctx,
+        indexTerms,
+        domains,
+        "AccIntro index does not match indexed type",
+        span
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ rawBelowTy = value, ctx4 = ctx }) = inferCore(
+        ctx3,
+        kctx,
+        belowTerm
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ belowTy = value, ctx5 = ctx }) = forceSem(ctx4, rawBelowTy)
+        else! @Err(e) => Err(e) in
+      match (belowTy) {
+        @SemPiGroup(piTerm, _, _, _, _) =>
+          if listLenInt<Binder>(piBindersOf(piTerm)) != arity + 1 then
+            Err(
+              kernelErr(
+                "invalid-acc-intro",
+                "AccIntro below function must take indices and relation proof",
+                span
+              )
+            )
+          else
+            let depth = kctx.depth in
+            let @Ok(
+              @{ yNeutrals = value, ctx6 = ctx }
+            ) = checkDomainsAgainstPiLoop(
+              ctx5,
+              belowTy,
+              domains,
+              depth,
+              0,
+              [],
+              "invalid-acc-intro",
+              "AccIntro below domain does not match indexed type",
+              span
+            )
+              else! @Err(e) => Err(e) in
+            let proofNeutral = makeSemNeutralVar(depth + arity) in
+            let @Ok(@{ proofDom = value, ctx7 = ctx }) = instantiatePiDomain(
+              ctx6,
+              belowTy,
+              yNeutrals
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ expRel = value, ctx8 = ctx }) = applySem(
+              ctx7,
+              relVal,
+              appendList<SemVal>(yNeutrals, indexVals)
+            )
+              else! @Err(e) =>
+                Err(kernelErr("invalid-acc-relation", e.message, span)) in
+            let pfConv = convertType(ctx8, proofDom, expRel, []) in
+            if !pfConv.ok then
+              Err(
+                kernelErr(
+                  "invalid-acc-intro",
+                  "AccIntro relation proof type does not match relation",
+                  span
+                )
+              )
+            else
+              let @Ok(@{ resTy = value, ctx9 = ctx }) = instantiatePiResult(
+                pfConv.ctx,
+                belowTy,
+                appendList<SemVal>(yNeutrals, [proofNeutral])
+              )
+                else! @Err(e) => Err(e) in
+              let expRes = SemAccType(
+                domains,
+                relVal,
+                yNeutrals,
+                None,
+                [],
+                span
+              ) in
+              let resConv = convertType(ctx9, resTy, expRes, []) in
+              if !resConv.ok then
+                Err(
+                  kernelErr(
+                    "invalid-acc-intro",
+                    "AccIntro below result must be Acc at the smaller index",
+                    span
+                  )
+                )
+              else
+                Ok({
+                  value = SemAccType(
+                    domains,
+                    relVal,
+                    indexVals,
+                    Some(term),
+                    [],
+                    span
+                  ),
+                  ctx = resConv.ctx
+                }),
+        _ =>
+          Err(
+            kernelErr(
+              "invalid-acc-intro",
+              "AccIntro below argument must be a function",
+              span
+            )
+          )
+      }
+
+  checkWfRecIndicesLoop: (
+    EvalCtx,
+    KernelContext,
+    List(CoreTerm),
+    List(SemVal),
+    List(SemVal),
+    Maybe(Span)
+  ) -> EvalOut(List(SemVal))
+  checkWfRecIndicesLoop <- (ctx, kctx, indexTerms, domains, evIndices, span) =>
+    match (indexTerms) {
+      @[] => Ok({ value = [], ctx = ctx }),
+      @[it, ...restI] =>
+        match (domains) {
+          @[] => Ok({ value = [], ctx = ctx }),
+          @[dom, ...restD] =>
+            match (evIndices) {
+              @[] => Ok({ value = [], ctx = ctx }),
+              @[evIdx, ...restEv] =>
+                let @Ok(@{ idxTy = value, ctx1 = ctx }) = inferCore(
+                  ctx,
+                  kctx,
+                  it
+                )
+                  else! @Err(e) => Err(e) in
+                let tyConv = convertType(ctx1, idxTy, dom, []) in
+                if !tyConv.ok then
+                  Err(
+                    kernelErr(
+                      "type-mismatch",
+                      "wfRec index does not match indexed type",
+                      span
+                    )
+                  )
+                else
+                  let @Ok(@{ idxVal = value, ctx2 = ctx }) = kernelEvaluateType(
+                    tyConv.ctx,
+                    kctx,
+                    it
+                  )
+                    else! @Err(e) => Err(e) in
+                  let valConv = convertValue(ctx2, dom, evIdx, idxVal, []) in
+                  if !valConv.ok then
+                    Err(
+                      kernelErr(
+                        "wf-rec-index-mismatch",
+                        "wfRec evidence does not prove accessibility at index",
+                        span
+                      )
+                    )
+                  else
+                    let @Ok(
+                      @{ tail = value, ctx3 = ctx }
+                    ) = checkWfRecIndicesLoop(
+                      valConv.ctx,
+                      kctx,
+                      restI,
+                      restD,
+                      restEv,
+                      span
+                    )
+                      else! @Err(e) => Err(e) in
+                    Ok({ value = [idxVal, ...tail], ctx = ctx3 })
+            }
+        }
+    }
+
+  inferWfRec: (
+    EvalCtx,
+    KernelContext,
+    CoreTerm,
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> EvalOut(SemVal)
+  inferWfRec <- (ctx, kctx, evTerm, stepTerm, indexTerms, span) =>
+    let @Ok(@{ rawEvTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, evTerm)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ evTy = value, ctx2 = ctx }) = forceSem(ctx1, rawEvTy)
+      else! @Err(e) => Err(e) in
+    match (evTy) {
+      @SemAccType(domains, relation, evIndices, _, _, _) =>
+        let arity = listLenInt<SemVal>(domains) in
+        let idxLen = listLenInt<CoreTerm>(indexTerms) in
+        if arity != idxLen then
+          Err(
+            kernelErr(
+              "wf-rec-arity-mismatch",
+              "wfRec expects "
+                + show(arity)
+                + " index argument(s), got "
+                + show(idxLen),
+              span
+            )
+          )
+        else
+          let @Ok(@{ indexVals = value, ctx3 = ctx }) = checkWfRecIndicesLoop(
+            ctx2,
+            kctx,
+            indexTerms,
+            domains,
+            evIndices,
+            span
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ rawStepTy = value, ctx4 = ctx }) = inferCore(
+            ctx3,
+            kctx,
+            stepTerm
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ stepTy = value, ctx5 = ctx }) = forceSem(ctx4, rawStepTy)
+            else! @Err(e) => Err(e) in
+          match (stepTy) {
+            @SemPiGroup(stepPiTerm, _, _, _, _) =>
+              let stepBinders = piBindersOf(stepPiTerm) in
+              if listLenInt<Binder>(stepBinders) != arity + 1 then
+                Err(
+                  kernelErr(
+                    "invalid-wf-rec-step",
+                    "wfRec step must take indices and recursive function",
+                    span
+                  )
+                )
+              else if coreTermTargetVarOccurs(
+                piResultOf(stepPiTerm),
+                [0],
+                0
+              ) then
+                Err(
+                  kernelErr(
+                    "invalid-wf-rec-step",
+                    "wfRec step result type cannot depend on recursive function",
+                    span
+                  )
+                )
+              else
+                let depth = kctx.depth in
+                let @Ok(
+                  @{ xNeutrals = value, ctx6 = ctx }
+                ) = checkDomainsAgainstPiLoop(
+                  ctx5,
+                  stepTy,
+                  domains,
+                  depth,
+                  0,
+                  [],
+                  "invalid-wf-rec-step",
+                  "wfRec step domain does not match indexed type",
+                  span
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(
+                  @{ rawRecTy = value, ctx7 = ctx }
+                ) = instantiatePiDomain(ctx6, stepTy, xNeutrals)
+                  else! @Err(e) => Err(e) in
+                let @Ok(@{ recTy = value, ctx8 = ctx }) = forceSem(
+                  ctx7,
+                  rawRecTy
+                )
+                  else! @Err(e) => Err(e) in
+                match (recTy) {
+                  @SemPiGroup(recPiTerm, _, _, _, _) =>
+                    let recBinders = piBindersOf(recPiTerm) in
+                    if listLenInt<Binder>(recBinders) != arity + 1 then
+                      Err(
+                        kernelErr(
+                          "invalid-wf-rec-step",
+                          "wfRec recursive function must take indices and proof",
+                          span
+                        )
+                      )
+                    else
+                      let @Ok(
+                        @{ yNeutrals = value, ctx9 = ctx }
+                      ) = checkDomainsAgainstPiLoop(
+                        ctx8,
+                        recTy,
+                        domains,
+                        depth + arity,
+                        0,
+                        [],
+                        "invalid-wf-rec-step",
+                        "wfRec recursive function domain mismatch",
+                        span
+                      )
+                        else! @Err(e) => Err(e) in
+                      let @Ok(
+                        @{ recProofDom = value, ctx10 = ctx }
+                      ) = instantiatePiDomain(ctx9, recTy, yNeutrals)
+                        else! @Err(e) => Err(e) in
+                      let @Ok(@{ expProofDom = value, ctx11 = ctx }) = applySem(
+                        ctx10,
+                        relation,
+                        appendList<SemVal>(yNeutrals, xNeutrals)
+                      )
+                        else! @Err(e) =>
+                          Err(
+                            kernelErr("invalid-acc-relation", e.message, span)
+                          ) in
+                      let pLevel = depth + 2 * arity in
+                      let pNeutral = makeSemNeutralVar(pLevel) in
+                      let varTypes = appendList<Pair(Int, SemVal)>(
+                        makeIndexedVarTypes(domains, depth, 0),
+                        appendList<Pair(Int, SemVal)>(
+                          makeIndexedVarTypes(domains, depth + arity, 0),
+                          [
+                            { first = pLevel, second = expProofDom },
+                            ...kernelContextVariableTypes(kctx)
+                          ]
+                        )
+                      ) in
+                      let pfConv = convertType(
+                        ctx11,
+                        recProofDom,
+                        expProofDom,
+                        varTypes
+                      ) in
+                      if !pfConv.ok then
+                        Err(
+                          kernelErr(
+                            "invalid-wf-rec-step",
+                            "wfRec recursive proof domain does not match relation",
+                            span
+                          )
+                        )
+                      else
+                        let proofBinderOpt = lastList<Binder>(recBinders) in
+                        let erasedRes = kernelErasedType(
+                          pfConv.ctx,
+                          expProofDom
+                        ) in
+                        let pfErasedOk = match (proofBinderOpt) {
+                          @Some(pb) =>
+                            pb.multiplicity == Erased || erasedRes.erased,
+                          @None => erasedRes.erased
+                        } in
+                        if !pfErasedOk then
+                          Err(
+                            kernelErr(
+                              "invalid-wf-rec-step",
+                              "wfRec recursive proof parameter must be erased",
+                              span
+                            )
+                          )
+                        else
+                          let dummyRec = SemWfRecClosure(
+                            makeSemNeutralVar(pLevel + 1),
+                            makeSemNeutralVar(pLevel + 1),
+                            arity,
+                            [],
+                            None,
+                            [],
+                            span
+                          ) in
+                          let @Ok(
+                            @{ recRes = value, ctx12 = ctx }
+                          ) = instantiatePiResult(
+                            erasedRes.ctx,
+                            recTy,
+                            appendList<SemVal>(yNeutrals, [pNeutral])
+                          )
+                            else! @Err(e) => Err(e) in
+                          let @Ok(
+                            @{ expRecRes = value, ctx13 = ctx }
+                          ) = instantiatePiResult(
+                            ctx12,
+                            stepTy,
+                            appendList<SemVal>(yNeutrals, [dummyRec])
+                          )
+                            else! @Err(e) => Err(e) in
+                          let resConv = convertType(
+                            ctx13,
+                            recRes,
+                            expRecRes,
+                            varTypes
+                          ) in
+                          if !resConv.ok then
+                            Err(
+                              kernelErr(
+                                "invalid-wf-rec-step",
+                                "wfRec recursive function result type does not match step result",
+                                span
+                              )
+                            )
+                          else
+                            instantiatePiResult(
+                              resConv.ctx,
+                              stepTy,
+                              appendList<SemVal>(indexVals, [dummyRec])
+                            ),
+                  _ =>
+                    Err(
+                      kernelErr(
+                        "invalid-wf-rec-step",
+                        "wfRec recursive argument must be a function type",
+                        span
+                      )
+                    )
+                },
+            _ =>
+              Err(
+                kernelErr(
+                  "invalid-wf-rec-step",
+                  "wfRec step must be a function",
+                  span
+                )
+              )
+          },
+      _ =>
+        Err(
+          kernelErr(
+            "not-an-acc-proof",
+            "wfRec evidence must have an Acc type",
+            span
+          )
+        )
+    }
+
+  inferMeta: (EvalCtx, KernelContext, Int, Maybe(Span)) -> EvalOut(SemVal)
+  inferMeta <- (ctx, kctx, id, span) =>
+    match (evalCtxLookupMeta(ctx, id)) {
+      @None =>
+        Err(kernelErr("invalid-meta", "metavariable term has no entry", span)),
+      @Some(entry) =>
+        match (entry.typeSemantic) {
+          @Some(tv) => forceSem(ctx, tv),
+          @None =>
+            match (entry.typeCore) {
+              @Some(tc) =>
+                let shifted = coreShift(tc, kctx.depth - entry.depth, 0) in
+                kernelEvaluateType(ctx, kctx, shifted),
+              @None =>
+                Err(
+                  kernelErr(
+                    "invalid-meta",
+                    "metavariable entry has no type",
+                    span
+                  )
+                )
+            }
+        }
+    }
+
+  inferCore: (EvalCtx, KernelContext, CoreTerm) -> EvalOut(SemVal)
+  inferCore <- (ctx, kctx, term) =>
+    match (term) {
+      @Var(index, _) =>
+        let @Ok(b) = kernelLookup(kctx, index, term) else! @Err(e) => Err(e) in
+        Ok({ value = b.type, ctx = ctx }),
+      @Global(id, span) =>
+        match (lookupCoreDef(ctx.globals, id)) {
+          @None =>
+            Err(
+              kernelErr(
+                "unknown-global",
+                "unknown global definition " + id,
+                span
+              )
+            ),
+          @Some(def) => evalCore(ctx, def.signature, [])
+        },
+      @Universe(levelTerm, span) =>
+        let @Ok(@{ natTy = value, ctx1 = ctx }) = kernelPrimitiveType(
+          ctx,
+          "std:Nat"
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ lvlTy = value, ctx2 = ctx }) = inferCore(
+          ctx1,
+          kctx,
+          levelTerm
+        )
+          else! @Err(e) => Err(e) in
+        let compat = typeCompat(ctx2, lvlTy, natTy, []) in
+        match (compat.order) {
+          @LevelYes =>
+            let @Ok(@{ lvl = value, ctx3 = ctx }) = evalLevel(
+              compat.ctx,
+              levelTerm,
+              kernelEnvForContext(kctx)
+            )
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = SemUniverse(SemLevelSucc(lvl), None, [], span),
+              ctx = ctx3
+            }),
+          _ =>
+            Err(
+              kernelErr(
+                "invalid-universe-level",
+                "universe level term must have type Nat",
+                span
+              )
+            )
+        },
+      @Literal(lit, span) =>
+        let @Ok(tyId) = kernelLiteralTypeName(lit, span)
+          else! @Err(e) => Err(e) in
+        kernelPrimitiveType(ctx, tyId),
+      @PiGroup(binders, result, _, _, _, span) =>
+        inferPiGroup(ctx, kctx, term, binders, result, span),
+      @LamGroup(params, body, span) =>
+        inferLamGroup(ctx, kctx, params, body, span),
+      @AppGroup(fnTerm, args, span) =>
+        inferAppGroup(ctx, kctx, fnTerm, args, span),
+      @RecordType(keys, span) => inferRecordType(ctx, kctx, term, keys, span),
+      @RecordValue(entries, span) => inferRecordValue(ctx, kctx, entries, span),
+      @Projection(expr, key, span) =>
+        inferProjection(ctx, kctx, expr, key, span),
+      @Let(binder, value, body, _) => inferLet(ctx, kctx, binder, value, body),
+      @Choice(_, specs, span) => inferChoice(ctx, kctx, term, specs, span),
+      @Constructor(owner, name, uid, payloads, span) =>
+        inferConstructor(ctx, kctx, owner, name, uid, payloads, span),
+      @Case(expr, scrType, resType, motive, branches, span) =>
+        inferCase(ctx, kctx, expr, scrType, resType, motive, branches, span),
+      @RecGroup(entries, span) => inferRecGroup(ctx, kctx, entries, span),
+      @Meta(id, span) => inferMeta(ctx, kctx, id, span),
+      @Newtype(_, underlying, _) =>
+        let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, underlying)
+          else! @Err(e) => Err(e) in
+        kernelRequireUniverse(ctx1, uTy, underlying, kctx),
+      @Coerce(inner, targetTerm, span) =>
+        let @Ok(_) = kernelCheckTypeTermGlobals(
+          ctx,
+          targetTerm,
+          kctx.typePositionGlobalEnv,
+          kctx.allowedDefinitionIds
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ srcTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, inner)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ dstTy = value, ctx2 = ctx }) = kernelEvaluateType(
+          ctx1,
+          kctx,
+          targetTerm
+        )
+          else! @Err(e) => Err(e) in
+        let repRes = semSameRepresentation(ctx2, srcTy, dstTy) in
+        if !repRes.ok then
+          Err(
+            kernelErr(
+              "invalid-coercion",
+              "expression representation cannot be converted with as",
+              span
+            )
+          )
+        else
+          Ok({ value = dstTy, ctx = repRes.ctx }),
+      @MultiplicityType(_, tyTerm, span) =>
+        let @Ok(_) = kernelCheckTypeTermGlobals(
+          ctx,
+          tyTerm,
+          kctx.typePositionGlobalEnv,
+          kctx.allowedDefinitionIds
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, tyTerm)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ uForced = value, ctx2 = ctx }) = kernelRequireUniverse(
+          ctx1,
+          uTy,
+          tyTerm,
+          kctx
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = SemUniverse(
+            semUniverseLevelOf(uForced),
+            Some(term),
+            [],
+            span
+          ),
+          ctx = ctx2
+        }),
+      @CoreRefl(ty, val, span) => inferRefl(ctx, kctx, term, ty, val, span),
+      @Rewrite(motive, pf, val, span) =>
+        inferRewrite(ctx, kctx, motive, pf, val, span),
+      @CoreAcc(types, rel, indices, span) =>
+        inferAcc(ctx, kctx, term, types, rel, indices, span),
+      @CoreAccIntro(types, rel, indices, below, span) =>
+        inferAccIntro(ctx, kctx, term, types, rel, indices, below, span),
+      @WfRec(ev, step, indices, span) =>
+        inferWfRec(ctx, kctx, ev, step, indices, span)
+    }
+
+  checkLamBindersLoop: (
+    EvalCtx,
+    KernelContext,
+    KernelContext,
+    SemVal,
+    List(Binder),
+    List(Binder),
+    List(SemVal)
+  ) -> EvalOut({ kctx: KernelContext, priorValues: List(SemVal) })
+  checkLamBindersLoop <- (
+    ctx,
+    outerCtx,
+    curCtx,
+    expectedPi,
+    expBinders,
+    lamBinders,
+    priorValues
+  ) =>
+    match (expBinders) {
+      @[] =>
+        Ok({ value = { kctx = curCtx, priorValues = priorValues }, ctx = ctx }),
+      @[eb, ...restE] =>
+        match (lamBinders) {
+          @[] =>
+            Ok({
+              value = { kctx = curCtx, priorValues = priorValues },
+              ctx = ctx
+            }),
+          @[lb, ...restL] =>
+            let @Ok(@{ dom = value, ctx1 = ctx }) = instantiatePiDomain(
+              ctx,
+              expectedPi,
+              priorValues
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ uTy = value, ctx2 = ctx }) = inferCore(
+              ctx1,
+              curCtx,
+              lb.type
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ ctx3 = ctx }) = kernelRequireUniverse(
+              ctx2,
+              uTy,
+              lb.type,
+              outerCtx
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ lamDom = value, ctx4 = ctx }) = kernelEvaluateType(
+              ctx3,
+              curCtx,
+              lb.type
+            )
+              else! @Err(e) => Err(e) in
+            let conv = convertType(ctx4, lamDom, dom, []) in
+            if !conv.ok then
+              Err(
+                kernelErr(
+                  "binder-type-mismatch",
+                  "lambda parameter type does not match PiGroup domain",
+                  lb.span
+                )
+              )
+            else if !binderMetadataEqual(lb, eb) then
+              Err(
+                kernelErr(
+                  "binder-mismatch",
+                  "lambda binder metadata does not match PiGroup binder",
+                  lb.span
+                )
+              )
+            else
+              let newLevel = curCtx.depth in
+              let nextCtx = kernelExtendLocal(
+                curCtx,
+                lb.name,
+                dom,
+                lb.multiplicity,
+                lb.visibility,
+                None,
+                lb.span
+              ) in
+              checkLamBindersLoop(
+                conv.ctx,
+                outerCtx,
+                nextCtx,
+                expectedPi,
+                restE,
+                restL,
+                appendList<SemVal>(priorValues, [makeSemNeutralVar(newLevel)])
+              )
+        }
+    }
+
+  checkLamGroup: (
+    EvalCtx,
+    KernelContext,
+    List(Binder),
+    CoreTerm,
+    Maybe(Span),
+    SemVal
+  ) -> EvalOut(Unit)
+  checkLamGroup <- (ctx, kctx, lamBinders, body, span, expectedPi) =>
+    let expBinders: List(Binder) = match (expectedPi) {
+      @SemPiGroup(piTerm, _, _, _, _) => piBindersOf(piTerm),
+      _ => []
+    } in
+    let expLen = listLenInt<Binder>(expBinders) in
+    let lamLen = listLenInt<Binder>(lamBinders) in
+    if expLen != lamLen then
+      Err(
+        kernelErr(
+          "arity-mismatch",
+          "lambda has "
+            + show(lamLen)
+            + " parameter(s), expected "
+            + show(expLen),
+          span
+        )
+      )
+    else
+      let @Ok(@{ res = value, ctx1 = ctx }) = checkLamBindersLoop(
+        ctx,
+        kctx,
+        kctx,
+        expectedPi,
+        expBinders,
+        lamBinders,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ resTy = value, ctx2 = ctx }) = instantiatePiResult(
+        ctx1,
+        expectedPi,
+        res.priorValues
+      )
+        else! @Err(e) => Err(e) in
+      checkCore(ctx2, res.kctx, body, resTy)
+
+  checkRecordNamesMatch: (List(Key), List(RecordEntry)) ->
+    Result(Unit, Diagnostic)
+  checkRecordNamesMatch <- (fields, entries) =>
+    match (fields) {
+      @[] => Ok({}),
+      @[f, ...restF] =>
+        match (entries) {
+          @[] => Ok({}),
+          @[e, ...restE] =>
+            if f.name != e.name then
+              Err(
+                kernelErr(
+                  "record-field-mismatch",
+                  "record field "
+                    + e.name
+                    + " does not match expected "
+                    + f.name,
+                  e.span
+                )
+              )
+            else
+              checkRecordNamesMatch(restF, restE)
+        }
+    }
+
+  checkRecordEntriesLoop: (
+    EvalCtx,
+    KernelContext,
+    SemVal,
+    List(RecordEntry),
+    Int,
+    List(SemVal)
+  ) -> EvalOut(Unit)
+  checkRecordEntriesLoop <- (
+    ctx,
+    kctx,
+    expectedRec,
+    entries,
+    idx,
+    priorValues
+  ) =>
+    match (entries) {
+      @[] => Ok({ value = {}, ctx = ctx }),
+      @[e, ...rest] =>
+        let @Ok(@{ fieldTy = value, ctx1 = ctx }) = instantiateRecordFieldType(
+          ctx,
+          expectedRec,
+          idx,
+          priorValues
+        )
+          else! @Err(err) => Err(err) in
+        let @Ok(@{ ctx2 = ctx }) = checkCore(ctx1, kctx, e.value, fieldTy)
+          else! @Err(err) => Err(err) in
+        let @Ok(@{ entryVal = value, ctx3 = ctx }) = kernelEvaluateType(
+          ctx2,
+          kctx,
+          e.value
+        )
+          else! @Err(err) => Err(err) in
+        checkRecordEntriesLoop(
+          ctx3,
+          kctx,
+          expectedRec,
+          rest,
+          idx + 1,
+          appendList<SemVal>(priorValues, [entryVal])
+        )
+    }
+
+  checkRecordValue: (
+    EvalCtx,
+    KernelContext,
+    List(RecordEntry),
+    Maybe(Span),
+    SemVal
+  ) -> EvalOut(Unit)
+  checkRecordValue <- (ctx, kctx, entries, span, expectedRec) =>
+    let fields: List(Key) = match (expectedRec) {
+      @SemRecordType(recTerm, _, _, _, _) => recordKeysOf(recTerm),
+      _ => []
+    } in
+    let fLen = listLenInt<Key>(fields) in
+    let eLen = listLenInt<RecordEntry>(entries) in
+    if fLen != eLen then
+      Err(
+        kernelErr(
+          "record-field-mismatch",
+          "record value has "
+            + show(eLen)
+            + " field(s), expected "
+            + show(fLen),
+          span
+        )
+      )
+    else
+      let @Ok(_) = checkRecordNamesMatch(fields, entries)
+        else! @Err(e) => Err(e) in
+      checkRecordEntriesLoop(ctx, kctx, expectedRec, entries, 0, [])
+
+  checkLet: (EvalCtx, KernelContext, Binder, CoreTerm, CoreTerm, SemVal) ->
+    EvalOut(Unit)
+  checkLet <- (ctx, kctx, binder, valTerm, bodyTerm, expectedType) =>
+    let @Ok(@{ uTy = value, ctx1 = ctx }) = inferCore(ctx, kctx, binder.type)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ ctx2 = ctx }) = kernelRequireUniverse(
+      ctx1,
+      uTy,
+      binder.type,
+      kctx
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ bTy = value, ctx3 = ctx }) = kernelEvaluateType(
+      ctx2,
+      kctx,
+      binder.type
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ ctx4 = ctx }) = checkCore(ctx3, kctx, valTerm, bTy)
+      else! @Err(e) => Err(e) in
+    let valSem = kernelMakeLazyValue(
+      ctx4,
+      kctx,
+      valTerm,
+      binder.name,
+      binder.span
+    ) in
+    let innerCtx = kernelExtendLocal(
+      kctx,
+      binder.name,
+      bTy,
+      binder.multiplicity,
+      binder.visibility,
+      Some(valSem),
+      binder.span
+    ) in
+    checkCore(ctx4, innerCtx, bodyTerm, expectedType)
+
+  checkCore: (EvalCtx, KernelContext, CoreTerm, SemVal) -> EvalOut(Unit)
+  checkCore <- (ctx, kctx, term, expectedType) =>
+    let @Ok(@{ forcedExp = value, ctx0 = ctx }) = forceSem(ctx, expectedType)
+      else! @Err(e) => Err(e) in
+    match (term) {
+      @LamGroup(params, body, span) =>
+        match (forcedExp) {
+          @SemPiGroup(_, _, _, _, _) =>
+            checkLamGroup(ctx0, kctx, params, body, span, forcedExp),
+          _ =>
+            let @Ok(@{ actual = value, ctx1 = ctx }) = inferCore(
+              ctx0,
+              kctx,
+              term
+            )
+              else! @Err(e) => Err(e) in
+            kernelCheckCompatible(ctx1, actual, forcedExp, term, kctx)
+        },
+      @RecordValue(entries, span) =>
+        match (forcedExp) {
+          @SemRecordType(_, _, _, _, _) =>
+            checkRecordValue(ctx0, kctx, entries, span, forcedExp),
+          _ =>
+            let @Ok(@{ actual = value, ctx1 = ctx }) = inferCore(
+              ctx0,
+              kctx,
+              term
+            )
+              else! @Err(e) => Err(e) in
+            kernelCheckCompatible(ctx1, actual, forcedExp, term, kctx)
+        },
+      @Let(binder, value, body, _) =>
+        checkLet(ctx0, kctx, binder, value, body, forcedExp),
+      @Literal(lit, span) =>
+        let descRes = fixedNumericTypeDescriptor(ctx0, forcedExp) in
+        match (descRes.desc) {
+          @Some(desc) =>
+            let @Ok(_) = checkFixedNumericLiteral(term, lit, span, desc)
+              else! @Err(e) => Err(e) in
+            Ok({ value = {}, ctx = descRes.ctx }),
+          @None =>
+            let @Ok(@{ actual = value, ctx1 = ctx }) = inferCore(
+              descRes.ctx,
+              kctx,
+              term
+            )
+              else! @Err(e) => Err(e) in
+            kernelCheckCompatible(ctx1, actual, forcedExp, term, kctx)
+        },
+      _ =>
+        let @Ok(@{ actual = value, ctx1 = ctx }) = inferCore(ctx0, kctx, term)
+          else! @Err(e) => Err(e) in
+        kernelCheckCompatible(ctx1, actual, forcedExp, term, kctx)
+    }
+}
+
+export { inferCore, checkCore }

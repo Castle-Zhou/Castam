@@ -1,0 +1,860 @@
+M = import("std:map")
+@{ Diagnostic } = import("frontend/span")
+@{
+  CoreDefKind,
+  Binder,
+  Key,
+  ConstructorSpec,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  listLenInt,
+  lookupCoreDef,
+  coreVisit
+} = import("core/ast")
+import impl "core/ast"
+@{ MetaEntry, MetaStore, metaEntrySolved } = import("core/value")
+import impl "core/value"
+@{ coreTypeLevelResultP } = import("core/nbe")
+@{ kernelErr } = import("core/context")
+
+strInList: (String, List(String)) -> Bool
+strInList <- (target, xs) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else strInList(target, rest)
+  }
+
+intInList: (Int, List(Int)) -> Bool
+intInList <- (target, xs) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else intInList(target, rest)
+  }
+
+coreTermContainsGlobal: (CoreTerm, String) -> Bool
+coreTermContainsGlobal = (term, id) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    False,
+    (found, node, _) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Global(gid, _) => gid == id,
+          _ => False
+        }
+  )
+
+coreTermContainsAnyGlobal: (CoreTerm, List(String)) -> Bool
+coreTermContainsAnyGlobal = (term, targetIds) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    False,
+    (found, node, _) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Global(gid, _) => strInList(gid, targetIds),
+          _ => False
+        }
+  )
+
+coreTermTargetVarOccurs: (CoreTerm, List(Int), Int) -> Bool
+coreTermTargetVarOccurs = (term, targets, depth) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    depth,
+    False,
+    (found, node, d) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Var(idx, _) => intInList(idx - d, targets),
+          _ => False
+        }
+  )
+
+coreTermContainsParamIndex: (CoreTerm, Int, Int) -> Bool
+coreTermContainsParamIndex = (term, paramIndex, depth) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    depth,
+    False,
+    (found, node, d) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Var(idx, _) => idx == d - 1 - paramIndex,
+          _ => False
+        }
+  )
+
+UnsolvedMetaState = { found: Bool, seen: M.Map(Int, Bool) }
+
+checkUnsolvedMetaLoop: (CoreTerm, MetaStore, UnsolvedMetaState) ->
+  UnsolvedMetaState
+checkUnsolvedMetaLoop <- (term, metas, initSt) =>
+  coreVisit<UnsolvedMetaState>(
+    term,
+    initSt,
+    0,
+    True,
+    (st, node, _) =>
+      if st.found then
+        st
+      else
+        match (node) {
+          @Meta(id, _) =>
+            if M.member<Int, Bool>(st.seen, id) then
+              st
+            else
+              let nextSeen = M.insert<Int, Bool>(st.seen, id, True) in
+              match (M.lookup<Int, MetaEntry>(metas, id)) {
+                @None => { found = True, seen = nextSeen },
+                @Some(entry) =>
+                  if !metaEntrySolved(entry) then
+                    { found = True, seen = nextSeen }
+                  else
+                    match (entry.solutionCore) {
+                      @None => { found = False, seen = nextSeen },
+                      @Some(sol) =>
+                        checkUnsolvedMetaLoop(
+                          sol,
+                          metas,
+                          { found = False, seen = nextSeen }
+                        )
+                    }
+              },
+          _ => st
+        }
+  )
+
+coreTermHasUnsolvedMeta: (CoreTerm, MetaStore) -> Bool
+coreTermHasUnsolvedMeta = (term, metas) =>
+  checkUnsolvedMetaLoop(
+    term,
+    metas,
+    { found = False, seen = M.empty<Int, Bool>() }
+  ).found
+
+coreLeadingLambdaParamCount: CoreTerm -> Int
+coreLeadingLambdaParamCount <- term =>
+  match (term) {
+    @LamGroup(params, body, _) =>
+      listLenInt<Binder>(params) + coreLeadingLambdaParamCount(body),
+    _ => 0
+  }
+
+coreLeadingLambdaBody: CoreTerm -> CoreTerm
+coreLeadingLambdaBody <- term =>
+  match (term) {
+    @LamGroup(_, body, _) => coreLeadingLambdaBody(body),
+    _ => term
+  }
+
+PositivityMode = choice {
+  PosMutual(targets: List(Int)),
+  PosParam(paramIndex: Int, targetId: String),
+  PosTargets(
+    targetIds: List(String),
+    uniformTargetId: Maybe(String),
+    uniformParamCount: Maybe(Int)
+  )
+}
+
+posOccurs: (PositivityMode, CoreTerm, Int) -> Bool
+posOccurs = (mode, sub, d) =>
+  match (mode) {
+    @PosMutual(targets) => coreTermTargetVarOccurs(sub, targets, d),
+    @PosParam(paramIndex, _) => coreTermContainsParamIndex(sub, paramIndex, d),
+    @PosTargets(targetIds, _, _) => coreTermContainsAnyGlobal(sub, targetIds)
+  }
+
+posCheckUniformArgs: (List(CoreTerm), List(String), Int, Int) -> Bool
+posCheckUniformArgs <- (args, targetIds, d, index) =>
+  match (args) {
+    @[] => True,
+    @[arg, ...rest] =>
+      if coreTermContainsAnyGlobal(arg, targetIds) then
+        False
+      else
+        match (arg) {
+          @Var(vIdx, _) =>
+            if vIdx == d - 1 - index then
+              posCheckUniformArgs(rest, targetIds, d, index + 1)
+            else
+              False,
+          _ => False
+        }
+  }
+
+posNoTargetsInArgs: (List(CoreTerm), List(String)) -> Bool
+posNoTargetsInArgs <- (args, targetIds) =>
+  match (args) {
+    @[] => True,
+    @[arg, ...rest] =>
+      if coreTermContainsAnyGlobal(arg, targetIds) then
+        False
+      else
+        posNoTargetsInArgs(rest, targetIds)
+  }
+
+posNoTargetVarsInArgs: (List(CoreTerm), List(Int), Int) -> Bool
+posNoTargetVarsInArgs <- (args, targets, d) =>
+  match (args) {
+    @[] => True,
+    @[arg, ...rest] =>
+      if coreTermTargetVarOccurs(arg, targets, d) then
+        False
+      else
+        posNoTargetVarsInArgs(rest, targets, d)
+  }
+
+mutual {
+  posCheckBindersNoOccur: (List(Binder), PositivityMode, Int) -> {
+    ok: Bool,
+    depth: Int
+  }
+  posCheckBindersNoOccur <- (binders, mode, d) =>
+    match (binders) {
+      @[] => { ok = True, depth = d },
+      @[b, ...rest] =>
+        if posOccurs(mode, b.type, d) then
+          { ok = False, depth = d }
+        else
+          posCheckBindersNoOccur(rest, mode, d + 1)
+    }
+
+  posCheckRecordKeys: (
+    List(Key),
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posCheckRecordKeys <- (keys, mode, gEnv, d, seen) =>
+    match (keys) {
+      @[] => True,
+      @[k, ...rest] =>
+        if !posTermStrictlyPositive(k.type, mode, gEnv, d, seen) then
+          False
+        else
+          posCheckRecordKeys(rest, mode, gEnv, d + 1, seen)
+    }
+
+  posCheckTermList: (
+    List(CoreTerm),
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posCheckTermList <- (terms, mode, gEnv, d, seen) =>
+    match (terms) {
+      @[] => True,
+      @[t, ...rest] =>
+        if !posTermStrictlyPositive(t, mode, gEnv, d, seen) then
+          False
+        else
+          posCheckTermList(rest, mode, gEnv, d, seen)
+    }
+
+  posCheckProofBinders: (
+    List(Binder),
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posCheckProofBinders <- (binders, mode, gEnv, d, seen) =>
+    match (binders) {
+      @[] => True,
+      @[b, ...rest] =>
+        if !posTermStrictlyPositive(b.type, mode, gEnv, d, seen) then
+          False
+        else
+          posCheckProofBinders(rest, mode, gEnv, d + 1, seen)
+    }
+
+  posCtorSpecStrictlyPositive: (
+    ConstructorSpec,
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posCtorSpecStrictlyPositive <- (spec, mode, gEnv, d, seen) =>
+    if !posCheckTermList(spec.payloadTypes, mode, gEnv, d, seen) then
+      False
+    else
+      let proofDepth = d + listLenInt<CoreTerm>(spec.payloadTypes) in
+      posCheckProofBinders(spec.proofBinders, mode, gEnv, proofDepth, seen)
+
+  posCheckCtorSpecs: (
+    List(ConstructorSpec),
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posCheckCtorSpecs <- (specs, mode, gEnv, d, seen) =>
+    match (specs) {
+      @[] => True,
+      @[s, ...rest] =>
+        if !posCtorSpecStrictlyPositive(s, mode, gEnv, d, seen) then
+          False
+        else
+          posCheckCtorSpecs(rest, mode, gEnv, d, seen)
+    }
+
+  posCheckGlobalAppArgs: (
+    String,
+    List(CoreTerm),
+    Int,
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posCheckGlobalAppArgs <- (headId, args, index, mode, gEnv, d, seen) =>
+    match (args) {
+      @[] => True,
+      @[arg, ...rest] =>
+        let okArg = if posOccurs(mode, arg, d) then
+          coreTypeCtorParamPositive(gEnv, headId, index, seen)
+            && posTermStrictlyPositive(arg, mode, gEnv, d, seen)
+        else
+          True in
+        if !okArg then
+          False
+        else
+          posCheckGlobalAppArgs(headId, rest, index + 1, mode, gEnv, d, seen)
+    }
+
+  posTermStrictlyPositive: (
+    CoreTerm,
+    PositivityMode,
+    GlobalEnv,
+    Int,
+    M.Map(String, Bool)
+  ) -> Bool
+  posTermStrictlyPositive <- (node, mode, gEnv, d, seen) =>
+    match (node) {
+      @Var(_, _) => True,
+      @Universe(_, _) => True,
+      @Literal(_, _) => True,
+      @Meta(_, _) => True,
+      @Global(gid, _) =>
+        match (mode) {
+          @PosTargets(_, @Some(uid), @Some(pCount)) =>
+            if gid == uid then pCount == 0 else True,
+          _ => True
+        },
+      @PiGroup(binders, result, _, _, _, _) =>
+        let bRes = posCheckBindersNoOccur(binders, mode, d) in
+        if !bRes.ok then
+          False
+        else
+          posTermStrictlyPositive(result, mode, gEnv, bRes.depth, seen),
+      @LamGroup(params, body, _) =>
+        let bRes = posCheckBindersNoOccur(params, mode, d) in
+        if !bRes.ok then
+          False
+        else
+          posTermStrictlyPositive(body, mode, gEnv, bRes.depth, seen),
+      @AppGroup(fnTerm, args, _) =>
+        let handled: Maybe(Bool) = match (mode) {
+          @PosMutual(targets) =>
+            match (fnTerm) {
+              @Var(vIdx, _) =>
+                if intInList(vIdx - d, targets) then
+                  Some(posNoTargetVarsInArgs(args, targets, d))
+                else
+                  None,
+              _ => None
+            },
+          @PosParam(_, targetId) =>
+            match (fnTerm) {
+              @Global(gid, _) =>
+                if gid == targetId then
+                  Some(posCheckTermList(args, mode, gEnv, d, seen))
+                else
+                  None,
+              _ => None
+            },
+          @PosTargets(targetIds, uniformTargetId, uniformParamCount) =>
+            match (fnTerm) {
+              @Global(gid, _) =>
+                match (uniformTargetId) {
+                  @Some(uid) =>
+                    if gid == uid then
+                      match (uniformParamCount) {
+                        @Some(pCount) =>
+                          Some(
+                            listLenInt<CoreTerm>(args) == pCount
+                              && posCheckUniformArgs(args, targetIds, d, 0)
+                          ),
+                        @None => Some(posNoTargetsInArgs(args, targetIds))
+                      }
+                    else if strInList(gid, targetIds) then
+                      Some(posNoTargetsInArgs(args, targetIds))
+                    else
+                      None,
+                  @None =>
+                    if strInList(gid, targetIds) then
+                      Some(posNoTargetsInArgs(args, targetIds))
+                    else
+                      None
+                },
+              _ => None
+            }
+        } in
+        match (handled) {
+          @Some(res) => res,
+          @None =>
+            match (fnTerm) {
+              @Global(headId, _) =>
+                posCheckGlobalAppArgs(headId, args, 0, mode, gEnv, d, seen),
+              _ => !posOccurs(mode, node, d)
+            }
+        },
+      @RecordType(keys, _) => posCheckRecordKeys(keys, mode, gEnv, d, seen),
+      @Choice(_, specs, _) => posCheckCtorSpecs(specs, mode, gEnv, d, seen),
+      @Let(_, value, body, _) =>
+        !posOccurs(mode, value, d)
+          && posTermStrictlyPositive(body, mode, gEnv, d + 1, seen),
+      @Newtype(_, underlying, _) =>
+        posTermStrictlyPositive(underlying, mode, gEnv, d, seen),
+      @Coerce(inner, ty, _) =>
+        posTermStrictlyPositive(inner, mode, gEnv, d, seen)
+          && posTermStrictlyPositive(ty, mode, gEnv, d, seen),
+      @MultiplicityType(_, ty, _) =>
+        posTermStrictlyPositive(ty, mode, gEnv, d, seen),
+      _ => !posOccurs(mode, node, d)
+    }
+
+  coreTypeCtorParamPositive: (GlobalEnv, String, Int, M.Map(String, Bool)) ->
+    Bool
+  coreTypeCtorParamPositive <- (gEnv, id, index, seen) =>
+    let key = id + "#" + show(index) in
+    if M.member<String, Bool>(seen, key) then
+      False
+    else
+      match (lookupCoreDef(gEnv, id)) {
+        @None => False,
+        @Some(def) =>
+          let eligible = def.kind == DefInductive
+            || def.kind == DefNominal
+            || (def.kind == DefAlias || def.kind == DefFunction)
+              && def.totalP
+              && def.pureP in
+          if !eligible then
+            False
+          else
+            match (def.body) {
+              @None => False,
+              @Some(body) =>
+                let paramCount = coreLeadingLambdaParamCount(body) in
+                let inner = coreLeadingLambdaBody(body) in
+                if index >= paramCount then
+                  False
+                else
+                  let nextSeen = M.insert<String, Bool>(seen, key, True) in
+                  let mode = PosParam(index, id) in
+                  match (inner) {
+                    @Choice(_, specs, _) =>
+                      posCheckCtorSpecs(
+                        specs,
+                        mode,
+                        gEnv,
+                        paramCount,
+                        nextSeen
+                      ),
+                    @RecordType(_, _) =>
+                      posTermStrictlyPositive(
+                        inner,
+                        mode,
+                        gEnv,
+                        paramCount,
+                        nextSeen
+                      ),
+                    @Newtype(_, underlying, _) =>
+                      posTermStrictlyPositive(
+                        underlying,
+                        mode,
+                        gEnv,
+                        paramCount,
+                        nextSeen
+                      ),
+                    _ => False
+                  }
+            }
+      }
+}
+
+coreMutualPositive: (CoreTerm, List(Int), GlobalEnv, Int) -> Bool
+coreMutualPositive = (term, targets, gEnv, depth) =>
+  posTermStrictlyPositive(
+    term,
+    PosMutual(targets),
+    gEnv,
+    depth,
+    M.empty<String, Bool>()
+  )
+
+coreStrictlyPositiveInTargets: (
+  CoreTerm,
+  List(String),
+  GlobalEnv,
+  Int,
+  Maybe(String),
+  Maybe(Int)
+) -> Bool
+coreStrictlyPositiveInTargets = (
+  term,
+  targetIds,
+  gEnv,
+  depth,
+  uniformTargetId,
+  uniformParamCount
+) =>
+  posTermStrictlyPositive(
+    term,
+    PosTargets(targetIds, uniformTargetId, uniformParamCount),
+    gEnv,
+    depth,
+    M.empty<String, Bool>()
+  )
+
+coreStrictlyPositive: (CoreTerm, String, GlobalEnv, Int, Int) -> Bool
+coreStrictlyPositive = (term, targetId, gEnv, paramCount, depth) =>
+  coreStrictlyPositiveInTargets(
+    term,
+    [targetId],
+    gEnv,
+    depth,
+    Some(targetId),
+    Some(paramCount)
+  )
+
+coreDefTypeLevel: CoreDef -> Bool
+coreDefTypeLevel = def => coreTypeLevelResultP(def.signature)
+
+coreTypeDefNominalChoice: CoreDef -> Bool
+coreTypeDefNominalChoice = def =>
+  let isKind = def.kind == DefInductive || def.kind == DefNominal in
+  if !isKind then
+    False
+  else
+    match (def.body) {
+      @None => False,
+      @Some(body) =>
+        match (coreLeadingLambdaBody(body)) {
+          @Choice(_, _, _) => True,
+          _ => False
+        }
+    }
+
+coreDefReferencedGroupIds: (CoreDef, List(String)) -> List(String)
+coreDefReferencedGroupIds = (def, groupIds) =>
+  filter<String>(
+    groupIds,
+    targetId =>
+      let inBody = match (def.body) {
+        @None => False,
+        @Some(b) => coreTermContainsGlobal(b, targetId)
+      } in
+      inBody || coreTermContainsGlobal(def.signature, targetId)
+  )
+
+TarjanState = {
+  counter: Int,
+  indices: M.Map(String, Int),
+  lowlink: M.Map(String, Int),
+  onStack: M.Map(String, Bool),
+  stack: List(String),
+  sccs: List(List(CoreDef))
+}
+
+minIntVal: (Int, Int) -> Int
+minIntVal = (a, b) => if a < b then a else b
+
+popTarjanComponent: (
+  String,
+  List(String),
+  M.Map(String, Bool),
+  M.Map(String, CoreDef),
+  List(CoreDef)
+) -> {
+  stack: List(String),
+  onStack: M.Map(String, Bool),
+  component: List(CoreDef)
+}
+popTarjanComponent <- (rootId, stack, onStack, byId, acc) =>
+  match (stack) {
+    @[] => { stack = [], onStack = onStack, component = reverse<CoreDef>(acc) },
+    @[w, ...rest] =>
+      let nextOnStack = M.delete<String, Bool>(onStack, w) in
+      let nextAcc = match (M.lookup<String, CoreDef>(byId, w)) {
+        @Some(def) => [def, ...acc],
+        @None => acc
+      } in
+      if w == rootId then
+        {
+          stack = rest,
+          onStack = nextOnStack,
+          component = reverse<CoreDef>(nextAcc)
+        }
+      else
+        popTarjanComponent(rootId, rest, nextOnStack, byId, nextAcc)
+  }
+
+mutual {
+  tarjanWalkDeps: (
+    String,
+    List(String),
+    M.Map(String, CoreDef),
+    M.Map(String, List(String)),
+    TarjanState
+  ) -> TarjanState
+  tarjanWalkDeps <- (v, depIds, byId, depsMap, st) =>
+    match (depIds) {
+      @[] => st,
+      @[w, ...rest] =>
+        let st1: TarjanState = match (M.lookup<String, Int>(st.indices, w)) {
+          @None =>
+            let stAfter = tarjanStrongConnect(w, byId, depsMap, st) in
+            let vLow = match (M.lookup<String, Int>(stAfter.lowlink, v)) {
+              @Some(x) => x,
+              @None => 0
+            } in
+            let wLow = match (M.lookup<String, Int>(stAfter.lowlink, w)) {
+              @Some(x) => x,
+              @None => 0
+            } in
+            {
+              ...stAfter,
+              lowlink = M.insert<String, Int>(
+                stAfter.lowlink,
+                v,
+                minIntVal(vLow, wLow)
+              )
+            },
+          @Some(wIdx) =>
+            if M.member<String, Bool>(st.onStack, w) then
+              let vLow = match (M.lookup<String, Int>(st.lowlink, v)) {
+                @Some(x) => x,
+                @None => 0
+              } in
+              {
+                ...st,
+                lowlink = M.insert<String, Int>(
+                  st.lowlink,
+                  v,
+                  minIntVal(vLow, wIdx)
+                )
+              }
+            else
+              st
+        } in
+        tarjanWalkDeps(v, rest, byId, depsMap, st1)
+    }
+
+  tarjanStrongConnect: (
+    String,
+    M.Map(String, CoreDef),
+    M.Map(String, List(String)),
+    TarjanState
+  ) -> TarjanState
+  tarjanStrongConnect <- (v, byId, depsMap, st0) =>
+    let idx = st0.counter in
+    let st1: TarjanState = {
+      counter = idx + 1,
+      indices = M.insert<String, Int>(st0.indices, v, idx),
+      lowlink = M.insert<String, Int>(st0.lowlink, v, idx),
+      onStack = M.insert<String, Bool>(st0.onStack, v, True),
+      stack = [v, ...st0.stack],
+      sccs = st0.sccs
+    } in
+    let vDeps = match (M.lookup<String, List(String)>(depsMap, v)) {
+      @Some(ds) => ds,
+      @None => []
+    } in
+    let st2 = tarjanWalkDeps(v, vDeps, byId, depsMap, st1) in
+    let vLow = match (M.lookup<String, Int>(st2.lowlink, v)) {
+      @Some(x) => x,
+      @None => 0
+    } in
+    let vIdx = match (M.lookup<String, Int>(st2.indices, v)) {
+      @Some(x) => x,
+      @None => 0
+    } in
+    if vLow == vIdx then
+      let popped = popTarjanComponent(v, st2.stack, st2.onStack, byId, []) in
+      {
+        ...st2,
+        stack = popped.stack,
+        onStack = popped.onStack,
+        sccs = [popped.component, ...st2.sccs]
+      }
+    else
+      st2
+}
+
+tarjanRunAll: (
+  List(String),
+  M.Map(String, CoreDef),
+  M.Map(String, List(String)),
+  TarjanState
+) -> TarjanState
+tarjanRunAll <- (ids, byId, depsMap, st) =>
+  match (ids) {
+    @[] => st,
+    @[id, ...rest] =>
+      let st1 = if M.member<String, Int>(st.indices, id) then
+        st
+      else
+        tarjanStrongConnect(id, byId, depsMap, st) in
+      tarjanRunAll(rest, byId, depsMap, st1)
+  }
+
+coreTypeDependencySccs: List(CoreDef) -> List(List(CoreDef))
+coreTypeDependencySccs = typeDefs =>
+  let ids = mapList<CoreDef, String>(typeDefs, d => d.id) in
+  let byId = foldl<CoreDef, M.Map(String, CoreDef)>(
+    typeDefs,
+    M.empty<String, CoreDef>(),
+    (acc, d) => M.insert<String, CoreDef>(acc, d.id, d)
+  ) in
+  let depsMap = foldl<CoreDef, M.Map(String, List(String))>(
+    typeDefs,
+    M.empty<String, List(String)>(),
+    (acc, d) =>
+      M.insert<String, List(String)>(
+        acc,
+        d.id,
+        coreDefReferencedGroupIds(d, ids)
+      )
+  ) in
+  let initSt: TarjanState = {
+    counter = 0,
+    indices = M.empty<String, Int>(),
+    lowlink = M.empty<String, Int>(),
+    onStack = M.empty<String, Bool>(),
+    stack = [],
+    sccs = []
+  } in
+  let finalSt = tarjanRunAll(ids, byId, depsMap, initSt) in
+  reverse<List(CoreDef)>(finalSt.sccs)
+
+CycleDfsResult = { hasCycle: Bool, color: M.Map(String, Int) }
+
+mutual {
+  cycleDfsNeighbors: (
+    List(String),
+    M.Map(String, List(String)),
+    M.Map(String, Int)
+  ) -> CycleDfsResult
+  cycleDfsNeighbors <- (neighbors, depsMap, color) =>
+    match (neighbors) {
+      @[] => { hasCycle = False, color = color },
+      @[dep, ...rest] =>
+        let r = cycleDfsVisit(dep, depsMap, color) in
+        if r.hasCycle then r else cycleDfsNeighbors(rest, depsMap, r.color)
+    }
+
+  cycleDfsVisit: (String, M.Map(String, List(String)), M.Map(String, Int)) ->
+    CycleDfsResult
+  cycleDfsVisit <- (id, depsMap, color) =>
+    match (M.lookup<String, Int>(color, id)) {
+      @Some(c) =>
+        if c == 1 then
+          { hasCycle = True, color = color }
+        else
+          { hasCycle = False, color = color },
+      @None =>
+        let color1 = M.insert<String, Int>(color, id, 1) in
+        let deps = match (M.lookup<String, List(String)>(depsMap, id)) {
+          @Some(ds) => ds,
+          @None => []
+        } in
+        let r = cycleDfsNeighbors(deps, depsMap, color1) in
+        if r.hasCycle then
+          r
+        else
+          { hasCycle = False, color = M.insert<String, Int>(r.color, id, 2) }
+    }
+}
+
+cycleDfsAll: (List(String), M.Map(String, List(String)), M.Map(String, Int)) ->
+  Bool
+cycleDfsAll <- (ids, depsMap, color) =>
+  match (ids) {
+    @[] => False,
+    @[id, ...rest] =>
+      let r = cycleDfsVisit(id, depsMap, color) in
+      if r.hasCycle then True else cycleDfsAll(rest, depsMap, r.color)
+  }
+
+coreTypeSubgraphHasCycle: List(CoreDef) -> Bool
+coreTypeSubgraphHasCycle = defs =>
+  let ids = mapList<CoreDef, String>(defs, d => d.id) in
+  let depsMap = foldl<CoreDef, M.Map(String, List(String))>(
+    defs,
+    M.empty<String, List(String)>(),
+    (acc, d) =>
+      M.insert<String, List(String)>(
+        acc,
+        d.id,
+        coreDefReferencedGroupIds(d, ids)
+      )
+  ) in
+  cycleDfsAll(ids, depsMap, M.empty<String, Int>())
+
+checkMutualTypeSccGuard: List(CoreDef) -> Result(Unit, Diagnostic)
+checkMutualTypeSccGuard = scc =>
+  let nonGuardDefs = filter<CoreDef>(scc, d => !coreTypeDefNominalChoice(d)) in
+  if coreTypeSubgraphHasCycle(nonGuardDefs) then
+    let offenderSpan = match (nonGuardDefs) {
+      @[first, ..._] => first.span,
+      @[] => None
+    } in
+    Err(
+      kernelErr(
+        "non-positive-recursive-type",
+        "mutual type cycle must pass through a recursive choice ('<-') or 'newtype choice'",
+        offenderSpan
+      )
+    )
+  else
+    Ok({})
+
+export {
+  coreTermContainsGlobal,
+  coreTermContainsAnyGlobal,
+  coreTermTargetVarOccurs,
+  coreTermContainsParamIndex,
+  coreTermHasUnsolvedMeta,
+  coreLeadingLambdaParamCount,
+  coreLeadingLambdaBody,
+  coreMutualPositive,
+  coreStrictlyPositiveInTargets,
+  coreStrictlyPositive,
+  coreDefTypeLevel,
+  coreTypeDefNominalChoice,
+  coreDefReferencedGroupIds,
+  coreTypeDependencySccs,
+  coreTypeSubgraphHasCycle,
+  checkMutualTypeSccGuard
+}
