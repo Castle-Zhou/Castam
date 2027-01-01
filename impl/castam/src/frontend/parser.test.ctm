@@ -529,6 +529,26 @@ tests: List(Test) = [
             ),
             expectExpr("f(x) where M", "(where-open (app f x) M)"),
             expectExpr(
+              "x => a where { a = x }",
+              "(lam <0|0> ((pvar x)) (where-bindings a (rec (bind a x))))"
+            ),
+            expectExpr(
+              "x => a where { a = x } <| y => y",
+              "(branches (lam <0|0> ((pvar x)) (where-bindings a (rec (bind a x)))) (lam <0|0> ((pvar y)) y))"
+            ),
+            expectExpr(
+              "let x = y in x where { y = 1 }",
+              "(where-bindings (let (pvar x)=y in x) (rec (bind y 1)))"
+            ),
+            expectExpr(
+              "if c then a else b where { a = 1 }",
+              "(where-bindings (if c a b) (rec (bind a 1)))"
+            ),
+            expectExpr(
+              "(x) => if c then a else let y = b in y where M",
+              "(lam <0|0> ((pvar x)) (where-open (if c a (let (pvar y)=b in y)) M))"
+            ),
+            expectExpr(
               "{ ...base, a = 1, b = 2 }",
               "(upd base (bind a 1) (bind b 2))"
             ),

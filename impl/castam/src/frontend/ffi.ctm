@@ -4,7 +4,13 @@ Floats = import("std:float")
 M = import("std:map")
 @{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
 @{ TokenKind, Token, tokenize } = import("frontend/lexer")
-@{ SurfaceItem, SurfaceExpr, MultKind, itemSpan } = import("frontend/ast")
+@{
+  PatParam,
+  SurfaceItem,
+  SurfaceExpr,
+  MultKind,
+  itemSpan
+} = import("frontend/ast")
 @{
   ParserState,
   ParseRes,
@@ -771,12 +777,15 @@ mutual {
         exprContainsEffectToken(fn) || exprsContainEffectToken(args),
       @EInfix(_, _, l, r, _) | @EAs(l, r, _) | @EWhere(_, l, r, _) =>
         exprContainsEffectToken(l) || exprContainsEffectToken(r),
-      @EFnType(_, cs, ps, res, _) =>
-        exprsContainEffectToken(cs)
+      @EFnType(ips, cs, ps, res, _) =>
+        patParamsContainEffectToken(ips)
+          || exprsContainEffectToken(cs)
           || paramsContainEffectToken(ps)
           || exprContainsEffectToken(res),
-      @ELam(_, cs, _, resAnn, body, _, _) =>
-        exprsContainEffectToken(cs)
+      @ELam(ips, cs, ps, resAnn, body, _, _) =>
+        patParamsContainEffectToken(ips)
+          || exprsContainEffectToken(cs)
+          || patParamsContainEffectToken(ps)
           || maybeExprContainsEffectToken(resAnn)
           || exprContainsEffectToken(body),
       @EIf(c, t, e, _) =>
@@ -826,6 +835,17 @@ mutual {
           True
         else
           exprsContainEffectToken(rest)
+    }
+
+  patParamsContainEffectToken: List(PatParam) -> Bool
+  patParamsContainEffectToken <- ps =>
+    match (ps) {
+      @[] => False,
+      @[p, ...rest] =>
+        if maybeExprContainsEffectToken(p.annotation) then
+          True
+        else
+          patParamsContainEffectToken(rest)
     }
 
   paramsContainEffectToken: List({

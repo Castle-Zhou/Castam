@@ -1030,7 +1030,10 @@ mutual {
     resultAnn
   ) =>
     let @Ok(@{ st1 = state }) = expectPunct(st, "=>") else! @Err(e) => Err(e) in
-    let @Ok(@{ body = value, st2 = state }) = parseExpression(st1, bpLambda)
+    let @Ok(@{ body = value, st2 = state }) = parseExpression(
+      st1,
+      bpBranches + 1
+    )
       else! @Err(e) => Err(e) in
     Ok({
       value = ELam(
@@ -2057,10 +2060,7 @@ mutual {
       })
       else! @Err(e) => Err(e) in
     let @Ok(@{ st7 = state }) = expectKw(st6, "in") else! @Err(e) => Err(e) in
-    let @Ok(@{ body = value, st8 = state }) = parseExpression(
-      st7,
-      bpBranches + 1
-    )
+    let @Ok(@{ body = value, st8 = state }) = parseExpression(st7, bpWhere + 1)
       else! @Err(e) => Err(e) in
     Ok({
       value = ELet(
@@ -2400,7 +2400,7 @@ mutual {
     let @Ok(@{ st5 = state }) = expectKw(st4, "else") else! @Err(e) => Err(e) in
     let @Ok(@{ elseBr = value, st6 = state }) = parseExpression(
       st5,
-      bpBranches + 1
+      bpWhere + 1
     )
       else! @Err(e) => Err(e) in
     Ok({

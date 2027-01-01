@@ -8,7 +8,13 @@ M = import("std:map")
   makeDiag,
   diagWithPath
 } = import("frontend/span")
-@{ SurfaceItem, SurfaceExpr, SurfaceProgram, itemSpan } = import("frontend/ast")
+@{
+  PatParam,
+  SurfaceItem,
+  SurfaceExpr,
+  SurfaceProgram,
+  itemSpan
+} = import("frontend/ast")
 @{ parseProgram } = import("frontend/parser")
 @{
   FfiManifest,
@@ -371,14 +377,17 @@ mutual {
         collectImportsExprs(args, collectImportsExpr(fn, acc)),
       @EInfix(_, _, l, r, _) | @EAs(l, r, _) | @EWhere(_, l, r, _) =>
         collectImportsExpr(r, collectImportsExpr(l, acc)),
-      @EFnType(_, cs, ps, res, _) =>
-        let a1 = collectImportsExprs(cs, acc) in
+      @EFnType(ips, cs, ps, res, _) =>
+        let a0 = collectImportsPatParams(ips, acc) in
+        let a1 = collectImportsExprs(cs, a0) in
         let a2 = collectImportsParams(ps, a1) in
         collectImportsExpr(res, a2),
-      @ELam(_, cs, _, resAnn, body, _, _) =>
-        let a1 = collectImportsExprs(cs, acc) in
-        let a2 = collectImportsMaybeExpr(resAnn, a1) in
-        collectImportsExpr(body, a2),
+      @ELam(ips, cs, ps, resAnn, body, _, _) =>
+        let a0 = collectImportsPatParams(ips, acc) in
+        let a1 = collectImportsExprs(cs, a0) in
+        let a2 = collectImportsPatParams(ps, a1) in
+        let a3 = collectImportsMaybeExpr(resAnn, a2) in
+        collectImportsExpr(body, a3),
       @EIf(c, t, e, _) =>
         collectImportsExpr(
           e,
@@ -428,6 +437,17 @@ mutual {
       @[x, ...rest] => collectImportsExprs(rest, collectImportsExpr(x, acc))
     }
 
+  collectImportsPatParams: (List(PatParam), ImportAcc) -> ImportAcc
+  collectImportsPatParams <- (ps, acc) =>
+    match (ps) {
+      @[] => acc,
+      @[p, ...rest] =>
+        collectImportsPatParams(
+          rest,
+          collectImportsMaybeExpr(p.annotation, acc)
+        )
+    }
+
   collectImportsParams: (
     List({ name: Maybe(String), annotation: SurfaceExpr, span: Span }),
     ImportAcc
@@ -451,8 +471,9 @@ mutual {
             collectImportsExpr(val, collectImportsMaybeExpr(ann, acc)),
           @ItemSignature(_, ann, _) => collectImportsExpr(ann, acc),
           @ItemPatBinding(_, val, _) => collectImportsExpr(val, acc),
-          @ItemInstance(head, _, cs, body, _) =>
-            let a1 = collectImportsExpr(head, acc) in
+          @ItemInstance(head, ips, cs, body, _) =>
+            let a0 = collectImportsPatParams(ips, acc) in
+            let a1 = collectImportsExpr(head, a0) in
             let a2 = collectImportsExprs(cs, a1) in
             collectImportsExpr(body, a2),
           @ItemMutual(ch, _) => collectImportsItems(ch, acc),

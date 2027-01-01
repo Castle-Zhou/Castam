@@ -173,6 +173,19 @@ tests: List(Test) = [
           }
       ),
       test(
+        "collects imports inside PatParam annotations",
+        () =>
+          let src = "f: <a: import(\"mod/a\")>(Int) -> Int\nf = <b: import(\"mod/b\")>(c: import(\"mod/c\")) => c\nimpl <d: import(\"mod/d\")> Show(Int) = { show = x => \"\" }" in
+          match (parseProgram(src)) {
+            @Err(d) => fail("parse failed: " + showDiag(d)),
+            @Ok(prog) =>
+              expectEq(
+                Strings.join(collectSurfaceImports(prog), ","),
+                "mod/a,mod/b,mod/c,mod/d"
+              )
+          }
+      ),
+      test(
         "declaration file (.d.ctm) validation",
         () =>
           let validDecl = "T: Type = oracle\nf: Int -> Int = oracle\nId = (A: Type) => A\nShow2 = interface (A: Type) => { s: A -> String }" in
@@ -252,6 +265,16 @@ tests: List(Test) = [
             expectFfiValidationErr(
               "f: affine IO -> affine IO = oracle",
               "target = \"native\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nf = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [], result = \"unit\", failure = \"none\" }",
+              "ffi-purity-mismatch"
+            ),
+            expectFfiValidationErr(
+              "f: <t: affine IO>(Float) -> Float = oracle",
+              "target = \"native\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nf = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\" }",
+              "ffi-purity-mismatch"
+            ),
+            expectFfiValidationErr(
+              "f: ((t: affine IO) => Float) = oracle",
+              "target = \"native\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nf = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\" }",
               "ffi-purity-mismatch"
             ),
             expectFfiValidationErr(
