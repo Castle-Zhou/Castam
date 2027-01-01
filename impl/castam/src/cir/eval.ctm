@@ -27,6 +27,7 @@ Strings = import("std:string")
   RealOracleRes,
   RealExitRes,
   makeCtorVal,
+  listToCirVal,
   isEffectOracle,
   evalPureOracle,
   emptyVirtualIo,
@@ -185,6 +186,7 @@ formatCirVal <-
   <| @VArray(elems) => "[" + Strings.join(map(elems, formatCirVal), ", ") + "]"
   <| @VMutArray(_) => "#<mut-array>"
   <| @VReadSlice(_) => "#<read-slice>"
+  <| @VMutSlice(_) => "#<mut-slice>"
   <| @VSimd(@SVec16u8(_)) => "#<vec16u8>"
   <| @VSimd(@SMask16(_)) => "#<mask16>"
   <| @VSimd(@SVec4f32(_)) => "#<vec4f32>"
@@ -602,6 +604,59 @@ wrapReadViewIOResult = (elems, cbRes) =>
       )
   }
 
+isParOracle: String -> Bool
+isParOracle = id =>
+  id == "std:parJoin" || id == "std:parSplit" || id == "std:parForBlocks"
+
+splitListAtAcc: (List(CirVal), Int, List(CirVal)) ->
+  Maybe({ left: List(CirVal), right: List(CirVal) })
+splitListAtAcc <- (xs, n, revLeft) =>
+  if n == 0 then
+    Some({ left = reverse(revLeft), right = xs })
+  else
+    match (xs) {
+      @[] => None,
+      @[h, ...t] => splitListAtAcc(t, n - 1, [h, ...revLeft])
+    }
+
+unpackParSplitCb: (String, CirVal) ->
+  Result({ res: CirVal, elems: List(CirVal) }, EvalError)
+unpackParSplitCb = (oracleId, cbRes) =>
+  match (cbRes) {
+    @VRecord(@[r, @VMutSlice(elems)]) => Ok({ res = r, elems = elems }),
+    _ =>
+      Err(
+        OracleTypeError(
+          oracleId,
+          "callback must return { result, slice } record"
+        )
+      )
+  }
+
+resolveClosureCallCir: (EvalCtx, CirVal, List(CirVal)) ->
+  Result({ fn: CirFn, fullArgs: List(CirVal) }, EvalError)
+resolveClosureCallCir = (ctx, fnVal, callArgs) =>
+  let @VClosure(fnId, envVals) = fnVal
+    else Err(RuntimeTrap("indirect call on non-closure value")) in
+  let @Some(fn) = Maps.lookup(ctx.fns, fnId)
+    else Err(RuntimeTrap("unknown closure fn: " + fnId)) in
+  let fullArgs = append(envVals, callArgs) in
+  let expected = listLenInt(fn.params) in
+  let actual = listLenInt(fullArgs) in
+  if actual == expected then
+    Ok({ fn = fn, fullArgs = fullArgs })
+  else
+    Err(
+      RuntimeTrap(
+        "closure arity mismatch for "
+          + fnId
+          + ": expected "
+          + show(expected)
+          + ", got "
+          + show(actual)
+      )
+    )
+
 evalOracleVirtual: (String, List(CirVal), GlobalState, VirtualIoState) ->
   VirtualExprRes
 evalOracleVirtual = (oracleId, argVals, globals, io) =>
@@ -723,30 +778,37 @@ mutual {
       @EOracleCall(oracleId, args) =>
         let @Ok(argVals) = evalAtoms(args, env)
           else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
-        match (classifyReadViewOracle(ctx, oracleId, argVals)) {
-          @RVNotReadView => evalOracleVirtual(oracleId, argVals, globals, io),
-          @RVError(e) => MkVirtualExprRes(Err(e), globals, io),
-          @RVPartial(elems, pval) =>
-            MkVirtualExprRes(
-              Ok(VRecord([pval, VMutArray(elems)])),
-              globals,
-              io
-            ),
-          @RVPure(elems, fn, fullArgs) =>
-            match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
-              @MkVirtualExprRes(@Ok(res), g1, io1) =>
-                MkVirtualExprRes(Ok(VRecord([res, VMutArray(elems)])), g1, io1),
-              @MkVirtualExprRes(@Err(e), g1, io1) =>
-                MkVirtualExprRes(Err(e), g1, io1)
-            },
-          @RVIo(elems, fn, fullArgs) =>
-            match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
-              @MkVirtualExprRes(@Ok(cbRes), g1, io1) =>
-                MkVirtualExprRes(wrapReadViewIOResult(elems, cbRes), g1, io1),
-              @MkVirtualExprRes(@Err(e), g1, io1) =>
-                MkVirtualExprRes(Err(e), g1, io1)
-            }
-        },
+        if isParOracle(oracleId) then
+          evalParVirtual(ctx, oracleId, argVals, globals, io)
+        else
+          match (classifyReadViewOracle(ctx, oracleId, argVals)) {
+            @RVNotReadView => evalOracleVirtual(oracleId, argVals, globals, io),
+            @RVError(e) => MkVirtualExprRes(Err(e), globals, io),
+            @RVPartial(elems, pval) =>
+              MkVirtualExprRes(
+                Ok(VRecord([pval, VMutArray(elems)])),
+                globals,
+                io
+              ),
+            @RVPure(elems, fn, fullArgs) =>
+              match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
+                @MkVirtualExprRes(@Ok(res), g1, io1) =>
+                  MkVirtualExprRes(
+                    Ok(VRecord([res, VMutArray(elems)])),
+                    g1,
+                    io1
+                  ),
+                @MkVirtualExprRes(@Err(e), g1, io1) =>
+                  MkVirtualExprRes(Err(e), g1, io1)
+              },
+            @RVIo(elems, fn, fullArgs) =>
+              match (runFnVirtual(ctx, fn, fullArgs, globals, io)) {
+                @MkVirtualExprRes(@Ok(cbRes), g1, io1) =>
+                  MkVirtualExprRes(wrapReadViewIOResult(elems, cbRes), g1, io1),
+                @MkVirtualExprRes(@Err(e), g1, io1) =>
+                  MkVirtualExprRes(Err(e), g1, io1)
+              }
+          },
       @EForeignCall(ffiId, _) =>
         MkVirtualExprRes(
           Err(RuntimeTrap("unsupported foreign call: " + ffiId)),
@@ -962,6 +1024,225 @@ mutual {
       ctx,
       stepBlockVirtual(ctx, fn.body, fnEnv, [], globals, io)
     )
+
+  callClosureVirtual: (
+    EvalCtx,
+    CirVal,
+    List(CirVal),
+    GlobalState,
+    VirtualIoState
+  ) -> VirtualExprRes
+  callClosureVirtual <- (ctx, fnVal, callArgs, globals, io) =>
+    let @Ok(call) = resolveClosureCallCir(ctx, fnVal, callArgs)
+      else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
+    runFnVirtual(ctx, call.fn, call.fullArgs, globals, io)
+
+  parForBlocksLoopVirtual: (
+    EvalCtx,
+    CirVal,
+    CirVal,
+    Int,
+    Int,
+    GlobalState,
+    VirtualIoState
+  ) -> VirtualExprRes
+  parForBlocksLoopVirtual <- (ctx, stepFn, acc, idx, numBlocks, globals, io) =>
+    if idx >= numBlocks then
+      MkVirtualExprRes(Ok(acc), globals, io)
+    else
+      match (callClosureVirtual(ctx, stepFn, [acc, VFin(idx)], globals, io)) {
+        @MkVirtualExprRes(@Ok(nextAcc), g1, io1) =>
+          parForBlocksLoopVirtual(
+            ctx,
+            stepFn,
+            nextAcc,
+            idx + 1,
+            numBlocks,
+            g1,
+            io1
+          ),
+        @MkVirtualExprRes(@Err(e), g1, io1) => MkVirtualExprRes(Err(e), g1, io1)
+      }
+
+  evalParVirtual: (
+    EvalCtx,
+    String,
+    List(CirVal),
+    GlobalState,
+    VirtualIoState
+  ) -> VirtualExprRes
+  evalParVirtual <- (ctx, oracleId, argVals, globals, io) =>
+    if oracleId == "std:parJoin" then
+      match (argVals) {
+        @[leftFn, rightFn, ioVal] =>
+          match (ioVal) {
+            @VHandle(@HIO) =>
+              match (callClosureVirtual(ctx, leftFn, [], globals, io)) {
+                @MkVirtualExprRes(@Ok(leftVal), g1, io1) =>
+                  match (callClosureVirtual(ctx, rightFn, [], g1, io1)) {
+                    @MkVirtualExprRes(@Ok(rightVal), g2, io2) =>
+                      MkVirtualExprRes(
+                        Ok(VRecord([leftVal, rightVal, ioVal])),
+                        g2,
+                        io2
+                      ),
+                    @MkVirtualExprRes(@Err(e), g2, io2) =>
+                      MkVirtualExprRes(Err(e), g2, io2)
+                  },
+                @MkVirtualExprRes(@Err(e), g1, io1) =>
+                  MkVirtualExprRes(Err(e), g1, io1)
+              },
+            _ =>
+              MkVirtualExprRes(
+                Err(OracleTypeError(oracleId, "expected IO token")),
+                globals,
+                io
+              )
+          },
+        _ =>
+          MkVirtualExprRes(
+            Err(OracleArityMismatch(oracleId, 3, listLenInt(argVals))),
+            globals,
+            io
+          )
+      }
+    else if oracleId == "std:parSplit" then
+      match (argVals) {
+        @[nVal, mVal, arrVal, leftFn, rightFn, ioVal] =>
+          match (nVal, mVal, arrVal, ioVal) {
+            (@VNat(n), @VNat(m), @VMutArray(elems), @VHandle(@HIO)) =>
+              if n < 0 || m < 0 || n + m != listLenInt(elems) then
+                MkVirtualExprRes(
+                  Err(
+                    InvalidArgument(
+                      oracleId,
+                      "parSplit lengths do not match MutArray length"
+                    )
+                  ),
+                  globals,
+                  io
+                )
+              else
+                let @Some(parts) = splitListAtAcc(elems, n, [])
+                  else MkVirtualExprRes(
+                    Err(InvalidArgument(oracleId, "failed to split MutArray")),
+                    globals,
+                    io
+                  ) in
+                match (
+                  callClosureVirtual(
+                    ctx,
+                    leftFn,
+                    [VMutSlice(parts.left)],
+                    globals,
+                    io
+                  )
+                ) {
+                  @MkVirtualExprRes(@Ok(rec1), g1, io1) =>
+                    let @Ok(lOut) = unpackParSplitCb(oracleId, rec1)
+                      else! @Err(e) => MkVirtualExprRes(Err(e), g1, io1) in
+                    match (
+                      callClosureVirtual(
+                        ctx,
+                        rightFn,
+                        [VMutSlice(parts.right)],
+                        g1,
+                        io1
+                      )
+                    ) {
+                      @MkVirtualExprRes(@Ok(rec2), g2, io2) =>
+                        let @Ok(rOut) = unpackParSplitCb(oracleId, rec2)
+                          else! @Err(e) => MkVirtualExprRes(Err(e), g2, io2) in
+                        let combined = VMutArray(
+                          append(lOut.elems, rOut.elems)
+                        ) in
+                        MkVirtualExprRes(
+                          Ok(VRecord([combined, lOut.res, rOut.res, ioVal])),
+                          g2,
+                          io2
+                        ),
+                      @MkVirtualExprRes(@Err(e), g2, io2) =>
+                        MkVirtualExprRes(Err(e), g2, io2)
+                    },
+                  @MkVirtualExprRes(@Err(e), g1, io1) =>
+                    MkVirtualExprRes(Err(e), g1, io1)
+                },
+            _ =>
+              MkVirtualExprRes(
+                Err(
+                  OracleTypeError(
+                    oracleId,
+                    "expected (Nat, Nat, MutArray, Fn, Fn, IO)"
+                  )
+                ),
+                globals,
+                io
+              )
+          },
+        _ =>
+          MkVirtualExprRes(
+            Err(OracleArityMismatch(oracleId, 6, listLenInt(argVals))),
+            globals,
+            io
+          )
+      }
+    else
+      match (argVals) {
+        @[numBlocksVal, initFn, stepFn, ioVal] =>
+          match (numBlocksVal, ioVal) {
+            (@VNat(numBlocks), @VHandle(@HIO)) =>
+              if numBlocks < 0 then
+                MkVirtualExprRes(
+                  Err(InvalidArgument(oracleId, "negative numBlocks")),
+                  globals,
+                  io
+                )
+              else if numBlocks == 0 then
+                MkVirtualExprRes(
+                  Ok(VRecord([listToCirVal([]), ioVal])),
+                  globals,
+                  io
+                )
+              else
+                match (callClosureVirtual(ctx, initFn, [], globals, io)) {
+                  @MkVirtualExprRes(@Ok(w0), g1, io1) =>
+                    match (
+                      parForBlocksLoopVirtual(
+                        ctx,
+                        stepFn,
+                        w0,
+                        0,
+                        numBlocks,
+                        g1,
+                        io1
+                      )
+                    ) {
+                      @MkVirtualExprRes(@Ok(wFinal), g2, io2) =>
+                        MkVirtualExprRes(
+                          Ok(VRecord([listToCirVal([wFinal]), ioVal])),
+                          g2,
+                          io2
+                        ),
+                      @MkVirtualExprRes(@Err(e), g2, io2) =>
+                        MkVirtualExprRes(Err(e), g2, io2)
+                    },
+                  @MkVirtualExprRes(@Err(e), g1, io1) =>
+                    MkVirtualExprRes(Err(e), g1, io1)
+                },
+            _ =>
+              MkVirtualExprRes(
+                Err(OracleTypeError(oracleId, "expected (Nat, Fn, Fn, IO)")),
+                globals,
+                io
+              )
+          },
+        _ =>
+          MkVirtualExprRes(
+            Err(OracleArityMismatch(oracleId, 4, listLenInt(argVals))),
+            globals,
+            io
+          )
+      }
 }
 
 evalProgramVirtualWithStats: (CirProgram, VirtualIoState) ->
@@ -1164,39 +1445,42 @@ mutual {
         match (evalAtoms(args, env)) {
           @Err(e) => MkRealExprRes(Err(e), globals, state),
           @Ok(argVals) =>
-            match (classifyReadViewOracle(ctx, oracleId, argVals)) {
-              @RVNotReadView =>
-                evalOracleReal(oracleId, argVals, globals, state),
-              @RVError(e) => MkRealExprRes(Err(e), globals, state),
-              @RVPartial(elems, pval) =>
-                MkRealExprRes(
-                  Ok(VRecord([pval, VMutArray(elems)])),
-                  globals,
-                  state
-                ),
-              @RVPure(elems, fn, fullArgs) =>
-                match (runFnReal(ctx, fn, fullArgs, globals, state)) {
-                  @MkRealExprRes(@Ok(res), g1, state1) =>
-                    MkRealExprRes(
-                      Ok(VRecord([res, VMutArray(elems)])),
-                      g1,
-                      state1
-                    ),
-                  @MkRealExprRes(@Err(e), g1, state1) =>
-                    MkRealExprRes(Err(e), g1, state1)
-                },
-              @RVIo(elems, fn, fullArgs) =>
-                match (runFnReal(ctx, fn, fullArgs, globals, state)) {
-                  @MkRealExprRes(@Ok(cbRes), g1, state1) =>
-                    MkRealExprRes(
-                      wrapReadViewIOResult(elems, cbRes),
-                      g1,
-                      state1
-                    ),
-                  @MkRealExprRes(@Err(e), g1, state1) =>
-                    MkRealExprRes(Err(e), g1, state1)
-                }
-            }
+            if isParOracle(oracleId) then
+              evalParReal(ctx, oracleId, argVals, globals, state)
+            else
+              match (classifyReadViewOracle(ctx, oracleId, argVals)) {
+                @RVNotReadView =>
+                  evalOracleReal(oracleId, argVals, globals, state),
+                @RVError(e) => MkRealExprRes(Err(e), globals, state),
+                @RVPartial(elems, pval) =>
+                  MkRealExprRes(
+                    Ok(VRecord([pval, VMutArray(elems)])),
+                    globals,
+                    state
+                  ),
+                @RVPure(elems, fn, fullArgs) =>
+                  match (runFnReal(ctx, fn, fullArgs, globals, state)) {
+                    @MkRealExprRes(@Ok(res), g1, state1) =>
+                      MkRealExprRes(
+                        Ok(VRecord([res, VMutArray(elems)])),
+                        g1,
+                        state1
+                      ),
+                    @MkRealExprRes(@Err(e), g1, state1) =>
+                      MkRealExprRes(Err(e), g1, state1)
+                  },
+                @RVIo(elems, fn, fullArgs) =>
+                  match (runFnReal(ctx, fn, fullArgs, globals, state)) {
+                    @MkRealExprRes(@Ok(cbRes), g1, state1) =>
+                      MkRealExprRes(
+                        wrapReadViewIOResult(elems, cbRes),
+                        g1,
+                        state1
+                      ),
+                    @MkRealExprRes(@Err(e), g1, state1) =>
+                      MkRealExprRes(Err(e), g1, state1)
+                  }
+              }
         },
       @EForeignCall(ffiId, _) =>
         MkRealExprRes(
@@ -1452,6 +1736,242 @@ mutual {
           stepBlockReal(ctx, fn.body, fnEnv, [], globals, state)
         )
     }
+
+  callClosureReal: (
+    EvalCtx,
+    CirVal,
+    List(CirVal),
+    GlobalState,
+    affine RealIoState
+  ) -> RealExprRes
+  callClosureReal <- (ctx, fnVal, callArgs, globals, state) =>
+    match (resolveClosureCallCir(ctx, fnVal, callArgs)) {
+      @Err(e) => MkRealExprRes(Err(e), globals, state),
+      @Ok(call) => runFnReal(ctx, call.fn, call.fullArgs, globals, state)
+    }
+
+  parForBlocksLoopReal: (
+    EvalCtx,
+    CirVal,
+    CirVal,
+    Int,
+    Int,
+    GlobalState,
+    affine RealIoState
+  ) -> RealExprRes
+  parForBlocksLoopReal <- (ctx, stepFn, acc, idx, numBlocks, globals, state) =>
+    if idx >= numBlocks then
+      MkRealExprRes(Ok(acc), globals, state)
+    else
+      match (callClosureReal(ctx, stepFn, [acc, VFin(idx)], globals, state)) {
+        @MkRealExprRes(@Ok(nextAcc), g1, state1) =>
+          parForBlocksLoopReal(
+            ctx,
+            stepFn,
+            nextAcc,
+            idx + 1,
+            numBlocks,
+            g1,
+            state1
+          ),
+        @MkRealExprRes(@Err(e), g1, state1) => MkRealExprRes(Err(e), g1, state1)
+      }
+
+  evalParReal: (
+    EvalCtx,
+    String,
+    List(CirVal),
+    GlobalState,
+    affine RealIoState
+  ) -> RealExprRes
+  evalParReal <- (ctx, oracleId, argVals, globals, state) =>
+    if oracleId == "std:parJoin" then
+      match (argVals) {
+        @[leftFn, rightFn, ioVal] =>
+          match (ioVal) {
+            @VHandle(@HIO) =>
+              match (callClosureReal(ctx, leftFn, [], globals, state)) {
+                @MkRealExprRes(@Ok(leftVal), g1, state1) =>
+                  match (callClosureReal(ctx, rightFn, [], g1, state1)) {
+                    @MkRealExprRes(@Ok(rightVal), g2, state2) =>
+                      MkRealExprRes(
+                        Ok(VRecord([leftVal, rightVal, ioVal])),
+                        g2,
+                        state2
+                      ),
+                    @MkRealExprRes(@Err(e), g2, state2) =>
+                      MkRealExprRes(Err(e), g2, state2)
+                  },
+                @MkRealExprRes(@Err(e), g1, state1) =>
+                  MkRealExprRes(Err(e), g1, state1)
+              },
+            _ =>
+              MkRealExprRes(
+                Err(OracleTypeError(oracleId, "expected IO token")),
+                globals,
+                state
+              )
+          },
+        _ =>
+          MkRealExprRes(
+            Err(OracleArityMismatch(oracleId, 3, listLenInt(argVals))),
+            globals,
+            state
+          )
+      }
+    else if oracleId == "std:parSplit" then
+      match (argVals) {
+        @[nVal, mVal, arrVal, leftFn, rightFn, ioVal] =>
+          match (nVal, mVal, arrVal, ioVal) {
+            (@VNat(n), @VNat(m), @VMutArray(elems), @VHandle(@HIO)) =>
+              if n < 0 || m < 0 || n + m != listLenInt(elems) then
+                MkRealExprRes(
+                  Err(
+                    InvalidArgument(
+                      oracleId,
+                      "parSplit lengths do not match MutArray length"
+                    )
+                  ),
+                  globals,
+                  state
+                )
+              else
+                match (splitListAtAcc(elems, n, [])) {
+                  @None =>
+                    MkRealExprRes(
+                      Err(
+                        InvalidArgument(oracleId, "failed to split MutArray")
+                      ),
+                      globals,
+                      state
+                    ),
+                  @Some(parts) =>
+                    match (
+                      callClosureReal(
+                        ctx,
+                        leftFn,
+                        [VMutSlice(parts.left)],
+                        globals,
+                        state
+                      )
+                    ) {
+                      @MkRealExprRes(@Ok(rec1), g1, state1) =>
+                        match (unpackParSplitCb(oracleId, rec1)) {
+                          @Err(e) => MkRealExprRes(Err(e), g1, state1),
+                          @Ok(lOut) =>
+                            match (
+                              callClosureReal(
+                                ctx,
+                                rightFn,
+                                [VMutSlice(parts.right)],
+                                g1,
+                                state1
+                              )
+                            ) {
+                              @MkRealExprRes(@Ok(rec2), g2, state2) =>
+                                match (unpackParSplitCb(oracleId, rec2)) {
+                                  @Err(e) => MkRealExprRes(Err(e), g2, state2),
+                                  @Ok(rOut) =>
+                                    let combined = VMutArray(
+                                      append(lOut.elems, rOut.elems)
+                                    ) in
+                                    MkRealExprRes(
+                                      Ok(
+                                        VRecord([
+                                          combined,
+                                          lOut.res,
+                                          rOut.res,
+                                          ioVal
+                                        ])
+                                      ),
+                                      g2,
+                                      state2
+                                    )
+                                },
+                              @MkRealExprRes(@Err(e), g2, state2) =>
+                                MkRealExprRes(Err(e), g2, state2)
+                            }
+                        },
+                      @MkRealExprRes(@Err(e), g1, state1) =>
+                        MkRealExprRes(Err(e), g1, state1)
+                    }
+                },
+            _ =>
+              MkRealExprRes(
+                Err(
+                  OracleTypeError(
+                    oracleId,
+                    "expected (Nat, Nat, MutArray, Fn, Fn, IO)"
+                  )
+                ),
+                globals,
+                state
+              )
+          },
+        _ =>
+          MkRealExprRes(
+            Err(OracleArityMismatch(oracleId, 6, listLenInt(argVals))),
+            globals,
+            state
+          )
+      }
+    else
+      match (argVals) {
+        @[numBlocksVal, initFn, stepFn, ioVal] =>
+          match (numBlocksVal, ioVal) {
+            (@VNat(numBlocks), @VHandle(@HIO)) =>
+              if numBlocks < 0 then
+                MkRealExprRes(
+                  Err(InvalidArgument(oracleId, "negative numBlocks")),
+                  globals,
+                  state
+                )
+              else if numBlocks == 0 then
+                MkRealExprRes(
+                  Ok(VRecord([listToCirVal([]), ioVal])),
+                  globals,
+                  state
+                )
+              else
+                match (callClosureReal(ctx, initFn, [], globals, state)) {
+                  @MkRealExprRes(@Ok(w0), g1, state1) =>
+                    match (
+                      parForBlocksLoopReal(
+                        ctx,
+                        stepFn,
+                        w0,
+                        0,
+                        numBlocks,
+                        g1,
+                        state1
+                      )
+                    ) {
+                      @MkRealExprRes(@Ok(wFinal), g2, state2) =>
+                        MkRealExprRes(
+                          Ok(VRecord([listToCirVal([wFinal]), ioVal])),
+                          g2,
+                          state2
+                        ),
+                      @MkRealExprRes(@Err(e), g2, state2) =>
+                        MkRealExprRes(Err(e), g2, state2)
+                    },
+                  @MkRealExprRes(@Err(e), g1, state1) =>
+                    MkRealExprRes(Err(e), g1, state1)
+                },
+            _ =>
+              MkRealExprRes(
+                Err(OracleTypeError(oracleId, "expected (Nat, Fn, Fn, IO)")),
+                globals,
+                state
+              )
+          },
+        _ =>
+          MkRealExprRes(
+            Err(OracleArityMismatch(oracleId, 4, listLenInt(argVals))),
+            globals,
+            state
+          )
+      }
 }
 
 evalProgramReal: (CirProgram, List(String), affine IO) -> RealEvalResult

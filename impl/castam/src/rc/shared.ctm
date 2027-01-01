@@ -1,12 +1,6 @@
 Sets = import("std:set")
 @{ VarId, CirAtom } = import("cir/ast")
-@{
-  RcExpr,
-  RcAlt,
-  RcBlock,
-  RcFn,
-  CirRcProgram
-} = import("rc/ast")
+@{ RcExpr, RcAlt, RcBlock, RcFn, CirRcProgram } = import("rc/ast")
 
 nthAtom: (List(CirAtom), Int) -> Maybe(CirAtom)
 nthAtom <- (atoms, idx) =>
@@ -34,6 +28,9 @@ sharedArgIndices =
   "std:spawn" => [0, 1]
   <| "std:actorSend" => [1]
   <| "std:channelSend" => [1]
+  <| "std:parJoin" => [0, 1]
+  <| "std:parSplit" => [2, 3, 4]
+  <| "std:parForBlocks" => [1, 2]
   <| _ => []
 
 wrapMarkShared: (List(VarId), RcBlock) -> RcBlock
@@ -48,8 +45,10 @@ mutual {
   markSharedAlts <- alts =>
     match (alts) {
       @[] => [],
-      @[alt, ...rest] =>
-        [{ ...alt, body = markSharedBlock(alt.body) }, ...markSharedAlts(rest)]
+      @[alt, ...rest] => [
+        { ...alt, body = markSharedBlock(alt.body) },
+        ...markSharedAlts(rest)
+      ]
     }
 
   markSharedBlock: RcBlock -> RcBlock
@@ -80,13 +79,18 @@ mutual {
           @Some(defBlock) => Some(markSharedBlock(defBlock))
         } in
         RCase(scrutinee, markSharedAlts(alts), markedDef),
-      @RJump(_, _) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
+      @RJump(
+        _,
+        _
+      ) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
         block
     }
 }
 
 insertMarkShared: CirRcProgram -> CirRcProgram
-insertMarkShared = prog =>
-  { ...prog, fns = map(prog.fns, fn => { ...fn, body = markSharedBlock(fn.body) }) }
+insertMarkShared = prog => {
+  ...prog,
+  fns = map(prog.fns, fn => { ...fn, body = markSharedBlock(fn.body) })
+}
 
 export { insertMarkShared }

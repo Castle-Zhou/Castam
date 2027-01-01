@@ -2576,3 +2576,41 @@ escape: () -> Int = () =>
              (is (eq :meta-scope-violation
                      (getf (castam::diagnostic-details result) :reason)))))
       (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))
+
+(test elaborate-mut-slice-escape-rejected-by-meta-scope-violation
+  (let* ((root (uiop:ensure-directory-pathname
+                (format nil "/tmp/castam-mut-slice-escape-~D-~D"
+                        (get-universal-time)
+                        (sb-posix:getpid))))
+         (main-path (merge-pathnames "main.ctm" root)))
+    (ensure-directories-exist main-path)
+    (unwind-protect
+         (progn
+           (with-open-file (out main-path
+                                :direction :output
+                                :if-exists :supersede
+                                :if-does-not-exist :create
+                                :external-format :utf-8)
+             (write-string
+              "MA = import(\"std:mut-array\")
+Par = import(\"std:par\")
+escape: affine IO -> affine IO = io0 =>
+  let a = MA.new(4, 0) in
+  let r = Par.split(
+    2,
+    2,
+    a,
+    (_, s1) => { result = s1, slice = s1 },
+    (_, s2) => { result = 0, slice = s2 },
+    io0
+  ) in
+  let _ = MA.dispose(r.array) in
+  r.io
+"
+              out))
+           (let ((result (castam:check-project root :module "main")))
+             (is (castam::diagnostic-p result))
+             (is (eq :type-mismatch (castam::diagnostic-code result)))
+             (is (eq :meta-scope-violation
+                     (getf (castam::diagnostic-details result) :reason)))))
+      (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore))))

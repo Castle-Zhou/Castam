@@ -2197,6 +2197,369 @@ tests = [
               ]),
             @Err(msg) => expectEq(msg, "Ok")
           }
+      ),
+      test(
+        "lowered RC program with std:parJoin, std:parSplit (mutSliceGet/Set/Swap), and std:parForBlocks has zero leaks",
+        () =>
+          let joinLeftFn: CirFn = {
+            id = "joinLeft",
+            name = Some("joinLeft"),
+            params = [],
+            retType = TyString,
+            body = BLet(
+              mkParam(0, "s", TyString),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("L")), ALit(LitString("1"))]
+              ),
+              BReturn(AVar(0))
+            )
+          } in
+          let joinRightFn: CirFn = {
+            id = "joinRight",
+            name = Some("joinRight"),
+            params = [],
+            retType = TyString,
+            body = BLet(
+              mkParam(0, "s", TyString),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("R")), ALit(LitString("2"))]
+              ),
+              BReturn(AVar(0))
+            )
+          } in
+          let splitLeftFn: CirFn = {
+            id = "splitLeft",
+            name = Some("splitLeft"),
+            params = [mkParam(0, "s", TyUnknown)],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(1, "v0", TyString),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("a")), ALit(LitString("0"))]
+              ),
+              BLet(
+                mkParam(2, "s1", TyUnknown),
+                EOracleCall(
+                  "std:mutSliceSet",
+                  [AVar(0), ALit(LitFin(0)), AVar(1)]
+                ),
+                BLet(
+                  mkParam(3, "g", TyRecord(None)),
+                  EOracleCall("std:mutSliceGet", [AVar(2), ALit(LitFin(0))]),
+                  BLet(
+                    mkParam(4, "r", TyString),
+                    EProj(AVar(3), 0, Some("result")),
+                    BLet(
+                      mkParam(5, "s2", TyUnknown),
+                      EProj(AVar(3), 1, Some("slice")),
+                      BLet(
+                        mkParam(6, "out", TyRecord(None)),
+                        EMakeRecord([AVar(4), AVar(5)]),
+                        BReturn(AVar(6))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let splitRightFn: CirFn = {
+            id = "splitRight",
+            name = Some("splitRight"),
+            params = [mkParam(0, "s", TyUnknown)],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(1, "v1", TyString),
+              EOracleCall(
+                "std:concatString",
+                [ALit(LitString("b")), ALit(LitString("1"))]
+              ),
+              BLet(
+                mkParam(2, "sw", TyRecord(None)),
+                EOracleCall(
+                  "std:mutSliceSwap",
+                  [AVar(0), ALit(LitFin(0)), AVar(1)]
+                ),
+                BReturn(AVar(2))
+              )
+            )
+          } in
+          let initWorkerFn: CirFn = {
+            id = "initWorker",
+            name = Some("initWorker"),
+            params = [],
+            retType = TyInt,
+            body = BReturn(ALit(LitInt(0)))
+          } in
+          let stepBlockFn: CirFn = {
+            id = "stepBlock",
+            name = Some("stepBlock"),
+            params = [mkParam(0, "acc", TyInt), mkParam(1, "blk", TyFinPrim)],
+            retType = TyInt,
+            body = BLet(
+              mkParam(2, "idx", TyInt),
+              EOracleCall("std:finToInt", [ALit(LitNat(8)), AVar(1)]),
+              BLet(
+                mkParam(3, "s1", TyInt),
+                EOracleCall("std:addInt", [AVar(0), AVar(2)]),
+                BLet(
+                  mkParam(4, "s2", TyInt),
+                  EOracleCall("std:addInt", [AVar(3), ALit(LitInt(1))]),
+                  BReturn(AVar(4))
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [mkParam(0, "w0", TyUnknown)],
+            retType = TyUnknown,
+            body = BLet(
+              mkParam(1, "st", TyRecord(None)),
+              EOracleCall("std:osStart", [AVar(0)]),
+              BLet(
+                mkParam(2, "w1", TyUnknown),
+                EProj(AVar(1), 0, Some("world")),
+                BLet(
+                  mkParam(3, "io0", TyUnknown),
+                  EProj(AVar(1), 1, Some("io")),
+                  BLet(
+                    mkParam(4, "jl", TyFn),
+                    EMakeClosure("joinLeft", []),
+                    BLet(
+                      mkParam(5, "jr", TyFn),
+                      EMakeClosure("joinRight", []),
+                      BLet(
+                        mkParam(6, "jres", TyRecord(None)),
+                        EOracleCall("std:parJoin", [AVar(4), AVar(5), AVar(3)]),
+                        BLet(
+                          mkParam(7, "io1", TyUnknown),
+                          EProj(AVar(6), 2, Some("io")),
+                          BLet(
+                            mkParam(8, "initS", TyString),
+                            EOracleCall(
+                              "std:concatString",
+                              [ALit(LitString("i")), ALit(LitString("0"))]
+                            ),
+                            BLet(
+                              mkParam(9, "m0", TyUnknown),
+                              EOracleCall(
+                                "std:mutArrayNew",
+                                [ALit(LitNat(2)), AVar(8)]
+                              ),
+                              BLet(
+                                mkParam(10, "sl", TyFn),
+                                EMakeClosure("splitLeft", []),
+                                BLet(
+                                  mkParam(11, "sr", TyFn),
+                                  EMakeClosure("splitRight", []),
+                                  BLet(
+                                    mkParam(12, "sres", TyRecord(None)),
+                                    EOracleCall(
+                                      "std:parSplit",
+                                      [
+                                        ALit(LitNat(1)),
+                                        ALit(LitNat(1)),
+                                        AVar(9),
+                                        AVar(10),
+                                        AVar(11),
+                                        AVar(7)
+                                      ]
+                                    ),
+                                    BLet(
+                                      mkParam(13, "m1", TyUnknown),
+                                      EProj(AVar(12), 0, Some("array")),
+                                      BLet(
+                                        mkParam(14, "io2", TyUnknown),
+                                        EProj(AVar(12), 3, Some("io")),
+                                        BLet(
+                                          mkParam(15, "disp", TyUnit),
+                                          EOracleCall(
+                                            "std:mutArrayDispose",
+                                            [AVar(13)]
+                                          ),
+                                          BLet(
+                                            mkParam(16, "iw", TyFn),
+                                            EMakeClosure("initWorker", []),
+                                            BLet(
+                                              mkParam(17, "sb", TyFn),
+                                              EMakeClosure("stepBlock", []),
+                                              BLet(
+                                                mkParam(
+                                                  18,
+                                                  "zres",
+                                                  TyRecord(None)
+                                                ),
+                                                EOracleCall(
+                                                  "std:parForBlocks",
+                                                  [
+                                                    ALit(LitNat(0)),
+                                                    AVar(16),
+                                                    AVar(17),
+                                                    AVar(14)
+                                                  ]
+                                                ),
+                                                BLet(
+                                                  mkParam(19, "io3", TyUnknown),
+                                                  EProj(
+                                                    AVar(18),
+                                                    1,
+                                                    Some("io")
+                                                  ),
+                                                  BLet(
+                                                    mkParam(
+                                                      20,
+                                                      "fres",
+                                                      TyRecord(None)
+                                                    ),
+                                                    EOracleCall(
+                                                      "std:parForBlocks",
+                                                      [
+                                                        ALit(LitNat(8)),
+                                                        AVar(16),
+                                                        AVar(17),
+                                                        AVar(19)
+                                                      ]
+                                                    ),
+                                                    BLet(
+                                                      mkParam(
+                                                        21,
+                                                        "ws",
+                                                        TyChoice(None)
+                                                      ),
+                                                      EProj(
+                                                        AVar(20),
+                                                        0,
+                                                        Some("workers")
+                                                      ),
+                                                      BLet(
+                                                        mkParam(
+                                                          22,
+                                                          "io4",
+                                                          TyUnknown
+                                                        ),
+                                                        EProj(
+                                                          AVar(20),
+                                                          1,
+                                                          Some("io")
+                                                        ),
+                                                        BCase(
+                                                          AVar(21),
+                                                          [
+                                                            {
+                                                              tag = IntTag(0),
+                                                              ctorName = Some(
+                                                                "Cons"
+                                                              ),
+                                                              uniqueId = None,
+                                                              binders = [
+                                                                mkParam(
+                                                                  23,
+                                                                  "wSum",
+                                                                  TyInt
+                                                                ),
+                                                                mkParam(
+                                                                  24,
+                                                                  "wTail",
+                                                                  TyChoice(None)
+                                                                )
+                                                              ],
+                                                              body = BLet(
+                                                                mkParam(
+                                                                  25,
+                                                                  "wDone",
+                                                                  TyUnknown
+                                                                ),
+                                                                EOracleCall(
+                                                                  "std:osExitWithCode",
+                                                                  [
+                                                                    AVar(2),
+                                                                    AVar(23),
+                                                                    AVar(22)
+                                                                  ]
+                                                                ),
+                                                                BReturn(
+                                                                  AVar(25)
+                                                                )
+                                                              )
+                                                            }
+                                                          ],
+                                                          Some(
+                                                            BLet(
+                                                              mkParam(
+                                                                26,
+                                                                "wFail",
+                                                                TyUnknown
+                                                              ),
+                                                              EOracleCall(
+                                                                "std:osExitWithCode",
+                                                                [
+                                                                  AVar(2),
+                                                                  ALit(
+                                                                    LitInt(1)
+                                                                  ),
+                                                                  AVar(22)
+                                                                ]
+                                                              ),
+                                                              BReturn(AVar(26))
+                                                            )
+                                                          )
+                                                        )
+                                                      )
+                                                    )
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          match (
+            runLoweredVirtual(
+              mkCirProg(
+                [
+                  joinLeftFn,
+                  joinRightFn,
+                  splitLeftFn,
+                  splitRightFn,
+                  initWorkerFn,
+                  stepBlockFn,
+                  mainFn
+                ],
+                [],
+                Some("main"),
+                Some(EntryOSWorld)
+              ),
+              [],
+              []
+            )
+          ) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.io.exitCode, Some(36)),
+                expectEq(res.stats.finalLive, 0),
+                expectTrue(res.stats.marksShared > 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
       )
     ]
   )

@@ -80,6 +80,7 @@ enum ctm_obj_kind {
   CTM_OBJ_JOIN       = 16,
   CTM_OBJ_SENDER      = 17,
   CTM_OBJ_RECEIVER    = 18,
+  CTM_OBJ_MUT_SLICE   = 19,
   CTM_OBJ_ATOMIC_BOOL = 20,
   CTM_OBJ_ATOMIC_U64  = 21
 };
@@ -160,6 +161,13 @@ typedef struct {
   ctm_obj_t hdr;
   ctm_val_t backing;
 } ctm_read_slice_t;
+
+typedef struct {
+  ctm_obj_t hdr;
+  ctm_val_t backing;
+  uint32_t offset;
+  uint32_t len;
+} ctm_mut_slice_t;
 
 typedef struct {
   ctm_obj_t hdr;
@@ -732,6 +740,10 @@ ctm_val_t ctm_op_mutArrayCopyFromSlice(ctm_val_t dst, ctm_val_t dst_off,
 ctm_val_t ctm_op_readSliceAt_slow(ctm_val_t slice, ctm_val_t idx);
 ctm_val_t ctm_op_mutArrayWithReadView(ctm_val_t arr, ctm_val_t fn);
 ctm_val_t ctm_op_prefetchRead(ctm_val_t slice, ctm_val_t idx);
+ctm_val_t ctm_op_mutSliceGet(ctm_val_t slice, ctm_val_t idx);
+ctm_val_t ctm_op_mutSliceSet(ctm_val_t slice, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_mutSliceSwap(ctm_val_t slice, ctm_val_t idx, ctm_val_t val);
+bool ctm_mut_array_is_unique(ctm_array_t* arr);
 
 static inline ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr_val, ctm_val_t idx_val) {
   if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
@@ -1360,6 +1372,14 @@ ctm_val_t ctm_op_actorJoin(ctm_val_t join_handle, ctm_val_t io);
 ctm_val_t ctm_op_channel(ctm_val_t capacity, ctm_val_t io);
 ctm_val_t ctm_op_channelSend(ctm_val_t sender, ctm_val_t msg, ctm_val_t io);
 ctm_val_t ctm_op_channelRecv(ctm_val_t receiver, ctm_val_t io);
+
+/* Data-parallel oracles (3) */
+
+ctm_val_t ctm_op_parJoin(ctm_val_t left_fn, ctm_val_t right_fn, ctm_val_t io);
+ctm_val_t ctm_op_parSplit(ctm_val_t n, ctm_val_t m, ctm_val_t arr,
+                          ctm_val_t left_fn, ctm_val_t right_fn, ctm_val_t io);
+ctm_val_t ctm_op_parForBlocks(ctm_val_t num_blocks, ctm_val_t init_fn,
+                              ctm_val_t step_fn, ctm_val_t io);
 
 /* Atomic oracles (10) */
 

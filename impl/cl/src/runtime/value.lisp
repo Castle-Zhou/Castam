@@ -24,6 +24,11 @@
 (defstruct rt-read-slice
   (data #()))
 
+(defstruct rt-mut-slice
+  (data #())
+  (offset 0)
+  (len 0))
+
 (defstruct rt-simd
   kind
   (lanes #()))

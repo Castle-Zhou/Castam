@@ -1,3 +1,6 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 
 #include "castam_rt.h"
@@ -5,6 +8,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Static immortal singletons for zero-slot actor/channel result constructors. */
 
@@ -44,8 +48,10 @@ static void ctm_conc_require_io(ctm_val_t v, const char* op) {
   }
 }
 
+static void ctm_par_pool_shutdown(void);
+
 void ctm_conc_shutdown(void) {
-  /* Idempotent concurrency runtime shutdown hook. */
+  ctm_par_pool_shutdown();
 }
 
 /* Multithreaded Actor runtime (dedicated pthread per actor, Join owns pthread_join) */
@@ -891,4 +897,535 @@ ctm_val_t ctm_op_atomicU64CompareExchange(ctm_val_t atomic, ctm_val_t expected, 
       &cell->val, &exp, des, ctm_mo_rmw(mo_tag), ctm_mo_cas_fail(mo_tag));
   ctm_val_t slots[3] = { ctm_make_bool(ok), ctm_int_from_u64(exp), CTM_IO };
   return ctm_alloc_record(3, slots);
+}
+
+/* Persistent cooperative worker threadpool and std:par primitives */
+
+typedef enum {
+  CTM_PAR_QUEUED = 0,
+  CTM_PAR_RUNNING = 1,
+  CTM_PAR_DONE = 2
+} ctm_par_task_state_t;
+
+typedef struct ctm_par_task {
+  void (*run)(struct ctm_par_task* task);
+  ctm_par_task_state_t state;
+  struct ctm_par_task* prev;
+  struct ctm_par_task* next;
+} ctm_par_task_t;
+
+typedef struct {
+  pthread_mutex_t mu;
+  pthread_cond_t work_cv;
+  pthread_cond_t done_cv;
+  pthread_t* threads;
+  uint32_t total_threads;
+  uint32_t num_bg;
+  bool initialized;
+  bool shutdown;
+  ctm_par_task_t* head;
+  ctm_par_task_t* tail;
+} ctm_par_pool_t;
+
+static ctm_par_pool_t ctm_par_pool = {
+  .mu = PTHREAD_MUTEX_INITIALIZER,
+  .work_cv = PTHREAD_COND_INITIALIZER,
+  .done_cv = PTHREAD_COND_INITIALIZER,
+  .threads = NULL,
+  .total_threads = 0,
+  .num_bg = 0,
+  .initialized = false,
+  .shutdown = false,
+  .head = NULL,
+  .tail = NULL
+};
+
+static uint32_t ctm_par_desired_threads(void) {
+  const char* env = getenv("CTM_NUM_THREADS");
+  if (env != NULL && env[0] != '\0') {
+    char* end = NULL;
+    unsigned long long val = strtoull(env, &end, 10);
+    if (end != env && *end == '\0' && val >= 1ULL) {
+      if (val > 64ULL) {
+        return 64U;
+      }
+      return (uint32_t)val;
+    }
+  }
+#ifdef _SC_NPROCESSORS_ONLN
+  long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+#else
+  long ncpu = 4L;
+#endif
+  if (ncpu <= 0L) {
+    return 4U;
+  }
+  if (ncpu > 16L) {
+    return 16U;
+  }
+  return (uint32_t)ncpu;
+}
+
+static void ctm_par_queue_push_back(ctm_par_task_t* task) {
+  task->prev = ctm_par_pool.tail;
+  task->next = NULL;
+  if (ctm_par_pool.tail != NULL) {
+    ctm_par_pool.tail->next = task;
+  } else {
+    ctm_par_pool.head = task;
+  }
+  ctm_par_pool.tail = task;
+}
+
+static ctm_par_task_t* ctm_par_queue_pop_front(void) {
+  ctm_par_task_t* task = ctm_par_pool.head;
+  if (task == NULL) {
+    return NULL;
+  }
+  ctm_par_pool.head = task->next;
+  if (ctm_par_pool.head != NULL) {
+    ctm_par_pool.head->prev = NULL;
+  } else {
+    ctm_par_pool.tail = NULL;
+  }
+  task->prev = NULL;
+  task->next = NULL;
+  return task;
+}
+
+static ctm_par_task_t* ctm_par_queue_pop_back(void) {
+  ctm_par_task_t* task = ctm_par_pool.tail;
+  if (task == NULL) {
+    return NULL;
+  }
+  ctm_par_pool.tail = task->prev;
+  if (ctm_par_pool.tail != NULL) {
+    ctm_par_pool.tail->next = NULL;
+  } else {
+    ctm_par_pool.head = NULL;
+  }
+  task->prev = NULL;
+  task->next = NULL;
+  return task;
+}
+
+static void ctm_par_queue_remove(ctm_par_task_t* task) {
+  if (task->prev != NULL) {
+    task->prev->next = task->next;
+  } else {
+    ctm_par_pool.head = task->next;
+  }
+  if (task->next != NULL) {
+    task->next->prev = task->prev;
+  } else {
+    ctm_par_pool.tail = task->prev;
+  }
+  task->prev = NULL;
+  task->next = NULL;
+}
+
+static void* ctm_par_worker_main(void* arg) {
+  (void)arg;
+  if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+    ctm_trap("pthread_mutex_lock failed in par worker");
+  }
+  for (;;) {
+    while (ctm_par_pool.head == NULL && !ctm_par_pool.shutdown) {
+      (void)pthread_cond_wait(&ctm_par_pool.work_cv, &ctm_par_pool.mu);
+    }
+    if (ctm_par_pool.head == NULL && ctm_par_pool.shutdown) {
+      break;
+    }
+    ctm_par_task_t* task = ctm_par_queue_pop_front();
+    task->state = CTM_PAR_RUNNING;
+    (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+
+    task->run(task);
+
+    if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+      ctm_trap("pthread_mutex_lock failed in par worker");
+    }
+    task->state = CTM_PAR_DONE;
+    (void)pthread_cond_broadcast(&ctm_par_pool.done_cv);
+  }
+  (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+  return NULL;
+}
+
+static uint32_t ctm_par_pool_ensure_started(void) {
+  if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+    ctm_trap("pthread_mutex_lock failed starting par pool");
+  }
+  if (!ctm_par_pool.initialized) {
+    uint32_t total = ctm_par_desired_threads();
+    uint32_t bg = (total > 1U) ? (total - 1U) : 0U;
+    ctm_par_pool.shutdown = false;
+    ctm_par_pool.total_threads = total;
+    ctm_par_pool.num_bg = bg;
+    ctm_par_pool.head = NULL;
+    ctm_par_pool.tail = NULL;
+    if (bg > 0U) {
+      ctm_par_pool.threads = (pthread_t*)calloc(bg, sizeof(pthread_t));
+      if (ctm_par_pool.threads == NULL) {
+        (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+        ctm_trap("out of memory starting par worker pool");
+      }
+      for (uint32_t i = 0; i < bg; i++) {
+        if (pthread_create(&ctm_par_pool.threads[i], NULL, ctm_par_worker_main, NULL) != 0) {
+          ctm_par_pool.shutdown = true;
+          (void)pthread_cond_broadcast(&ctm_par_pool.work_cv);
+          pthread_t* started = ctm_par_pool.threads;
+          ctm_par_pool.threads = NULL;
+          ctm_par_pool.num_bg = 0;
+          ctm_par_pool.total_threads = 0;
+          (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+          for (uint32_t j = 0; j < i; j++) {
+            (void)pthread_join(started[j], NULL);
+          }
+          free(started);
+          ctm_trap("pthread_create failed starting par worker pool");
+        }
+      }
+    }
+    ctm_par_pool.initialized = true;
+  }
+  uint32_t total_out = ctm_par_pool.total_threads;
+  (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+  return total_out;
+}
+
+static void ctm_par_pool_shutdown(void) {
+  if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+    ctm_trap("pthread_mutex_lock failed in par pool shutdown");
+  }
+  if (!ctm_par_pool.initialized) {
+    (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+    return;
+  }
+  ctm_par_pool.shutdown = true;
+  (void)pthread_cond_broadcast(&ctm_par_pool.work_cv);
+  pthread_t* threads = ctm_par_pool.threads;
+  uint32_t bg = ctm_par_pool.num_bg;
+  ctm_par_pool.threads = NULL;
+  ctm_par_pool.num_bg = 0;
+  ctm_par_pool.total_threads = 0;
+  ctm_par_pool.initialized = false;
+  (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+
+  for (uint32_t i = 0; i < bg; i++) {
+    (void)pthread_join(threads[i], NULL);
+  }
+  free(threads);
+}
+
+static void ctm_par_submit(ctm_par_task_t* task) {
+  if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+    ctm_trap("pthread_mutex_lock failed submitting par task");
+  }
+  task->state = CTM_PAR_QUEUED;
+  ctm_par_queue_push_back(task);
+  (void)pthread_cond_signal(&ctm_par_pool.work_cv);
+  (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+}
+
+static void ctm_par_await(ctm_par_task_t* task) {
+  if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+    ctm_trap("pthread_mutex_lock failed awaiting par task");
+  }
+  while (task->state != CTM_PAR_DONE) {
+    if (task->state == CTM_PAR_QUEUED) {
+      ctm_par_queue_remove(task);
+      task->state = CTM_PAR_RUNNING;
+      (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+
+      task->run(task);
+
+      if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+        ctm_trap("pthread_mutex_lock failed after inline par task");
+      }
+      task->state = CTM_PAR_DONE;
+      break;
+    }
+    if (ctm_par_pool.tail != NULL) {
+      ctm_par_task_t* other = ctm_par_queue_pop_back();
+      other->state = CTM_PAR_RUNNING;
+      (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+
+      other->run(other);
+
+      if (pthread_mutex_lock(&ctm_par_pool.mu) != 0) {
+        ctm_trap("pthread_mutex_lock failed after cooperative par task");
+      }
+      other->state = CTM_PAR_DONE;
+      (void)pthread_cond_broadcast(&ctm_par_pool.done_cv);
+    } else {
+      (void)pthread_cond_wait(&ctm_par_pool.done_cv, &ctm_par_pool.mu);
+    }
+  }
+  (void)pthread_mutex_unlock(&ctm_par_pool.mu);
+}
+
+static ctm_mut_slice_t* ctm_require_mut_slice(ctm_val_t v, const char* op,
+                                              ctm_array_t** out_backing) {
+  if (!ctm_is_ptr(v)) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected MutSlice in %s", op);
+    ctm_trap(msg);
+  }
+  ctm_obj_t* obj = ctm_as_ptr(v);
+  if (obj->kind == CTM_OBJ_SLOT_TOKEN) {
+    ctm_trap("mut-slice op on reset slot token");
+  }
+  if (obj->kind != CTM_OBJ_MUT_SLICE) {
+    char msg[128];
+    (void)snprintf(msg, sizeof(msg), "expected MutSlice in %s", op);
+    ctm_trap(msg);
+  }
+  ctm_mut_slice_t* ms = (ctm_mut_slice_t*)obj;
+  if (!ctm_is_ptr(ms->backing) || ctm_as_ptr(ms->backing)->kind != CTM_OBJ_MUT_ARRAY) {
+    ctm_trap("corrupt MutSlice backing");
+  }
+  ctm_array_t* backing = (ctm_array_t*)ctm_as_ptr(ms->backing);
+  if (ms->offset > backing->hdr.size || ms->len > backing->hdr.size - ms->offset) {
+    ctm_trap("corrupt MutSlice bounds");
+  }
+  *out_backing = backing;
+  return ms;
+}
+
+static ctm_val_t ctm_alloc_mut_slice(ctm_val_t backing, uint32_t offset, uint32_t len) {
+  ctm_mut_slice_t* ms = (ctm_mut_slice_t*)ctm_alloc_obj(
+      sizeof(ctm_mut_slice_t), CTM_OBJ_MUT_SLICE, 0, 0, 0);
+  ms->backing = backing;
+  ms->offset = offset;
+  ms->len = len;
+  return ctm_from_ptr(ms);
+}
+
+ctm_val_t ctm_op_mutSliceGet(ctm_val_t slice_val, ctm_val_t idx_val) {
+  ctm_array_t* backing = NULL;
+  ctm_mut_slice_t* ms = ctm_require_mut_slice(slice_val, "std:mutSliceGet", &backing);
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)ms->len) {
+    ctm_trap("slice index is out of bounds");
+  }
+  ctm_val_t elem = backing->elems[ms->offset + (uint32_t)idx];
+  ctm_inc(elem, 1);
+  ctm_val_t slots[2] = { elem, slice_val };
+  return ctm_alloc_record(2, slots);
+}
+
+ctm_val_t ctm_op_mutSliceSet(ctm_val_t slice_val, ctm_val_t idx_val, ctm_val_t new_val) {
+  ctm_array_t* backing = NULL;
+  ctm_mut_slice_t* ms = ctm_require_mut_slice(slice_val, "std:mutSliceSet", &backing);
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)ms->len) {
+    ctm_trap("slice index is out of bounds");
+  }
+  uint32_t pos = ms->offset + (uint32_t)idx;
+  ctm_val_t old = backing->elems[pos];
+  backing->elems[pos] = new_val;
+  ctm_dec(old);
+  return slice_val;
+}
+
+ctm_val_t ctm_op_mutSliceSwap(ctm_val_t slice_val, ctm_val_t idx_val, ctm_val_t new_val) {
+  ctm_array_t* backing = NULL;
+  ctm_mut_slice_t* ms = ctm_require_mut_slice(slice_val, "std:mutSliceSwap", &backing);
+  uint64_t idx = 0ULL;
+  if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)ms->len) {
+    ctm_trap("slice index is out of bounds");
+  }
+  uint32_t pos = ms->offset + (uint32_t)idx;
+  ctm_val_t old = backing->elems[pos];
+  backing->elems[pos] = new_val;
+  ctm_val_t slots[2] = { old, slice_val };
+  return ctm_alloc_record(2, slots);
+}
+
+typedef struct {
+  ctm_par_task_t base;
+  ctm_val_t fn;
+  ctm_val_t result;
+} ctm_par_thunk_task_t;
+
+static void ctm_par_thunk_run(ctm_par_task_t* base) {
+  ctm_par_thunk_task_t* t = (ctm_par_thunk_task_t*)base;
+  t->result = ctm_call_indirect(t->fn, 0, NULL);
+}
+
+ctm_val_t ctm_op_parJoin(ctm_val_t left_fn, ctm_val_t right_fn, ctm_val_t io) {
+  ctm_conc_require_io(io, "std:parJoin");
+  ctm_mark_shared(left_fn);
+  ctm_mark_shared(right_fn);
+  (void)ctm_par_pool_ensure_started();
+
+  ctm_par_thunk_task_t right_task;
+  right_task.base.run = ctm_par_thunk_run;
+  right_task.fn = right_fn;
+  right_task.result = CTM_NULL_SLOT;
+  ctm_par_submit(&right_task.base);
+
+  ctm_val_t left_val = ctm_call_indirect(left_fn, 0, NULL);
+  ctm_dec(left_fn);
+
+  ctm_par_await(&right_task.base);
+  ctm_dec(right_fn);
+
+  ctm_val_t slots[3] = { left_val, right_task.result, CTM_IO };
+  return ctm_alloc_record(3, slots);
+}
+
+typedef struct {
+  ctm_par_task_t base;
+  ctm_val_t fn;
+  ctm_val_t slice;
+  ctm_val_t result;
+} ctm_par_split_task_t;
+
+static void ctm_par_split_run(ctm_par_task_t* base) {
+  ctm_par_split_task_t* t = (ctm_par_split_task_t*)base;
+  t->result = ctm_call_indirect(t->fn, 1, &t->slice);
+}
+
+ctm_val_t ctm_op_parSplit(ctm_val_t n_val, ctm_val_t m_val, ctm_val_t arr_val,
+                          ctm_val_t left_fn, ctm_val_t right_fn, ctm_val_t io) {
+  ctm_conc_require_io(io, "std:parSplit");
+  if (!ctm_is_ptr(arr_val) || ctm_as_ptr(arr_val)->kind != CTM_OBJ_MUT_ARRAY) {
+    ctm_trap("expected MutArray in std:parSplit");
+  }
+  ctm_array_t* arr = (ctm_array_t*)ctm_as_ptr(arr_val);
+  uint64_t n = 0ULL;
+  uint64_t m = 0ULL;
+  if (!ctm_nat_to_u64_checked(n_val, &n) || !ctm_nat_to_u64_checked(m_val, &m) ||
+      n > (uint64_t)arr->hdr.size || m > (uint64_t)arr->hdr.size - n ||
+      n + m != (uint64_t)arr->hdr.size) {
+    ctm_trap("parSplit lengths do not match MutArray length");
+  }
+
+  ctm_mark_shared(arr_val);
+  ctm_mark_shared(left_fn);
+  ctm_mark_shared(right_fn);
+  (void)ctm_par_pool_ensure_started();
+
+  ctm_inc(arr_val, 2);
+  ctm_val_t slice1 = ctm_alloc_mut_slice(arr_val, 0U, (uint32_t)n);
+  ctm_val_t slice2 = ctm_alloc_mut_slice(arr_val, (uint32_t)n, (uint32_t)m);
+
+  ctm_par_split_task_t right_task;
+  right_task.base.run = ctm_par_split_run;
+  right_task.fn = right_fn;
+  right_task.slice = slice2;
+  right_task.result = CTM_NULL_SLOT;
+  ctm_par_submit(&right_task.base);
+
+  ctm_val_t rec1 = ctm_call_indirect(left_fn, 1, &slice1);
+  ctm_dec(left_fn);
+
+  ctm_par_await(&right_task.base);
+  ctm_dec(right_fn);
+  ctm_val_t rec2 = right_task.result;
+
+  ctm_val_t r1 = ctm_proj(rec1, 0);
+  ctm_inc(r1, 1);
+  ctm_dec(rec1);
+
+  ctm_val_t r2 = ctm_proj(rec2, 0);
+  ctm_inc(r2, 1);
+  ctm_dec(rec2);
+
+  (void)ctm_mut_array_is_unique(arr);
+
+  ctm_val_t slots[4] = { arr_val, r1, r2, CTM_IO };
+  return ctm_alloc_record(4, slots);
+}
+
+typedef struct {
+  _Atomic uint64_t next_block;
+  uint64_t num_blocks;
+  ctm_val_t init_fn;
+  ctm_val_t step_fn;
+} ctm_par_for_shared_t;
+
+typedef struct {
+  ctm_par_task_t base;
+  ctm_par_for_shared_t* shared;
+  bool has_state;
+  ctm_val_t result;
+} ctm_par_for_task_t;
+
+static void ctm_par_for_run(ctm_par_task_t* base) {
+  ctm_par_for_task_t* t = (ctm_par_for_task_t*)base;
+  ctm_par_for_shared_t* sh = t->shared;
+  bool has_state = false;
+  ctm_val_t state = CTM_NULL_SLOT;
+  for (;;) {
+    uint64_t blk = atomic_fetch_add_explicit(&sh->next_block, 1ULL, memory_order_relaxed);
+    if (blk >= sh->num_blocks) {
+      break;
+    }
+    if (!has_state) {
+      state = ctm_call_indirect(sh->init_fn, 0, NULL);
+      has_state = true;
+    }
+    ctm_val_t args[2] = { state, ctm_make_fin(blk) };
+    state = ctm_call_indirect(sh->step_fn, 2, args);
+  }
+  t->has_state = has_state;
+  t->result = state;
+}
+
+ctm_val_t ctm_op_parForBlocks(ctm_val_t num_blocks_val, ctm_val_t init_fn,
+                              ctm_val_t step_fn, ctm_val_t io) {
+  ctm_conc_require_io(io, "std:parForBlocks");
+  uint64_t num_blocks = 0ULL;
+  if (!ctm_nat_to_u64_checked(num_blocks_val, &num_blocks)) {
+    ctm_trap("parForBlocks numBlocks out of range");
+  }
+  if (num_blocks == 0ULL) {
+    ctm_val_t slots[2] = { ctm_make_nil(), CTM_IO };
+    return ctm_alloc_record(2, slots);
+  }
+
+  ctm_mark_shared(init_fn);
+  ctm_mark_shared(step_fn);
+  uint32_t total = ctm_par_pool_ensure_started();
+  uint32_t k = (num_blocks < (uint64_t)total) ? (uint32_t)num_blocks : total;
+  if (k == 0U) {
+    k = 1U;
+  }
+  if (k > 64U) {
+    k = 64U;
+  }
+
+  ctm_par_for_shared_t shared;
+  atomic_init(&shared.next_block, 0ULL);
+  shared.num_blocks = num_blocks;
+  shared.init_fn = init_fn;
+  shared.step_fn = step_fn;
+
+  ctm_par_for_task_t tasks[64];
+  for (uint32_t i = 0; i < k; i++) {
+    tasks[i].base.run = ctm_par_for_run;
+    tasks[i].shared = &shared;
+    tasks[i].has_state = false;
+    tasks[i].result = CTM_NULL_SLOT;
+  }
+
+  for (uint32_t i = 1; i < k; i++) {
+    ctm_par_submit(&tasks[i].base);
+  }
+  ctm_par_for_run(&tasks[0].base);
+  for (uint32_t i = 1; i < k; i++) {
+    ctm_par_await(&tasks[i].base);
+  }
+
+  ctm_val_t list = ctm_make_nil();
+  for (uint32_t i = k; i > 0U; i--) {
+    if (tasks[i - 1U].has_state) {
+      list = ctm_make_cons(tasks[i - 1U].result, list);
+    }
+  }
+  ctm_val_t slots[2] = { list, CTM_IO };
+  return ctm_alloc_record(2, slots);
 }

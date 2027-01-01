@@ -170,6 +170,7 @@ CirVal <- choice {
   VArray(List(CirVal)),
   VMutArray(List(CirVal)),
   VReadSlice(List(CirVal)),
+  VMutSlice(List(CirVal)),
   VSimd(SimdVal),
   VHandle(HandleKind)
 }
@@ -204,6 +205,8 @@ showCirVal <-
     "MutArray([" + Strings.join(map(elems, showCirVal), ", ") + "])"
   <| @VReadSlice(elems) =>
     "ReadSlice([" + Strings.join(map(elems, showCirVal), ", ") + "])"
+  <| @VMutSlice(elems) =>
+    "MutSlice([" + Strings.join(map(elems, showCirVal), ", ") + "])"
   <| @VSimd(sv) => showSimdVal(sv)
   <| @VHandle(kind) => "<handle " + show(kind) + ">"
 
@@ -479,7 +482,10 @@ effectOracleIds = [
   "std:atomicU64FetchAdd",
   "std:atomicU64FetchSub",
   "std:atomicU64CompareExchange",
-  "std:mutArrayWithReadViewIO"
+  "std:mutArrayWithReadViewIO",
+  "std:parJoin",
+  "std:parSplit",
+  "std:parForBlocks"
 ]
 
 fixedBitSuffixes: List(String)
@@ -753,6 +759,9 @@ pureOracleIds = append(
     "std:readSliceAt",
     "std:mutArrayWithReadView",
     "std:prefetchRead",
+    "std:mutSliceGet",
+    "std:mutSliceSet",
+    "std:mutSliceSwap",
     "std:stringLength",
     "std:stringCharAt",
     "std:stringToChars",
@@ -911,6 +920,13 @@ expectReadSlice = (id, v) =>
   match (v) {
     @VReadSlice(elems) => Ok(elems),
     _ => Err(OracleTypeError(id, "expected ReadSlice"))
+  }
+
+expectMutSlice: (String, CirVal) -> Result(List(CirVal), EvalError)
+expectMutSlice = (id, v) =>
+  match (v) {
+    @VMutSlice(elems) => Ok(elems),
+    _ => Err(OracleTypeError(id, "expected MutSlice"))
   }
 
 expectHandle: (String, CirVal) -> Result(HandleKind, EvalError)
@@ -2064,6 +2080,34 @@ evalNatArraySeedOracle = (id, args) =>
       Some(
         Err(RuntimeTrap("std:mutArrayWithReadView requires evaluator dispatch"))
       ),
+    "std:mutSliceGet" =>
+      Some(
+        let @Ok(p) = expectArg2(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutSlice(id, p.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, p.b) else! @Err(e) => Err(e) in
+        let @Some(v) = listAt(elems, idx) else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VRecord([v, VMutSlice(elems)]))
+      ),
+    "std:mutSliceSet" =>
+      Some(
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutSlice(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+        let @Some(updated) = listModifyAcc(elems, idx, t.c, [])
+          else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VMutSlice(updated))
+      ),
+    "std:mutSliceSwap" =>
+      Some(
+        let @Ok(t) = expectArg3(id, args) else! @Err(e) => Err(e) in
+        let @Ok(elems) = expectMutSlice(id, t.a) else! @Err(e) => Err(e) in
+        let @Ok(idx) = expectFin(id, t.b) else! @Err(e) => Err(e) in
+        let @Some(oldVal) = listAt(elems, idx)
+          else Err(IndexOutOfBounds(id, idx)) in
+        let @Some(updated) = listModifyAcc(elems, idx, t.c, [])
+          else Err(IndexOutOfBounds(id, idx)) in
+        Ok(VRecord([oldVal, VMutSlice(updated)]))
+      ),
     "std:half" => Some(nat1Op(id, args, n => Ok(VNat(n / 2)))),
     "std:isOdd" => Some(nat1Op(id, args, n => Ok(VBool(n % 2 == 1)))),
     "std:pred" =>
@@ -3104,6 +3148,11 @@ evalEffectOracleVirtual: (String, List(CirVal), VirtualIoState) ->
 evalEffectOracleVirtual = (id, args, io) =>
   if isConcurrencyOracle(id) then
     Err(UnsupportedConcurrencyOracle(id))
+  else if id == "std:parJoin"
+    || id == "std:parSplit"
+    || id == "std:parForBlocks"
+    || id == "std:mutArrayWithReadViewIO" then
+    Err(RuntimeTrap(id + " requires evaluator dispatch"))
   else if isAtomicOracle(id) then
     let store: AtomicStore = {
       nextHandleId = io.nextHandleId,
@@ -3445,6 +3494,8 @@ evalEffectOracleVirtual = (id, args, io) =>
             withClosedHandle(io, hid)
           )
         ),
+      "std:parJoin" | "std:parSplit" | "std:parForBlocks" | "std:mutArrayWithReadViewIO" =>
+        Err(RuntimeTrap(id + " requires evaluator dispatch")),
       _ => Err(UnknownOracle(id))
     }
 
@@ -4179,6 +4230,11 @@ evalEffectOracleReal: (String, List(CirVal), affine RealIoState) ->
 evalEffectOracleReal = (id, args, state) =>
   if isConcurrencyOracle(id) then
     realErr(UnsupportedConcurrencyOracle(id), state)
+  else if id == "std:parJoin"
+    || id == "std:parSplit"
+    || id == "std:parForBlocks"
+    || id == "std:mutArrayWithReadViewIO" then
+    realErr(RuntimeTrap(id + " requires evaluator dispatch"), state)
   else if isAtomicOracle(id) then
     let @MkRealIoState(io, handles, meta) = state in
     let store: AtomicStore = {

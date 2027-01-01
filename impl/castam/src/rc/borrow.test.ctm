@@ -172,13 +172,15 @@ lookupFn: CirFn = mkFn(
 )
 
 testReadOnlyBorrows: Test
-testReadOnlyBorrows = test("read-only lengthList and lookup infer Borrowed", () =>
-  let prog = mkProgram([], [lengthListFn, lookupFn], None) in
-  let info = inferBorrows(prog) in
-  expectAll([
-    expectModes(fnParamOwnerships(info, "lengthList", 1), [Borrowed]),
-    expectModes(fnParamOwnerships(info, "lookup", 2), [Borrowed, Borrowed])
-  ])
+testReadOnlyBorrows = test(
+  "read-only lengthList and lookup infer Borrowed",
+  () =>
+    let prog = mkProgram([], [lengthListFn, lookupFn], None) in
+    let info = inferBorrows(prog) in
+    expectAll([
+      expectModes(fnParamOwnerships(info, "lengthList", 1), [Borrowed]),
+      expectModes(fnParamOwnerships(info, "lookup", 2), [Borrowed, Borrowed])
+    ])
 )
 
 testConsumingPositions: Test
@@ -501,6 +503,24 @@ testOracleParamModes = test(
         [Owned, Owned, Borrowed]
       ),
       expectModes(oracleParamModes("std:channelRecv", 2), [Owned, Borrowed]),
+      expectModes(oracleParamModes("std:mutSliceGet", 2), [Owned, Borrowed]),
+      expectModes(
+        oracleParamModes("std:mutSliceSet", 3),
+        [Owned, Borrowed, Owned]
+      ),
+      expectModes(
+        oracleParamModes("std:mutSliceSwap", 3),
+        [Owned, Borrowed, Owned]
+      ),
+      expectModes(oracleParamModes("std:parJoin", 3), [Owned, Owned, Borrowed]),
+      expectModes(
+        oracleParamModes("std:parSplit", 6),
+        [Borrowed, Borrowed, Owned, Owned, Owned, Borrowed]
+      ),
+      expectModes(
+        oracleParamModes("std:parForBlocks", 4),
+        [Borrowed, Borrowed, Borrowed, Borrowed]
+      ),
       expectModes(oracleParamModes("std:addInt", 2), [Borrowed, Borrowed]),
       expectModes(oracleParamModes("std:arrayAt", 2), [Borrowed, Borrowed]),
       expectModes(oracleParamModes("std:ioPrint", 2), [Borrowed, Borrowed]),

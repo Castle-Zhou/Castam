@@ -88,8 +88,9 @@
   semantics-domain)
 
 (defparameter *prelude-opaque-oracle-names*
-  '("Reader" "Writer" "Array" "MutArray" "ReadSlice" "Seed" "Actor" "Join"
-    "Sender" "Receiver" "AtomicBool" "AtomicU64" "Positive"
+  '("Reader" "Writer" "Array" "MutArray" "ReadSlice" "MutSlice"
+    "Seed" "Actor" "Join" "Sender" "Receiver" "AtomicBool" "AtomicU64"
+    "Positive"
     "Vec16u8" "Mask16" "Vec4f32" "Mask4" "Vec2f64" "Mask2" "Vec4i32" "Vec4u32"))
 
 (defparameter *prelude-simd-oracle-names*
@@ -135,7 +136,8 @@
     "atomicBoolCompareExchange"
     "atomicU64New" "atomicU64Load" "atomicU64Store"
     "atomicU64FetchAdd" "atomicU64FetchSub" "atomicU64CompareExchange"
-    "mutArrayWithReadViewIO"))
+    "mutArrayWithReadViewIO"
+    "parJoin" "parSplit" "parForBlocks"))
 
 (defparameter *prelude-pure-function-oracle-names*
   (append
@@ -151,6 +153,7 @@
      "mutArrayGet" "mutArraySet" "mutArraySwap"
      "mutArrayCopyFromArray" "mutArrayCopyFromSlice"
      "readSliceAt" "mutArrayWithReadView" "prefetchRead"
+     "mutSliceGet" "mutSliceSet" "mutSliceSwap"
      "stringLength" "stringCharAt" "stringToChars" "stringFromChars"
      "stringSubstring" "stringLines" "stringWords" "stringSplit"
      "stringJoin" "stringTrim" "stringStartsWith" "stringEndsWith"

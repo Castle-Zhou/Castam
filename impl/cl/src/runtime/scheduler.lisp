@@ -767,6 +767,8 @@
              do (cl-release-runtime-value element exec)))
       ((rt-read-slice-p value)
        nil)
+      ((rt-mut-slice-p value)
+       nil)
       (t nil))))
 
 (defun complete-runtime-task (task value scheduler)

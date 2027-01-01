@@ -283,11 +283,11 @@ tests = [
           ])
       ),
       test(
-        "oracleToCOp covers all 356 pure and 49 effect oracles and rejects unknown IDs",
+        "oracleToCOp covers all 359 pure and 52 effect oracles and rejects unknown IDs",
         () =>
           expectAll([
-            expectEq(listLenInt(pureOracleIds), 356),
-            expectEq(listLenInt(effectOracleIds), 49),
+            expectEq(listLenInt(pureOracleIds), 359),
+            expectEq(listLenInt(effectOracleIds), 52),
             expectEq(oracleToCOp("std:addInt"), Some("ctm_op_addInt")),
             expectEq(
               oracleToCOp("std:vec16u8LoadRead"),
@@ -303,6 +303,16 @@ tests = [
             expectEq(
               oracleToCOp("std:atomicU64CompareExchange"),
               Some("ctm_op_atomicU64CompareExchange")
+            ),
+            expectEq(
+              oracleToCOp("std:mutSliceGet"),
+              Some("ctm_op_mutSliceGet")
+            ),
+            expectEq(oracleToCOp("std:parJoin"), Some("ctm_op_parJoin")),
+            expectEq(oracleToCOp("std:parSplit"), Some("ctm_op_parSplit")),
+            expectEq(
+              oracleToCOp("std:parForBlocks"),
+              Some("ctm_op_parForBlocks")
             ),
             expectEq(oracleToCOp("std:doesNotExist"), None),
             expectEq(oracleToCOp("custom:addInt"), None),

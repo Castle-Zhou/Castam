@@ -1,0 +1,183 @@
+import("std:test")
+Par = import("std:par")
+MA = import("std:mut-array")
+Arr = import("std:array")
+
+Box = (A: Type) => choice { MkBox(A) }
+
+WorkerAcc = choice { MkAcc(Int) }
+
+sumAndCount: linear List(WorkerAcc) -> { sum: Int, count: Int }
+sumAndCount <-
+  @[] => { sum = 0, count = 0 }
+  <| @[@MkAcc(x), ...xs] =>
+    let rest = sumAndCount(xs) in
+    { sum = x + rest.sum, count = 1 + rest.count }
+
+tests: List(Test) = [
+  suite(
+    "std:par",
+    [
+      testIO(
+        "join evaluates both branches and supports nested join",
+        io0 =>
+          let @{ rLeft = left, rRight = right, io1 = io } = Par.join(
+            () => MkBox(10 + 5),
+            () => MkBox(20 + 7),
+            io0
+          ) in
+          let @MkBox(lv) = rLeft in
+          let @MkBox(rv) = rRight in
+          let @{ nLeft = left, nRight = right, io2 = io } = Par.join(
+            () =>
+              let a = 3 * 4 in
+              MkBox(a + 1),
+            () =>
+              let b = 5 * 6 in
+              MkBox(b + 2),
+            io1
+          ) in
+          let @MkBox(nlv) = nLeft in
+          let @MkBox(nrv) = nRight in
+          {
+            result = expectAll([
+              expectEq(lv, 15),
+              expectEq(rv, 27),
+              expectEq(nlv, 13),
+              expectEq(nrv, 32)
+            ]),
+            io = io2
+          }
+      ),
+      testIO(
+        "split mutates disjoint MutSlice halves with sliceGet, sliceSet, sliceSwap, and consecutive splits",
+        io0 =>
+          let a0 = MA.new(4, "init") in
+          let @{ a1 = array, s1L = left, s1R = right, io1 = io } = Par.split(
+            2,
+            2,
+            a0,
+            (_, left) =>
+              let l1 = Par.sliceSet(left, FZ, "a") in
+              let l2 = Par.sliceSet(l1, FS(FZ), "b") in
+              let g = Par.sliceGet(l2, FS(FZ)) in
+              { result = MkBox(g.result), slice = g.slice },
+            (_, right) =>
+              let g0 = Par.sliceGet(right, FS(FZ)) in
+              let r1 = Par.sliceSet(g0.slice, FZ, "c") in
+              let r2 = Par.sliceSet(r1, FS(FZ), "d") in
+              { result = MkBox(g0.result), slice = r2 },
+            io0
+          ) in
+          let @MkBox(s1Left) = s1L in
+          let @MkBox(s1Right) = s1R in
+          let @{ a2 = array, s2L = left, s2R = right, io2 = io } = Par.split(
+            2,
+            2,
+            a1,
+            (_, left) =>
+              let g0 = Par.sliceGet(left, FZ) in
+              let g1 = Par.sliceGet(g0.slice, FS(FZ)) in
+              let l1 = Par.sliceSet(g1.slice, FZ, g0.result + "1") in
+              let l2 = Par.sliceSet(l1, FS(FZ), "B") in
+              { result = MkBox(g1.result), slice = l2 },
+            (_, right) =>
+              let g0 = Par.sliceGet(right, FZ) in
+              let g1 = Par.sliceGet(g0.slice, FS(FZ)) in
+              let r1 = Par.sliceSet(g1.slice, FZ, g0.result + "2") in
+              let r2 = Par.sliceSet(r1, FS(FZ), g1.result + "3") in
+              { result = MkBox(g0.result + ":" + g1.result), slice = r2 },
+            io1
+          ) in
+          let @MkBox(s2Left) = s2L in
+          let @MkBox(s2Right) = s2R in
+          let frozen = MA.freeze(a2) in
+          {
+            result = expectAll([
+              expectEq(s1Left, "b"),
+              expectEq(s1Right, "init"),
+              expectEq(s2Left, "b"),
+              expectEq(s2Right, "c:d"),
+              expectEq(Arr.at(frozen, FZ), "a1"),
+              expectEq(Arr.at(frozen, FS(FZ)), "B"),
+              expectEq(Arr.at(frozen, FS(FS(FZ))), "c2"),
+              expectEq(Arr.at(frozen, FS(FS(FS(FZ)))), "d3")
+            ]),
+            io = io2
+          }
+      ),
+      testIO(
+        "split handles linear payloads via sliceSwap",
+        io0 =>
+          let m0 = MA.new(2, MkBox("x")) in
+          let @{ a1 = array, rl = left, rr = right, io1 = io } = Par.split(
+            1,
+            1,
+            m0,
+            (_, left) =>
+              let @{ old0 = result, s0 = slice } = Par.sliceSwap(
+                left,
+                FZ,
+                MkBox("L")
+              ) in
+              { result = old0, slice = s0 },
+            (_, right) =>
+              let @{ old1 = result, s1 = slice } = Par.sliceSwap(
+                right,
+                FZ,
+                MkBox("R")
+              ) in
+              { result = old1, slice = s1 },
+            io0
+          ) in
+          let @MkBox(lv) = rl in
+          let @MkBox(rv) = rr in
+          let frozen = MA.freeze(a1) in
+          let @MkBox(f0) = Arr.at(frozen, FZ) in
+          let @MkBox(f1) = Arr.at(frozen, FS(FZ)) in
+          {
+            result = expectAll([
+              expectEq(lv, "x"),
+              expectEq(rv, "x"),
+              expectEq(f0, "L"),
+              expectEq(f1, "R")
+            ]),
+            io = io1
+          }
+      ),
+      testIO(
+        "forBlocks returns Nil for 0 blocks without calling initWorker and sums all blocks for N > 0",
+        io0 =>
+          let @{ zWorkers = workers, io1 = io } = Par.forBlocks(
+            0,
+            () => MkAcc(999),
+            (acc, _) =>
+              let @MkAcc(n) = acc in
+              MkAcc(n + 1),
+            io0
+          ) in
+          let @{ rWorkers = workers, io2 = io } = Par.forBlocks(
+            16,
+            () => MkAcc(0),
+            (acc, blk) =>
+              let @MkAcc(n) = acc in
+              MkAcc(n + finToInt(16, blk) + 1),
+            io1
+          ) in
+          let zStats = sumAndCount(zWorkers) in
+          let rStats = sumAndCount(rWorkers) in
+          {
+            result = expectAll([
+              expectEq(zStats.count, 0),
+              expectEq(zStats.sum, 0),
+              expectTrue(rStats.count >= 1),
+              expectEq(rStats.sum, 136)
+            ]),
+            io = io2
+          }
+      )
+    ]
+  )
+]
+
+export { tests }

@@ -180,6 +180,11 @@ void ctm_free_obj(ctm_obj_t* obj) {
         tail = rs->backing;
         break;
       }
+      case CTM_OBJ_MUT_SLICE: {
+        ctm_mut_slice_t* ms = (ctm_mut_slice_t*)obj;
+        tail = ms->backing;
+        break;
+      }
       case CTM_OBJ_HANDLE: {
         ctm_handle_t* h = (ctm_handle_t*)obj;
         if (!h->is_standard && !h->closed && h->fp != NULL) {
@@ -313,6 +318,11 @@ void ctm_mark_shared(ctm_val_t v) {
         tail = rs->backing;
         break;
       }
+      case CTM_OBJ_MUT_SLICE: {
+        ctm_mut_slice_t* ms = (ctm_mut_slice_t*)obj;
+        tail = ms->backing;
+        break;
+      }
       case CTM_OBJ_ACTOR:
       case CTM_OBJ_JOIN:
       case CTM_OBJ_SENDER:
@@ -389,6 +399,11 @@ void ctm_mark_immortal(ctm_val_t v) {
       case CTM_OBJ_READ_SLICE: {
         ctm_read_slice_t* rs = (ctm_read_slice_t*)obj;
         tail = rs->backing;
+        break;
+      }
+      case CTM_OBJ_MUT_SLICE: {
+        ctm_mut_slice_t* ms = (ctm_mut_slice_t*)obj;
+        tail = ms->backing;
         break;
       }
       case CTM_OBJ_ACTOR:

@@ -652,6 +652,54 @@ charFromInt: Int -> Maybe(Char) = oracle
 plus: total ((Nat, Nat) -> Nat)
 plus <- (@Z, m) => m <| (@S(k), m) => S(plus(k, m))
 
+MutSlice: (erase Nat, Nat, Type) -> Type = oracle
+
+mutSliceGet: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
+  linear MutSlice(tag, n, A),
+  Fin(n)
+) -> { result: A, slice: linear MutSlice(tag, n, A) } = oracle
+
+mutSliceSet: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
+  linear MutSlice(tag, n, A),
+  Fin(n),
+  A
+) -> linear MutSlice(tag, n, A) = oracle
+
+mutSliceSwap: <tag: erase Nat, A: Type, n: erase Nat>(
+  linear MutSlice(tag, n, A),
+  Fin(n),
+  linear A
+) -> { result: linear A, slice: linear MutSlice(tag, n, A) } = oracle
+
+parJoin: <A: Type, B: Type>(
+  linear (() -> linear A),
+  linear (() -> linear B),
+  affine IO
+) -> { left: linear A, right: linear B, io: affine IO } = oracle
+
+parSplit: <A: Type, R1: Type, R2: Type>(
+  n: Nat,
+  m: Nat,
+  affine MutArray(plus(n, m), A),
+  linear ((tag: erase Nat, slice: linear MutSlice(tag, n, A)) ->
+    linear { result: linear R1, slice: linear MutSlice(tag, n, A) }),
+  linear ((tag: erase Nat, slice: linear MutSlice(tag, m, A)) ->
+    linear { result: linear R2, slice: linear MutSlice(tag, m, A) }),
+  affine IO
+) -> {
+  array: affine MutArray(plus(n, m), A),
+  left: linear R1,
+  right: linear R2,
+  io: affine IO
+} = oracle
+
+parForBlocks: <W: Type>(
+  numBlocks: Nat,
+  initWorker: () -> linear W,
+  stepBlock: (linear W, Fin(numBlocks)) -> linear W,
+  affine IO
+) -> { workers: linear List(W), io: affine IO } = oracle
+
 Less: (Nat, Nat) -> Type
 Less = (y, x) => { k: Nat, proof: erase Equal(plus(S(y), k), x) }
 

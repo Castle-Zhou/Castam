@@ -35,6 +35,12 @@
    #:make-cir-read-slice
    #:cir-read-slice-p
    #:cir-read-slice-data
+   #:cir-mut-slice
+   #:make-cir-mut-slice
+   #:cir-mut-slice-p
+   #:cir-mut-slice-data
+   #:cir-mut-slice-offset
+   #:cir-mut-slice-len
    #:cir-simd
    #:make-cir-simd
    #:cir-simd-p
@@ -155,6 +161,7 @@
    #:op-mutArrayGet #:op-mutArraySet #:op-mutArraySwap
    #:op-mutArrayCopyFromArray #:op-mutArrayCopyFromSlice
    #:op-readSliceAt #:op-mutArrayWithReadView #:op-prefetchRead
+   #:op-mutSliceGet #:op-mutSliceSet #:op-mutSliceSwap
    #:op-eqInt
    #:op-ltInt
    #:op-addInt
@@ -318,8 +325,11 @@
    #:op-half
    #:op-isOdd
    #:op-pred
-   ;; Sequential effect oracles (42)
+   ;; Sequential effect oracles (45)
    #:op-mutArrayWithReadViewIO
+   #:op-parJoin
+   #:op-parSplit
+   #:op-parForBlocks
    #:op-atomicBoolNew
    #:op-atomicBoolLoad
    #:op-atomicBoolStore
@@ -460,6 +470,11 @@
 
 (defstruct cir-read-slice
   (data +empty-slots+ :type simple-vector))
+
+(defstruct cir-mut-slice
+  (data +empty-slots+ :type simple-vector)
+  (offset 0 :type fixnum)
+  (len 0 :type fixnum))
 
 (defstruct cir-simd
   kind
@@ -756,6 +771,7 @@
              (map 'list #'format-value (cir-array-data value))))
     (cir-mut-array "#<mut-array>")
     (cir-read-slice "#<read-slice>")
+    (cir-mut-slice "#<mut-slice>")
     (cir-simd
      (ecase (cir-simd-kind value)
        (:vec16u8 "#<vec16u8>")
@@ -1285,6 +1301,44 @@
     (vector res marr)))
 (register-oracle "std:mutArrayWithReadView" op-mutArrayWithReadView)
 
+(defun require-mut-slice (value op-id)
+  (unless (cir-mut-slice-p value)
+    (runtime-error (format nil "expected MutSlice in ~A" op-id)))
+  value)
+
+(defun op-mutSliceGet (slice idx)
+  (require-mut-slice slice "std:mutSliceGet")
+  (let ((data (cir-mut-slice-data slice))
+        (offset (cir-mut-slice-offset slice))
+        (len (cir-mut-slice-len slice)))
+    (unless (and (integerp idx) (>= idx 0) (< idx len) (< (+ offset idx) (length data)))
+      (runtime-error "slice index is out of bounds"))
+    (vector (svref data (+ offset idx)) slice)))
+(register-oracle "std:mutSliceGet" op-mutSliceGet)
+
+(defun op-mutSliceSet (slice idx val)
+  (require-mut-slice slice "std:mutSliceSet")
+  (let ((data (cir-mut-slice-data slice))
+        (offset (cir-mut-slice-offset slice))
+        (len (cir-mut-slice-len slice)))
+    (unless (and (integerp idx) (>= idx 0) (< idx len) (< (+ offset idx) (length data)))
+      (runtime-error "slice index is out of bounds"))
+    (setf (svref data (+ offset idx)) val)
+    slice))
+(register-oracle "std:mutSliceSet" op-mutSliceSet)
+
+(defun op-mutSliceSwap (slice idx val)
+  (require-mut-slice slice "std:mutSliceSwap")
+  (let ((data (cir-mut-slice-data slice))
+        (offset (cir-mut-slice-offset slice))
+        (len (cir-mut-slice-len slice)))
+    (unless (and (integerp idx) (>= idx 0) (< idx len) (< (+ offset idx) (length data)))
+      (runtime-error "slice index is out of bounds"))
+    (let ((old (svref data (+ offset idx))))
+      (setf (svref data (+ offset idx)) val)
+      (vector old slice))))
+(register-oracle "std:mutSliceSwap" op-mutSliceSwap)
+
 (defun op-pred (n)
   (if (zerop n)
       +none+
@@ -1635,6 +1689,44 @@
       (runtime-error "mutArrayWithReadViewIO callback must return { result, io } record"))
     (vector (svref cb-res 0) marr (svref cb-res 1))))
 (register-oracle "std:mutArrayWithReadViewIO" op-mutArrayWithReadViewIO)
+
+(defun op-parJoin (left-fn right-fn io)
+  (require-io io)
+  (let* ((left-val (funcall left-fn))
+         (right-val (funcall right-fn)))
+    (vector left-val right-val io)))
+(register-oracle "std:parJoin" op-parJoin)
+
+(defun op-parSplit (n m marr left-fn right-fn io)
+  (require-mut-array marr "std:parSplit")
+  (require-io io)
+  (let ((data (cir-mut-array-data marr)))
+    (unless (and (integerp n) (>= n 0)
+                 (integerp m) (>= m 0)
+                 (= (+ n m) (length data)))
+      (runtime-error "parSplit lengths do not match MutArray length"))
+    (let* ((slice1 (make-cir-mut-slice :data data :offset 0 :len n))
+           (slice2 (make-cir-mut-slice :data data :offset n :len m))
+           (rec1 (funcall left-fn slice1))
+           (rec2 (funcall right-fn slice2)))
+      (unless (and (simple-vector-p rec1) (= 2 (length rec1)))
+        (runtime-error "parSplit left callback must return { result, slice } record"))
+      (unless (and (simple-vector-p rec2) (= 2 (length rec2)))
+        (runtime-error "parSplit right callback must return { result, slice } record"))
+      (vector marr (svref rec1 0) (svref rec2 0) io))))
+(register-oracle "std:parSplit" op-parSplit)
+
+(defun op-parForBlocks (num-blocks init-fn step-fn io)
+  (require-io io)
+  (unless (and (integerp num-blocks) (>= num-blocks 0))
+    (runtime-error "expected non-negative Nat in std:parForBlocks"))
+  (if (zerop num-blocks)
+      (vector +nil+ io)
+      (let ((acc (funcall init-fn)))
+        (dotimes (i num-blocks)
+          (setf acc (funcall step-fn acc i)))
+        (vector (rt-cons acc +nil+) io))))
+(register-oracle "std:parForBlocks" op-parForBlocks)
 
 (defun op-osStart (world)
   (require-world world :ready)

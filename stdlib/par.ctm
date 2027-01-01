@@ -1,0 +1,58 @@
+Prim = import("std:primitive")
+
+MutSlice: (erase Nat, Nat, Type) -> Type
+MutSlice = Prim.MutSlice
+
+sliceGet: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
+  linear MutSlice(tag, n, A),
+  Fin(n)
+) -> { result: A, slice: linear MutSlice(tag, n, A) }
+sliceGet = Prim.mutSliceGet
+
+sliceSet: <tag: erase Nat, A: Type, n: erase Nat | Unrestricted(A)>(
+  linear MutSlice(tag, n, A),
+  Fin(n),
+  A
+) -> linear MutSlice(tag, n, A)
+sliceSet = Prim.mutSliceSet
+
+sliceSwap: <tag: erase Nat, A: Type, n: erase Nat>(
+  linear MutSlice(tag, n, A),
+  Fin(n),
+  linear A
+) -> { result: linear A, slice: linear MutSlice(tag, n, A) }
+sliceSwap = Prim.mutSliceSwap
+
+join: <A: Type, B: Type>(
+  linear (() -> linear A),
+  linear (() -> linear B),
+  affine IO
+) -> { left: linear A, right: linear B, io: affine IO }
+join = Prim.parJoin
+
+split: <A: Type, R1: Type, R2: Type>(
+  n: Nat,
+  m: Nat,
+  affine Prim.MutArray(plus(n, m), A),
+  linear ((tag: erase Nat, slice: linear MutSlice(tag, n, A)) ->
+    linear { result: linear R1, slice: linear MutSlice(tag, n, A) }),
+  linear ((tag: erase Nat, slice: linear MutSlice(tag, m, A)) ->
+    linear { result: linear R2, slice: linear MutSlice(tag, m, A) }),
+  affine IO
+) -> {
+  array: affine Prim.MutArray(plus(n, m), A),
+  left: linear R1,
+  right: linear R2,
+  io: affine IO
+}
+split = Prim.parSplit
+
+forBlocks: <W: Type>(
+  numBlocks: Nat,
+  initWorker: () -> linear W,
+  stepBlock: (linear W, Fin(numBlocks)) -> linear W,
+  affine IO
+) -> { workers: linear List(W), io: affine IO }
+forBlocks = Prim.parForBlocks
+
+export { MutSlice, sliceGet, sliceSet, sliceSwap, join, split, forBlocks }

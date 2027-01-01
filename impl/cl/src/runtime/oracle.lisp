@@ -187,6 +187,8 @@
      "#<mut-array>")
     (rt-read-slice
      "#<read-slice>")
+    (rt-mut-slice
+     "#<mut-slice>")
     (rt-simd
      (ecase (rt-simd-kind value)
        (:vec16u8 "#<vec16u8>")
@@ -616,6 +618,13 @@
   (unless (rt-read-slice-p value)
     (signal-runtime-error :invalid-argument
                           "expected a ReadSlice value"
+                          :term term :value value))
+  value)
+
+(defun oracle-require-mut-slice (value term)
+  (unless (rt-mut-slice-p value)
+    (signal-runtime-error :invalid-argument
+                          "expected a MutSlice value"
                           :term term :value value))
   value)
 
@@ -1706,6 +1715,131 @@
     (t
      (values nil nil))))
 
+(defun oracle-call-closure-in-scheduler (fn args name term exec)
+  (let ((call-term (make-erased-app
+                    :function (make-erased-runtime-value :value fn)
+                    :arguments (mapcar (lambda (arg)
+                                         (make-erased-runtime-value :value arg))
+                                       args)))
+        (program (and exec
+                      (runtime-exec-context exec)
+                      (runtime-context-program (runtime-exec-context exec)))))
+    (eval-erased-term-in-scheduler
+     call-term program nil exec name
+     (if (span-p term) term nil))))
+
+(defun cl-apply-par-oracle (name arguments term exec)
+  (cond
+    ((string= name "std:mutSliceGet")
+     (oracle-require-arguments-count arguments 2 term)
+     (let* ((slice (oracle-require-mut-slice (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (offset (rt-mut-slice-offset slice))
+            (len (rt-mut-slice-len slice))
+            (data (rt-mut-slice-data slice)))
+       (unless (and (>= idx 0) (< idx len) (< (+ offset idx) (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "slice index is out of bounds"
+                               :term term :value idx))
+       (values t (make-rt-record :slots (list (aref data (+ offset idx)) slice)))))
+    ((string= name "std:mutSliceSet")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((slice (oracle-require-mut-slice (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (val (nth 2 arguments))
+            (offset (rt-mut-slice-offset slice))
+            (len (rt-mut-slice-len slice))
+            (data (rt-mut-slice-data slice)))
+       (unless (and (>= idx 0) (< idx len) (< (+ offset idx) (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "slice index is out of bounds"
+                               :term term :value idx))
+       (setf (aref data (+ offset idx)) val)
+       (values t slice)))
+    ((string= name "std:mutSliceSwap")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((slice (oracle-require-mut-slice (nth 0 arguments) term))
+            (idx (oracle-fin-index (nth 1 arguments) term))
+            (val (nth 2 arguments))
+            (offset (rt-mut-slice-offset slice))
+            (len (rt-mut-slice-len slice))
+            (data (rt-mut-slice-data slice)))
+       (unless (and (>= idx 0) (< idx len) (< (+ offset idx) (length data)))
+         (signal-runtime-error :array-index-out-of-range
+                               "slice index is out of bounds"
+                               :term term :value idx))
+       (let ((old (aref data (+ offset idx))))
+         (setf (aref data (+ offset idx)) val)
+         (values t (make-rt-record :slots (list old slice))))))
+    ((string= name "std:parJoin")
+     (oracle-require-arguments-count arguments 3 term)
+     (let* ((left-fn (nth 0 arguments))
+            (right-fn (nth 1 arguments))
+            (io (oracle-require-io (nth 2 arguments) term))
+            (left-val (oracle-call-closure-in-scheduler
+                       left-fn nil "std:parJoin" term exec))
+            (right-val (oracle-call-closure-in-scheduler
+                        right-fn nil "std:parJoin" term exec)))
+       (values t (make-rt-record :slots (list left-val right-val io)))))
+    ((string= name "std:parSplit")
+     (oracle-require-arguments-count arguments 6 term)
+     (let* ((n (oracle-nat-value (nth 0 arguments) term))
+            (m (oracle-nat-value (nth 1 arguments) term))
+            (marr (oracle-require-mut-array (nth 2 arguments) term))
+            (left-fn (nth 3 arguments))
+            (right-fn (nth 4 arguments))
+            (io (oracle-require-io (nth 5 arguments) term))
+            (data (rt-mut-array-data marr)))
+       (unless (= (+ n m) (length data))
+         (signal-runtime-error :invalid-argument
+                               "parSplit lengths do not match MutArray length"
+                               :term term :value (+ n m)))
+       (let* ((slice1 (make-rt-mut-slice :data data :offset 0 :len n))
+              (slice2 (make-rt-mut-slice :data data :offset n :len m))
+              (rec1 (oracle-call-closure-in-scheduler
+                     left-fn (list slice1) "std:parSplit" term exec))
+              (rec2 (oracle-call-closure-in-scheduler
+                     right-fn (list slice2) "std:parSplit" term exec)))
+         (unless (and (rt-record-p rec1)
+                      (= 2 (length (rt-record-slots rec1))))
+           (signal-runtime-error
+            :invalid-argument
+            "parSplit left callback must return a { result, slice } record"
+            :term term :value rec1))
+         (unless (and (rt-record-p rec2)
+                      (= 2 (length (rt-record-slots rec2))))
+           (signal-runtime-error
+            :invalid-argument
+            "parSplit right callback must return a { result, slice } record"
+            :term term :value rec2))
+         (values t (make-rt-record
+                    :slots (list marr
+                                 (first (rt-record-slots rec1))
+                                 (first (rt-record-slots rec2))
+                                 io))))))
+    ((string= name "std:parForBlocks")
+     (oracle-require-arguments-count arguments 4 term)
+     (let* ((num-blocks (oracle-nat-value (nth 0 arguments) term))
+            (init-fn (nth 1 arguments))
+            (step-fn (nth 2 arguments))
+            (io (oracle-require-io (nth 3 arguments) term))
+            (nil-val (make-rt-constructor
+                      :tag 1 :name "Nil" :unique-id nil :slots nil)))
+       (if (zerop num-blocks)
+           (values t (make-rt-record :slots (list nil-val io)))
+           (let ((acc (oracle-call-closure-in-scheduler
+                       init-fn nil "std:parForBlocks" term exec)))
+             (dotimes (i num-blocks)
+               (setf acc (oracle-call-closure-in-scheduler
+                          step-fn (list acc (make-rt-fin-value i))
+                          "std:parForBlocks" term exec)))
+             (let ((workers (make-rt-constructor
+                             :tag 0 :name "Cons" :unique-id nil
+                             :slots (list acc nil-val))))
+               (values t (make-rt-record :slots (list workers io))))))))
+    (t
+     (values nil nil))))
+
 (defun cl-apply-prelude-oracle-body (name arguments term exec)
   (let ((exec exec)
         (term term))
@@ -1719,6 +1853,10 @@
         (return-from cl-apply-prelude-oracle-body result)))
     (multiple-value-bind (handled result)
         (cl-apply-atomic-oracle name arguments term)
+      (when handled
+        (return-from cl-apply-prelude-oracle-body result)))
+    (multiple-value-bind (handled result)
+        (cl-apply-par-oracle name arguments term exec)
       (when handled
         (return-from cl-apply-prelude-oracle-body result)))
     (cond

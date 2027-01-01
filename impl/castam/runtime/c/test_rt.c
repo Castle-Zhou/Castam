@@ -2119,6 +2119,219 @@ static void test_atomics_and_mt_sync(void) {
   assert(live_after == live_before);
 }
 
+/* Deeply nested recursive parJoin closure: env = [lo, hi] (SmallInt), returns sum_{i=lo..hi} i. */
+static ctm_val_t par_range_sum_apply(const ctm_val_t* argv) {
+  int64_t lo = ctm_small_int_val(argv[0]);
+  int64_t hi = ctm_small_int_val(argv[1]);
+  if (lo == hi) {
+    return ctm_make_small_int(lo);
+  }
+  int64_t mid = lo + (hi - lo) / 2;
+  ctm_val_t lenv[2] = { ctm_make_small_int(lo), ctm_make_small_int(mid) };
+  ctm_val_t renv[2] = { ctm_make_small_int(mid + 1), ctm_make_small_int(hi) };
+  ctm_val_t lfn = ctm_alloc_closure(par_range_sum_apply, 2, 2, lenv);
+  ctm_val_t rfn = ctm_alloc_closure(par_range_sum_apply, 2, 2, renv);
+  ctm_val_t jr = ctm_op_parJoin(lfn, rfn, CTM_IO);
+  int64_t sum = ctm_small_int_val(ctm_proj(jr, 0)) + ctm_small_int_val(ctm_proj(jr, 1));
+  ctm_dec(jr);
+  return ctm_make_small_int(sum);
+}
+
+static ctm_val_t par_split1_left_apply(const ctm_val_t* argv) {
+  ctm_val_t s = argv[0];
+  ctm_val_t fmt = ctm_format_value(s);
+  assert_str_eq(fmt, "#<mut-slice>");
+  ctm_dec(fmt);
+  ctm_val_t s1 = ctm_op_mutSliceSet(s, ctm_make_small_fin(0), ctm_string_from_cstr("a"));
+  ctm_val_t s2 = ctm_op_mutSliceSet(s1, ctm_make_small_fin(1), ctm_string_from_cstr("b"));
+  ctm_val_t g = ctm_op_mutSliceGet(s2, ctm_make_small_fin(1));
+  return g;
+}
+
+static ctm_val_t par_split1_right_apply(const ctm_val_t* argv) {
+  ctm_val_t s = argv[0];
+  ctm_val_t s1 = ctm_op_mutSliceSet(s, ctm_make_small_fin(0), ctm_string_from_cstr("c"));
+  ctm_val_t sw = ctm_op_mutSliceSwap(s1, ctm_make_small_fin(1), ctm_string_from_cstr("d"));
+  return sw;
+}
+
+static ctm_val_t par_split2_left_apply(const ctm_val_t* argv) {
+  ctm_val_t s = argv[0];
+  ctm_val_t g0 = ctm_op_mutSliceGet(s, ctm_make_small_fin(0));
+  ctm_val_t v0 = ctm_proj(g0, 0);
+  ctm_val_t s1 = ctm_proj(g0, 1);
+  ctm_inc(v0, 1);
+  ctm_inc(s1, 1);
+  ctm_dec(g0);
+  ctm_val_t suf = ctm_string_from_cstr("1");
+  ctm_val_t next0 = ctm_op_concatString(v0, suf);
+  ctm_dec(v0);
+  ctm_dec(suf);
+  ctm_val_t s2 = ctm_op_mutSliceSet(s1, ctm_make_small_fin(0), next0);
+  ctm_val_t sw = ctm_op_mutSliceSwap(s2, ctm_make_small_fin(1), ctm_string_from_cstr("B"));
+  return sw;
+}
+
+static ctm_val_t par_split2_right_apply(const ctm_val_t* argv) {
+  ctm_val_t s = argv[0];
+  ctm_val_t g0 = ctm_op_mutSliceGet(s, ctm_make_small_fin(0));
+  ctm_val_t v0 = ctm_proj(g0, 0);
+  ctm_val_t s1 = ctm_proj(g0, 1);
+  ctm_inc(v0, 1);
+  ctm_inc(s1, 1);
+  ctm_dec(g0);
+  ctm_val_t g1 = ctm_op_mutSliceGet(s1, ctm_make_small_fin(1));
+  ctm_val_t v1 = ctm_proj(g1, 0);
+  ctm_val_t s2 = ctm_proj(g1, 1);
+  ctm_inc(v1, 1);
+  ctm_inc(s2, 1);
+  ctm_dec(g1);
+  ctm_val_t joined = ctm_op_concatString(v0, v1);
+  ctm_dec(v0);
+  ctm_dec(v1);
+  ctm_val_t s3 = ctm_op_mutSliceSet(s2, ctm_make_small_fin(0), ctm_string_from_cstr("C2"));
+  ctm_val_t s4 = ctm_op_mutSliceSet(s3, ctm_make_small_fin(1), ctm_string_from_cstr("D3"));
+  ctm_val_t slots[2] = { joined, s4 };
+  return ctm_alloc_record(2, slots);
+}
+
+static ctm_val_t par_for_init_apply(const ctm_val_t* argv) {
+  ctm_val_t init_counter = argv[0];
+  ctm_val_t mo = ctm_alloc_ctor(CTM_TAG_KIND_INT, 1, NULL, "Relaxed", NULL, 0, NULL);
+  ctm_val_t fa = ctm_op_atomicU64FetchAdd(init_counter, ctm_make_small_int(1), mo, CTM_IO);
+  ctm_dec(fa);
+  ctm_dec(mo);
+  ctm_dec(init_counter);
+  return ctm_make_small_int(0);
+}
+
+static ctm_val_t par_for_step_apply(const ctm_val_t* argv) {
+  ctm_val_t step_counter = argv[0];
+  ctm_val_t acc = argv[1];
+  ctm_val_t blk = argv[2];
+  ctm_val_t mo = ctm_alloc_ctor(CTM_TAG_KIND_INT, 1, NULL, "Relaxed", NULL, 0, NULL);
+  ctm_val_t fa = ctm_op_atomicU64FetchAdd(step_counter, ctm_make_small_int(1), mo, CTM_IO);
+  ctm_dec(fa);
+  ctm_dec(mo);
+  ctm_dec(step_counter);
+  int64_t next = ctm_small_int_val(acc) + (int64_t)ctm_small_fin_val(blk) + 1;
+  return ctm_make_small_int(next);
+}
+
+static void test_par_threadpool(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* 1. Deeply nested recursive parJoin (depth 5 = 32 leaves, sum 1..32 = 528). */
+  ctm_val_t top_env[2] = { ctm_make_small_int(1), ctm_make_small_int(32) };
+  ctm_val_t top_fn = ctm_alloc_closure(par_range_sum_apply, 2, 2, top_env);
+  ctm_val_t top_res = ctm_call_indirect(top_fn, 0, NULL);
+  ctm_dec(top_fn);
+  assert(ctm_small_int_val(top_res) == 528);
+
+  /* 2. Two consecutive parSplit calls with heap Strings and uniqueness restoration. */
+  ctm_val_t init_s = ctm_string_from_cstr("init");
+  ctm_val_t arr0 = ctm_op_mutArrayNew(ctm_make_small_nat(4), init_s);
+  ctm_dec(init_s);
+
+  ctm_val_t s1_l = ctm_alloc_closure(par_split1_left_apply, 1, 0, NULL);
+  ctm_val_t s1_r = ctm_alloc_closure(par_split1_right_apply, 1, 0, NULL);
+  ctm_val_t sp1 = ctm_op_parSplit(
+      ctm_make_small_nat(2), ctm_make_small_nat(2), arr0, s1_l, s1_r, CTM_IO);
+  assert_str_eq(ctm_proj(sp1, 1), "b");
+  assert_str_eq(ctm_proj(sp1, 2), "init");
+  assert(ctm_proj(sp1, 3) == CTM_IO);
+  ctm_val_t arr1 = ctm_proj(sp1, 0);
+  ctm_inc(arr1, 1);
+  ctm_dec(sp1);
+
+  /* Verify uniqueness and CTM_FLAG_SHARED clearance after parSplit! */
+  uint64_t rf_after_sp1 = atomic_load_explicit(&ctm_as_ptr(arr1)->rc_flags, memory_order_relaxed);
+  assert((rf_after_sp1 & CTM_FLAG_SHARED) == 0ULL);
+  assert((rf_after_sp1 & CTM_RC_MASK) == 1ULL);
+
+  ctm_val_t s2_l = ctm_alloc_closure(par_split2_left_apply, 1, 0, NULL);
+  ctm_val_t s2_r = ctm_alloc_closure(par_split2_right_apply, 1, 0, NULL);
+  ctm_val_t sp2 = ctm_op_parSplit(
+      ctm_make_small_nat(2), ctm_make_small_nat(2), arr1, s2_l, s2_r, CTM_IO);
+  assert_str_eq(ctm_proj(sp2, 1), "b");
+  assert_str_eq(ctm_proj(sp2, 2), "cd");
+  ctm_val_t arr2 = ctm_proj(sp2, 0);
+  ctm_inc(arr2, 1);
+  ctm_dec(sp2);
+
+  uint64_t rf_after_sp2 = atomic_load_explicit(&ctm_as_ptr(arr2)->rc_flags, memory_order_relaxed);
+  assert((rf_after_sp2 & CTM_FLAG_SHARED) == 0ULL);
+
+  ctm_val_t frozen = ctm_op_mutArrayFreeze(arr2);
+  ctm_val_t ffmt = ctm_format_value(frozen);
+  assert_str_eq(ffmt, "[\"a1\", \"B\", \"C2\", \"D3\"]");
+  ctm_dec(ffmt);
+  ctm_dec(frozen);
+
+  /* 3. parForBlocks: numBlocks == 0 (never calls initWorker) & numBlocks == 64. */
+  ctm_val_t mo_seq = ctm_alloc_ctor(CTM_TAG_KIND_INT, 2, NULL, "SeqCst", NULL, 0, NULL);
+  ctm_val_t ic_rec = ctm_op_atomicU64New(ctm_make_small_int(0), CTM_IO);
+  ctm_val_t init_cnt = ctm_proj(ic_rec, 0);
+  ctm_inc(init_cnt, 1);
+  ctm_dec(ic_rec);
+
+  ctm_val_t sc_rec = ctm_op_atomicU64New(ctm_make_small_int(0), CTM_IO);
+  ctm_val_t step_cnt = ctm_proj(sc_rec, 0);
+  ctm_inc(step_cnt, 1);
+  ctm_dec(sc_rec);
+
+  ctm_inc(init_cnt, 1);
+  ctm_val_t init_fn = ctm_alloc_closure(par_for_init_apply, 1, 1, &init_cnt);
+  ctm_inc(step_cnt, 1);
+  ctm_val_t step_fn = ctm_alloc_closure(par_for_step_apply, 3, 1, &step_cnt);
+
+  ctm_val_t zres = ctm_op_parForBlocks(ctm_make_small_nat(0), init_fn, step_fn, CTM_IO);
+  assert(ctm_ctor_matches(ctm_proj(zres, 0), CTM_TAG_KIND_INT, 1, NULL, "Nil", NULL));
+  ctm_dec(zres);
+  ctm_val_t ic0 = ctm_op_atomicU64Load(init_cnt, mo_seq, CTM_IO);
+  assert(ctm_int_to_u64_mod(ctm_proj(ic0, 0)) == 0ULL);
+  ctm_dec(ic0);
+
+  ctm_val_t fres = ctm_op_parForBlocks(ctm_make_small_nat(64), init_fn, step_fn, CTM_IO);
+  ctm_val_t cur = ctm_proj(fres, 0);
+  int64_t worker_sum = 0;
+  int worker_count = 0;
+  while (ctm_ctor_matches(cur, CTM_TAG_KIND_INT, 0, NULL, "Cons", NULL)) {
+    worker_sum += ctm_small_int_val(ctm_ctor_slot(cur, 0));
+    worker_count++;
+    cur = ctm_ctor_slot(cur, 1);
+  }
+  assert(ctm_ctor_matches(cur, CTM_TAG_KIND_INT, 1, NULL, "Nil", NULL));
+  assert(worker_count >= 1);
+  assert(worker_sum == (64 * 65) / 2);
+  ctm_dec(fres);
+
+  ctm_val_t ic1 = ctm_op_atomicU64Load(init_cnt, mo_seq, CTM_IO);
+  ctm_val_t sc1 = ctm_op_atomicU64Load(step_cnt, mo_seq, CTM_IO);
+  assert(ctm_int_to_u64_mod(ctm_proj(ic1, 0)) == (uint64_t)worker_count);
+  assert(ctm_int_to_u64_mod(ctm_proj(sc1, 0)) == 64ULL);
+  ctm_dec(ic1);
+  ctm_dec(sc1);
+
+  ctm_dec(init_fn);
+  ctm_dec(step_fn);
+  ctm_dec(init_cnt);
+  ctm_dec(step_cnt);
+  ctm_dec(mo_seq);
+
+  /* 4. Shutdown + lazy restart idempotence check. */
+  ctm_conc_shutdown();
+  ctm_conc_shutdown();
+  ctm_val_t re_env[2] = { ctm_make_small_int(1), ctm_make_small_int(8) };
+  ctm_val_t re_fn = ctm_alloc_closure(par_range_sum_apply, 2, 2, re_env);
+  ctm_val_t re_res = ctm_call_indirect(re_fn, 0, NULL);
+  ctm_dec(re_fn);
+  assert(ctm_small_int_val(re_res) == 36);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -2136,6 +2349,7 @@ int main(void) {
   test_inline_hot_path_parity();
   test_concurrency_and_mt_core();
   test_atomics_and_mt_sync();
+  test_par_threadpool();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
   assert(live == 0);

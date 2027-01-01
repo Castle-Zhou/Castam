@@ -96,10 +96,16 @@ tests = [
         "inventory counts and classification",
         () =>
           expectAll([
-            expectEq(natToInt(length(pureOracleIds)), 356),
-            expectEq(natToInt(length(effectOracleIds)), 49),
+            expectEq(natToInt(length(pureOracleIds)), 359),
+            expectEq(natToInt(length(effectOracleIds)), 52),
             expectEq(natToInt(length(concurrencyOracleIds)), 7),
             expectTrue(isPureOracle("std:addInt")),
+            expectTrue(isPureOracle("std:mutSliceGet")),
+            expectTrue(isPureOracle("std:mutSliceSet")),
+            expectTrue(isPureOracle("std:mutSliceSwap")),
+            expectTrue(isEffectOracle("std:parJoin")),
+            expectTrue(isEffectOracle("std:parSplit")),
+            expectTrue(isEffectOracle("std:parForBlocks")),
             expectTrue(isPureOracle("std:bitAndUInt64")),
             expectTrue(isPureOracle("std:sarInt8")),
             expectTrue(isPureOracle("std:uint64ToFin")),
@@ -1076,6 +1082,36 @@ tests = [
               let ioEnd = unwrapRealIo(st2) in
               { result = fail("real atomicNew failed"), io = ioEnd }
           }
+      ),
+      test(
+        "mutSliceGet, mutSliceSet, and mutSliceSwap pure oracle operations",
+        () =>
+          let s0 = VMutSlice([VString("a"), VString("b")]) in
+          let @Ok(s1) = evalPureOracle(
+            "std:mutSliceSet",
+            [s0, VFin(0), VString("A")]
+          )
+            else! _ => fail("mutSliceSet failed") in
+          let @Ok(@VRecord(@[gVal, s2])) = evalPureOracle(
+            "std:mutSliceGet",
+            [s1, VFin(1)]
+          )
+            else! _ => fail("mutSliceGet failed") in
+          let @Ok(@VRecord(@[swOld, s3])) = evalPureOracle(
+            "std:mutSliceSwap",
+            [s2, VFin(1), VString("B")]
+          )
+            else! _ => fail("mutSliceSwap failed") in
+          expectAll([
+            expectEq(show(gVal), "\"b\""),
+            expectEq(show(swOld), "\"b\""),
+            expectEq(show(s3), "MutSlice([\"A\", \"B\"])"),
+            expectPureErr(
+              "std:mutSliceGet",
+              [s3, VFin(2)],
+              "index out of bounds in std:mutSliceGet: 2"
+            )
+          ])
       )
     ]
   )

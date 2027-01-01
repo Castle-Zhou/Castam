@@ -22,9 +22,7 @@ Sets = import("std:set")
 
 BorrowInfo = { fnParamModes: Maps.Map(FnId, List(RcOwnership)) }
 
-ModesUpdate = choice {
-  MkModesUpdate(modes: List(RcOwnership), changed: Bool)
-}
+ModesUpdate = choice { MkModesUpdate(modes: List(RcOwnership), changed: Bool) }
 
 StepResult = choice {
   MkStepResult(fnParamModes: Maps.Map(FnId, List(RcOwnership)), changed: Bool)
@@ -80,6 +78,12 @@ oracleParamModes = (oracleId, arity) =>
     "std:prefetchRead" => [Borrowed, Borrowed],
     "std:mutArrayWithReadView" => [Owned, Owned],
     "std:mutArrayWithReadViewIO" => [Owned, Owned, Borrowed],
+    "std:mutSliceGet" => [Owned, Borrowed],
+    "std:mutSliceSet" => [Owned, Borrowed, Owned],
+    "std:mutSliceSwap" => [Owned, Borrowed, Owned],
+    "std:parJoin" => [Owned, Owned, Borrowed],
+    "std:parSplit" => [Borrowed, Borrowed, Owned, Owned, Owned, Borrowed],
+    "std:parForBlocks" => [Borrowed, Borrowed, Borrowed, Borrowed],
     "std:spawn" => [Owned, Owned, Borrowed],
     "std:actorSend" => [Borrowed, Owned, Borrowed],
     "std:actorStop" => [Borrowed, Borrowed],
@@ -127,7 +131,8 @@ mutual {
       @BJump(
         _,
         _
-      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) => acc
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        acc
     }
 }
 
@@ -135,15 +140,11 @@ collectEscapedFns: (List(CirFn), Sets.Set(FnId)) -> Sets.Set(FnId)
 collectEscapedFns <- (fns, acc) =>
   match (fns) {
     @[] => acc,
-    @[fn, ...rest] =>
-      collectEscapedFns(rest, collectEscapedBlock(fn.body, acc))
+    @[fn, ...rest] => collectEscapedFns(rest, collectEscapedBlock(fn.body, acc))
   }
 
-initFnModes: (
-  List(CirFn),
-  Sets.Set(FnId),
+initFnModes: (List(CirFn), Sets.Set(FnId), Maps.Map(FnId, List(RcOwnership))) ->
   Maps.Map(FnId, List(RcOwnership))
-) -> Maps.Map(FnId, List(RcOwnership))
 initFnModes <- (fns, escaped, acc) =>
   match (fns) {
     @[] => acc,
@@ -174,7 +175,8 @@ mutual {
       @BLet(_, expr, next) =>
         let matched = match (expr) {
           @EMakeCtor(tag, _, uniqueId, args) =>
-            !isPrimitiveCtor(tag, uniqueId) && listLenInt(args) == expectedSlots,
+            !isPrimitiveCtor(tag, uniqueId)
+              && listLenInt(args) == expectedSlots,
           _ => False
         } in
         matched || hasMatchingCtorInRegion(next, expectedSlots),
@@ -194,7 +196,7 @@ mutual {
     }
 }
 
-hasFbipCtorCandidate: (List(CirAlt)) -> Bool
+hasFbipCtorCandidate: List(CirAlt) -> Bool
 hasFbipCtorCandidate <- alts =>
   match (alts) {
     @[] => False,
@@ -213,7 +215,13 @@ recordSlotCompatible: (
   Maps.Map(VarId, CirType),
   Maps.Map(String, Int)
 ) -> Bool
-recordSlotCompatible = (rootParam, maxSlot, ctorSlots, paramTypes, recordArities) =>
+recordSlotCompatible = (
+  rootParam,
+  maxSlot,
+  ctorSlots,
+  paramTypes,
+  recordArities
+) =>
   if ctorSlots <= 0 then
     False
   else
@@ -383,7 +391,14 @@ mutual {
             let omodes = oracleParamModes(oracleId, listLenInt(args)) in
             markAtomsByModes(args, omodes, aliases, owned)
         } in
-        collectOwnedBlock(ctx, next, nextAliases, nextProjected, inLoop, owned1),
+        collectOwnedBlock(
+          ctx,
+          next,
+          nextAliases,
+          nextProjected,
+          inLoop,
+          owned1
+        ),
       @BRelease(_, next) =>
         collectOwnedBlock(ctx, next, aliases, projected, inLoop, owned),
       @BJoinDecl(_, isLoop, _, jpBody, next) =>
@@ -404,7 +419,9 @@ mutual {
             @AVar(scrutId) =>
               match (Maps.lookup(aliases, scrutId)) {
                 @Some(rootParam) =>
-                  let primType = match (Maps.lookup(ctx.paramTypes, rootParam)) {
+                  let primType = match (
+                    Maps.lookup(ctx.paramTypes, rootParam)
+                  ) {
                     @Some(ty) => isPrimitiveScrutType(ty),
                     @None => False
                   } in

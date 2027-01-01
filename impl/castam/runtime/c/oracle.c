@@ -434,7 +434,7 @@ static ctm_val_t ctm_alloc_read_slice(ctm_val_t backing) {
   return ctm_from_ptr(rs);
 }
 
-static bool ctm_mut_array_is_unique(ctm_array_t* arr) {
+bool ctm_mut_array_is_unique(ctm_array_t* arr) {
   uint64_t rf = atomic_load_explicit(&arr->hdr.rc_flags, memory_order_relaxed);
   if (!(rf & CTM_FLAG_IMMORTAL) && (rf & CTM_RC_MASK) == 1ULL) {
     if (rf & CTM_FLAG_SHARED) {
@@ -966,6 +966,9 @@ static void ctm_format_into(ctm_buf_t* b, ctm_val_t v) {
       return;
     case CTM_OBJ_READ_SLICE:
       ctm_buf_append(b, "#<read-slice>", 13);
+      return;
+    case CTM_OBJ_MUT_SLICE:
+      ctm_buf_append(b, "#<mut-slice>", 12);
       return;
     case CTM_OBJ_SIMD: {
       switch (obj->subkind) {

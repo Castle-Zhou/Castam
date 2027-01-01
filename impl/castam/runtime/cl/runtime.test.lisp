@@ -134,6 +134,7 @@
      "std:mutArrayGet" "std:mutArraySet" "std:mutArraySwap"
      "std:mutArrayCopyFromArray" "std:mutArrayCopyFromSlice"
      "std:readSliceAt" "std:mutArrayWithReadView" "std:prefetchRead"
+     "std:mutSliceGet" "std:mutSliceSet" "std:mutSliceSwap"
      "std:stringLength" "std:stringCharAt" "std:stringToChars" "std:stringFromChars"
      "std:stringSubstring" "std:stringLines" "std:stringWords" "std:stringSplit"
      "std:stringJoin" "std:stringTrim" "std:stringStartsWith" "std:stringEndsWith"
@@ -194,7 +195,8 @@
     "std:atomicBoolCompareExchange"
     "std:atomicU64New" "std:atomicU64Load" "std:atomicU64Store"
     "std:atomicU64FetchAdd" "std:atomicU64FetchSub" "std:atomicU64CompareExchange"
-    "std:mutArrayWithReadViewIO"))
+    "std:mutArrayWithReadViewIO"
+    "std:parJoin" "std:parSplit" "std:parForBlocks"))
 
 (defparameter *concurrency-oracle-ids*
   '("std:spawn" "std:actorSend" "std:actorStop" "std:actorJoin"
@@ -228,12 +230,12 @@
 (defun test-packages-and-oracle-coverage ()
   (check "cir-prog package exists" (not (null (find-package :cir-prog))))
   (check "cir-rt package exists" (not (null (find-package :cir-rt))))
-  (check-equal "pure oracle inventory count" 356 (length *pure-oracle-ids*))
-  (check-equal "effect oracle inventory count" 49 (length *effect-oracle-ids*))
+  (check-equal "pure oracle inventory count" 359 (length *pure-oracle-ids*))
+  (check-equal "effect oracle inventory count" 52 (length *effect-oracle-ids*))
   (let ((all-ids (append *pure-oracle-ids* *effect-oracle-ids*))
         (table (symbol-value (rt-sym "*ORACLE-DISPATCH-TABLE*"))))
-    (check-equal "total oracle inventory count" 405 (length all-ids))
-    (check-equal "dispatch table exact count" 405 (hash-table-count table))
+    (check-equal "total oracle inventory count" 411 (length all-ids))
+    (check-equal "dispatch table exact count" 411 (hash-table-count table))
     (dolist (id all-ids)
       (let* ((suffix (subseq id 4))
              (sym-name (string-upcase (concatenate 'string "OP-" suffix))))
@@ -261,6 +263,7 @@
          (wtr (rt-call "MAKE-CIR-WRITER" :stream *standard-output* :standard-p t :closed-p nil))
          (ab (rt-call "MAKE-CIR-ATOMIC-BOOL" :value nil))
          (au (rt-call "MAKE-CIR-ATOMIC-U64" :value 0))
+         (ms (rt-call "MAKE-CIR-MUT-SLICE" :data (vector 1 2) :offset 0 :len 2))
          (world (rt-call "MAKE-CIR-WORLD" :state :ready)))
     (check-equal "format integer 0" "0" (rt-call "FORMAT-VALUE" 0))
     (check-equal "format integer -17" "-17" (rt-call "FORMAT-VALUE" -17))
@@ -294,6 +297,7 @@
     (check-equal "format writer" "#<writer>" (rt-call "FORMAT-VALUE" wtr))
     (check-equal "format atomic-bool" "#<atomic-bool>" (rt-call "FORMAT-VALUE" ab))
     (check-equal "format atomic-u64" "#<atomic-u64>" (rt-call "FORMAT-VALUE" au))
+    (check-equal "format mut-slice" "#<mut-slice>" (rt-call "FORMAT-VALUE" ms))
     (check-equal "format world" "#<handle>" (rt-call "FORMAT-VALUE" world))
     (check-equal "format function" "#<function>" (rt-call "FORMAT-VALUE" #'identity))))
 
@@ -819,7 +823,41 @@
       (check-equal "atomicU64 CAS hit current" (- max-u64 2) (aref au-cas-hit 1))
       (check-equal "atomicU64 store/load" 12345 (aref au-l3 0))
       (check-rt-error "atomicBool invalid MemoryOrder" "MemoryOrder"
-                      (rt-call "OP-ATOMICBOOLLOAD" ab mo-bad io)))))
+                      (rt-call "OP-ATOMICBOOLLOAD" ab mo-bad io)))
+    ;; std:par sequential operations
+    (let* ((io (rt-val "+IO+"))
+           (jr (rt-call "OP-PARJOIN" (lambda () 11) (lambda () 31) io))
+           (m0 (rt-call "OP-MUTARRAYNEW" 4 "init"))
+           (sr (rt-call "OP-PARSPLIT" 2 2 m0
+                        (lambda (s)
+                          (let* ((s1 (rt-call "OP-MUTSLICESET" s 0 "a"))
+                                 (s2 (rt-call "OP-MUTSLICESET" s1 1 "b"))
+                                 (g (rt-call "OP-MUTSLICEGET" s2 1)))
+                            (vector (aref g 0) (aref g 1))))
+                        (lambda (s)
+                          (let* ((s1 (rt-call "OP-MUTSLICESET" s 0 "c"))
+                                 (sw (rt-call "OP-MUTSLICESWAP" s1 1 "d")))
+                            (vector (aref sw 0) (aref sw 1))))
+                        io))
+           (frozen (rt-call "OP-MUTARRAYFREEZE" (aref sr 0)))
+           (init-called nil)
+           (zf (rt-call "OP-PARFORBLOCKS" 0
+                        (lambda () (setf init-called t) 0)
+                        (lambda (acc blk) (+ acc blk))
+                        io))
+           (pf (rt-call "OP-PARFORBLOCKS" 6
+                        (lambda () 0)
+                        (lambda (acc blk) (+ acc blk 1))
+                        io)))
+      (check-equal "parJoin left" 11 (aref jr 0))
+      (check-equal "parJoin right" 31 (aref jr 1))
+      (check-equal "parSplit left result" "b" (aref sr 1))
+      (check-equal "parSplit right swap old" "init" (aref sr 2))
+      (check-equal "parSplit frozen array" "[\"a\", \"b\", \"c\", \"d\"]"
+                   (rt-call "FORMAT-VALUE" frozen))
+      (check-equal "parForBlocks 0 does not call initWorker" nil init-called)
+      (check-equal "parForBlocks 0 returns Nil" nil (rt-list->cl (aref zf 0)))
+      (check-equal "parForBlocks 6 returns sum 21" '(21) (rt-list->cl (aref pf 0))))))
 
 (defun run-all ()
   (load-runtime-cleanly)
