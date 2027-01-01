@@ -1,0 +1,430 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  testIO,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+Strings = import("std:string")
+M = import("std:map")
+@{ showDiag } = import("frontend/span")
+import impl "frontend/span"
+@{ parseProgram } = import("frontend/parser")
+@{
+  FfiDescriptor,
+  parseFfiManifest,
+  validateDeclarationItems,
+  surfaceOracleDeclarations,
+  validateFfiManifest,
+  moduleOracleBindings
+} = import("frontend/ffi")
+@{
+  ModuleSource,
+  parseModuleSpec,
+  canonicalModuleId,
+  collectSurfaceImports,
+  collectExportImplPaths,
+  mergeModuleDependencies,
+  parentDir,
+  baseName,
+  stripCtmSuffix,
+  discoverStdRoot,
+  defaultManifestEvaluator,
+  makeSimpleLibraryContext,
+  loadModuleGraph
+} = import("frontend/module")
+
+expectSpecOk: (String, Maybe(String), String) -> TestResult
+expectSpecOk = (spec, expectedLib, expectedRel) =>
+  match (parseModuleSpec(spec, None)) {
+    @Ok(s) =>
+      let libOk = match (s.libName, expectedLib) {
+        (@None, @None) => True,
+        (@Some(a), @Some(b)) => a == b,
+        (_, _) => False
+      } in
+      expectAll([expectTrue(libOk), expectEq(s.relPath, expectedRel)]),
+    @Err(d) =>
+      fail("unexpected spec error for " + show(spec) + ": " + showDiag(d))
+  }
+
+expectSpecErr: (String, String) -> TestResult
+expectSpecErr = (spec, expectedCode) =>
+  match (parseModuleSpec(spec, None)) {
+    @Ok(_) =>
+      fail("expected spec error " + expectedCode + " for " + show(spec)),
+    @Err(d) => expectEq(d.code, expectedCode)
+  }
+
+expectDeclErr: (String, Bool, String) -> TestResult
+expectDeclErr = (src, allowExports, expectedCode) =>
+  match (parseProgram(src)) {
+    @Err(d) => fail("unexpected parse error: " + showDiag(d)),
+    @Ok(prog) =>
+      match (
+        validateDeclarationItems(prog.items, allowExports, Some("test.d.ctm"))
+      ) {
+        @Ok(_) => fail("expected declaration error " + expectedCode),
+        @Err(d) => expectEq(d.code, expectedCode)
+      }
+  }
+
+expectFfiValidationErr: (String, String, String) -> TestResult
+expectFfiValidationErr = (declSrc, ffiSrc, expectedCode) =>
+  match (parseProgram(declSrc)) {
+    @Err(d) => fail("decl parse failed: " + showDiag(d)),
+    @Ok(prog) =>
+      match (parseFfiManifest(ffiSrc)) {
+        @Err(d) => fail("ffi parse failed: " + showDiag(d)),
+        @Ok(manifest) =>
+          let oracles = surfaceOracleDeclarations(prog.items, []) in
+          match (validateFfiManifest(manifest, oracles, "test.ffi.ctm")) {
+            @Ok(_) => fail("expected FFI validation error " + expectedCode),
+            @Err(d) => expectEq(d.code, expectedCode)
+          }
+      }
+  }
+
+showFfiDesc: FfiDescriptor -> String
+showFfiDesc = @FfiScalarDesc(s) => s <| @FfiHandleDesc(h) => "handle:" + h
+
+hasModuleName: (List(ModuleSource), String) -> Bool
+hasModuleName <- (mods, target) =>
+  match (mods) {
+    @[] => False,
+    @[m, ...rest] =>
+      if m.name == target then True else hasModuleName(rest, target)
+  }
+
+moduleIndex: (List(ModuleSource), String, Int) -> Int
+moduleIndex <- (mods, target, idx) =>
+  match (mods) {
+    @[] => -1,
+    @[m, ...rest] =>
+      if m.name == target then idx else moduleIndex(rest, target, idx + 1)
+  }
+
+tests: List(Test) = [
+  suite(
+    "frontend/module-and-ffi",
+    [
+      test(
+        "module spec parsing and validation",
+        () =>
+          expectAll([
+            expectSpecOk("frontend/lexer", None, "frontend/lexer"),
+            expectSpecOk("std:map", Some("std"), "map"),
+            expectSpecOk("my_lib-2:sub/mod", Some("my_lib-2"), "sub/mod"),
+            expectSpecErr("", "invalid-module-path"),
+            expectSpecErr("/abs/path", "invalid-module-path"),
+            expectSpecErr("a\\b", "invalid-module-path"),
+            expectSpecErr("../escape", "invalid-module-path"),
+            expectSpecErr("./dot", "invalid-module-path"),
+            expectSpecErr("a//b", "invalid-module-path"),
+            expectSpecErr("foo.d", "reserved-module-name"),
+            expectSpecErr("foo.ffi", "reserved-module-name"),
+            expectSpecErr("a:b:c", "invalid-module-path"),
+            expectSpecErr("bad!lib:mod", "invalid-module-path"),
+            expectSpecErr(":mod", "invalid-module-path"),
+            expectSpecErr("lib:", "invalid-module-path")
+          ])
+      ),
+      test(
+        "path helpers and import collection",
+        () =>
+          let src = "M = import(\"std:map\")\nimport impl \"std:map\"\nS = import(\"std:string\")\nexport impl \"std:map\"" in
+          match (parseProgram(src)) {
+            @Err(d) => fail("parse failed: " + showDiag(d)),
+            @Ok(prog) =>
+              expectAll([
+                expectEq(
+                  Strings.join(collectSurfaceImports(prog), ","),
+                  "std:map,std:string"
+                ),
+                expectEq(
+                  Strings.join(collectExportImplPaths(prog), ","),
+                  "std:map"
+                ),
+                expectEq(
+                  Strings.join(
+                    mergeModuleDependencies(["a", "b"], ["b", "c"]),
+                    ","
+                  ),
+                  "a,b,c"
+                ),
+                expectEq(canonicalModuleId(Some("std"), "map"), "std:map"),
+                expectEq(canonicalModuleId(None, "foo/bar"), "foo/bar"),
+                expectEq(baseName("a/b/c/"), "c"),
+                expectEq(stripCtmSuffix("math.d.ctm"), "math"),
+                expectEq(stripCtmSuffix("math.ctm"), "math"),
+                expectEq(
+                  match (parentDir("/a/b/c")) {
+                    @Some(p) => p,
+                    @None => ""
+                  },
+                  "/a/b"
+                )
+              ])
+          }
+      ),
+      test(
+        "declaration file (.d.ctm) validation",
+        () =>
+          let validDecl = "T: Type = oracle\nf: Int -> Int = oracle\nId = (A: Type) => A\nShow2 = interface (A: Type) => { s: A -> String }" in
+          let validCheck = match (parseProgram(validDecl)) {
+            @Err(d) => fail("parse failed: " + showDiag(d)),
+            @Ok(prog) =>
+              match (
+                validateDeclarationItems(prog.items, False, Some("v.d.ctm"))
+              ) {
+                @Ok(items) => expectEq(length(items), 4),
+                @Err(d) => fail("unexpected decl error: " + showDiag(d))
+              }
+          } in
+          expectAll([
+            validCheck,
+            expectDeclErr("x = 42", False, "invalid-declaration"),
+            expectDeclErr("x: Int = 42", False, "invalid-declaration"),
+            expectDeclErr(
+              "impl Eq(Int) = { eq = f }",
+              True,
+              "invalid-declaration"
+            ),
+            expectDeclErr(
+              "proof f = { decreases = n }",
+              True,
+              "invalid-declaration"
+            ),
+            expectDeclErr("export { x }", False, "invalid-declaration"),
+            expectDeclErr(
+              "f: Int -> Int = oracle\nf: Int -> Int = oracle",
+              True,
+              "duplicate-oracle"
+            )
+          ])
+      ),
+      test(
+        "FFI manifest parsing and validation errors",
+        () =>
+          let goodDecl = "Handle: Type = oracle\nopen: affine IO -> { h: Handle, io: affine IO } = oracle\nclose: (Handle, affine IO) -> affine IO = oracle" in
+          let goodFfi = "target = \"native\"\nlibraries = [{ id = \"libx\", name = \"x\", mode = \"dynamic\", search = [] }]\nHandle = oracle { representation = \"u64\", table = \"handles\", cleanup = \"close\" }\nopen = oracle { library = \"libx\", symbol = \"x_open\", abi = \"c\", purity = \"effect\", args = [], result = { handle = \"Handle\" }, failure = \"none\" }\nclose = oracle { library = \"libx\", symbol = \"x_close\", abi = \"c\", purity = \"effect\", args = [{ handle = \"Handle\" }], result = \"unit\", failure = \"none\" }" in
+          let goodCheck = match (parseProgram(goodDecl)) {
+            @Err(d) => fail("parse failed: " + showDiag(d)),
+            @Ok(prog) =>
+              match (parseFfiManifest(goodFfi)) {
+                @Err(d) => fail("ffi parse failed: " + showDiag(d)),
+                @Ok(m) =>
+                  let oracles = surfaceOracleDeclarations(prog.items, []) in
+                  match (validateFfiManifest(m, oracles, "good.ffi.ctm")) {
+                    @Ok(valid) =>
+                      let bindings = moduleOracleBindings(
+                        "mod",
+                        oracles,
+                        valid
+                      ) in
+                      expectEq(length(bindings), 2),
+                    @Err(d) => fail("validation failed: " + showDiag(d))
+                  }
+              }
+          } in
+          expectAll([
+            goodCheck,
+            expectFfiValidationErr(
+              "f: Float -> Float = oracle",
+              "target = \"wasm\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nf = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\" }",
+              "ffi-target-mismatch"
+            ),
+            expectFfiValidationErr(
+              "f: Float -> Float = oracle",
+              "target = \"native\"\nlibraries = []",
+              "missing-ffi-binding"
+            ),
+            expectFfiValidationErr(
+              "",
+              "target = \"native\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nextra = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [\"f64\"], result = \"f64\", failure = \"none\" }",
+              "unknown-ffi-binding"
+            ),
+            expectFfiValidationErr(
+              "f: affine IO -> affine IO = oracle",
+              "target = \"native\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nf = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [], result = \"unit\", failure = \"none\" }",
+              "ffi-purity-mismatch"
+            ),
+            expectFfiValidationErr(
+              "f: Float -> Float = oracle",
+              "target = \"native\"\nlibraries = [{ id = \"m\", name = \"m\", mode = \"dynamic\", search = [] }]\nf = oracle { library = \"m\", symbol = \"f\", abi = \"c\", purity = \"pure\", args = [\"ptr\"], result = \"f64\", failure = \"none\" }",
+              "invalid-ffi-marshal"
+            )
+          ])
+      ),
+      testIO(
+        "parses and validates examples/ffi/math (.d.ctm + .ffi.ctm) and loads graph",
+        io =>
+          let @{ stdRes = result, io1 = io } = discoverStdRoot(".", io) in
+          match (stdRes) {
+            @Err(d) => {
+              result = fail("discoverStdRoot failed: " + showDiag(d)),
+              io = io1
+            },
+            @Ok(stdRoot) =>
+              let ctx = makeSimpleLibraryContext(
+                "examples/ffi/math",
+                stdRoot,
+                []
+              ) in
+              let @{ res = result, io2 = io } = loadModuleGraph(
+                ctx,
+                "main",
+                defaultManifestEvaluator,
+                io1
+              ) in
+              let check = match (res) {
+                @Err(d) => fail("loadModuleGraph failed: " + showDiag(d)),
+                @Ok(mods) =>
+                  let mathIdx = moduleIndex(mods, "math", 0) in
+                  let mainIdx = moduleIndex(mods, "main", 0) in
+                  let bindingCheck = match (mods) {
+                    @[m0, ..._] =>
+                      match (m0.ffiManifest) {
+                        @Some(manifest) =>
+                          let bs = moduleOracleBindings(
+                            m0.name,
+                            m0.oracles,
+                            manifest
+                          ) in
+                          match (bs) {
+                            @[b] =>
+                              expectAll([
+                                expectEq(b.id, "math:cSqrt"),
+                                expectEq(b.library, "libm"),
+                                expectEq(b.libraryName, "m"),
+                                expectEq(b.symbol, "sqrt"),
+                                expectEq(b.purity, "pure"),
+                                expectEq(showFfiDesc(b.result), "f64")
+                              ]),
+                            _ => fail("expected 1 oracle binding")
+                          },
+                        @None => fail("expected ffiManifest on math module")
+                      },
+                    @[] => fail("empty module graph")
+                  } in
+                  expectAll([
+                    expectTrue(mathIdx >= 0),
+                    expectTrue(mainIdx > mathIdx),
+                    bindingCheck
+                  ])
+              } in
+              { result = check, io = io2 }
+          }
+      ),
+      testIO(
+        "loads impl/castam frontend/module dependency graph in topological order",
+        io =>
+          let @{ stdRes = result, io1 = io } = discoverStdRoot(
+            "impl/castam/src",
+            io
+          ) in
+          match (stdRes) {
+            @Err(d) => {
+              result = fail("discoverStdRoot failed: " + showDiag(d)),
+              io = io1
+            },
+            @Ok(stdRoot) =>
+              let ctx = makeSimpleLibraryContext(
+                "impl/castam/src",
+                stdRoot,
+                []
+              ) in
+              let @{ res = result, io2 = io } = loadModuleGraph(
+                ctx,
+                "frontend/module",
+                defaultManifestEvaluator,
+                io1
+              ) in
+              let check = match (res) {
+                @Err(d) => fail("loadModuleGraph failed: " + showDiag(d)),
+                @Ok(mods) =>
+                  let spanIdx = moduleIndex(mods, "frontend/span", 0) in
+                  let lexIdx = moduleIndex(mods, "frontend/lexer", 0) in
+                  let astIdx = moduleIndex(mods, "frontend/ast", 0) in
+                  let parseIdx = moduleIndex(mods, "frontend/parser", 0) in
+                  let ffiIdx = moduleIndex(mods, "frontend/ffi", 0) in
+                  let modIdx = moduleIndex(mods, "frontend/module", 0) in
+                  expectAll([
+                    expectTrue(hasModuleName(mods, "std:map")),
+                    expectTrue(hasModuleName(mods, "std:string")),
+                    expectTrue(spanIdx >= 0),
+                    expectTrue(spanIdx < lexIdx),
+                    expectTrue(spanIdx < astIdx),
+                    expectTrue(lexIdx < parseIdx),
+                    expectTrue(astIdx < parseIdx),
+                    expectTrue(parseIdx < ffiIdx),
+                    expectTrue(ffiIdx < modIdx)
+                  ])
+              } in
+              { result = check, io = io2 }
+          }
+      ),
+      testIO(
+        "detects module dependency cycles and rejects reserved std imports",
+        io =>
+          let @{ stdRes = result, io1 = io } = discoverStdRoot(".", io) in
+          match (stdRes) {
+            @Err(d) => {
+              result = fail("discoverStdRoot failed: " + showDiag(d)),
+              io = io1
+            },
+            @Ok(stdRoot) =>
+              let r1 = os.writeFile(
+                "/tmp/castam_cycle_a.ctm",
+                "B = import(\"castam_cycle_b\")\nexport { B }\n",
+                io1
+              ) in
+              let r2 = os.writeFile(
+                "/tmp/castam_cycle_b.ctm",
+                "A = import(\"castam_cycle_a\")\nexport { A }\n",
+                r1.io
+              ) in
+              let ctx = makeSimpleLibraryContext("/tmp", stdRoot, []) in
+              let @{ cycRes = result, io3 = io } = loadModuleGraph(
+                ctx,
+                "castam_cycle_a",
+                defaultManifestEvaluator,
+                r2.io
+              ) in
+              let @{ prelRes = result, io4 = io } = loadModuleGraph(
+                ctx,
+                "std:prelude",
+                defaultManifestEvaluator,
+                io3
+              ) in
+              let @{ primRes = result, io5 = io } = loadModuleGraph(
+                ctx,
+                "std:primitive",
+                defaultManifestEvaluator,
+                io4
+              ) in
+              let cycCheck = match (cycRes) {
+                @Ok(_) => fail("expected module-cycle error"),
+                @Err(d) => expectEq(d.code, "module-cycle")
+              } in
+              let prelCheck = match (prelRes) {
+                @Ok(_) => fail("expected reserved-module-name error"),
+                @Err(d) => expectEq(d.code, "reserved-module-name")
+              } in
+              let primCheck = match (primRes) {
+                @Ok(_) => fail("expected internal-module error"),
+                @Err(d) => expectEq(d.code, "internal-module")
+              } in
+              { result = expectAll([cycCheck, prelCheck, primCheck]), io = io5 }
+          }
+      )
+    ]
+  )
+]
+
+export { tests }

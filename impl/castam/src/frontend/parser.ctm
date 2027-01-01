@@ -1,0 +1,3220 @@
+Strings = import("std:string")
+Chars = import("std:char")
+Ints = import("std:int")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
+@{
+  TokenKind,
+  Token,
+  isKeyword,
+  tokenSpan,
+  spanBetween,
+  tokenImmediatelyFollows,
+  tokenize
+} = import("frontend/lexer")
+@{
+  LitPatVal,
+  RangeKind,
+  RangeBound,
+  SurfaceLitVal,
+  MultKind,
+  WhereKind,
+  ProofClauseKind,
+  DoToken,
+  RecordPatEntry,
+  SurfacePattern,
+  Param,
+  PatParam,
+  CtorDecl,
+  ProofClause,
+  SurfaceItem,
+  SurfaceExpr,
+  SurfaceProgram,
+  patSpan
+} = import("frontend/ast")
+
+ParserState = {
+  tokens: List(Token),
+  lastToken: Token,
+  gtTermDepth: Int,
+  disallowBranches: Bool,
+  nestedCtorPat: Bool
+}
+
+ParseRes = (A: Type) => Result({ value: A, state: ParserState }, Diagnostic)
+
+okEmpty: <A: Type>(ParserState) -> ParseRes(List(A))
+okEmpty = <A: Type>(st) => Ok({ value = [], state = st })
+
+eofToken: Token = {
+  kind = TokEof,
+  lexeme = "",
+  line = 1,
+  column = 1,
+  length = 0
+}
+
+makeParser: List(Token) -> ParserState
+makeParser = tokens =>
+  let first = match (tokens) {
+    @[t, ..._] => t,
+    @[] => eofToken
+  } in
+  {
+    tokens = tokens,
+    lastToken = first,
+    gtTermDepth = 0,
+    disallowBranches = False,
+    nestedCtorPat = False
+  }
+
+peek: ParserState -> Token
+peek = st =>
+  match (st.tokens) {
+    @[t, ..._] => t,
+    @[] => eofToken
+  }
+
+peek1: ParserState -> Token
+peek1 = st =>
+  match (st.tokens) {
+    @[_, t, ..._] => t,
+    @[t] => t,
+    @[] => eofToken
+  }
+
+peek2: ParserState -> Token
+peek2 = st =>
+  match (st.tokens) {
+    @[_, _, t, ..._] => t,
+    @[_, t] => t,
+    @[t] => t,
+    @[] => eofToken
+  }
+
+isEof: ParserState -> Bool
+isEof = st =>
+  match (peek(st).kind) {
+    @TokEof => True,
+    _ => False
+  }
+
+consume: ParserState -> { token: Token, state: ParserState }
+consume = st =>
+  match (st.tokens) {
+    @[tok, ...rest] =>
+      match (tok.kind) {
+        @TokEof => { token = tok, state = st },
+        _ => { token = tok, state = { ...st, tokens = rest, lastToken = tok } }
+      },
+    @[] => { token = eofToken, state = st }
+  }
+
+parseErrAt: (Token, String) -> Diagnostic
+parseErrAt = (tok, message) =>
+  makeDiag(PhaseParse, "parse-error", message, Some(tokenSpan(tok)), None)
+
+parseErr: (ParserState, String) -> Diagnostic
+parseErr = (st, message) => parseErrAt(peek(st), message)
+
+tokIsIdent: Token -> Bool
+tokIsIdent = tok =>
+  match (tok.kind) {
+    @TokIdent => True,
+    _ => False
+  }
+
+tokIsPunct: (Token, String) -> Bool
+tokIsPunct = (tok, lexeme) =>
+  match (tok.kind) {
+    @TokPunct => tok.lexeme == lexeme,
+    _ => False
+  }
+
+tokIsKeyword: (Token, String) -> Bool
+tokIsKeyword = (tok, lexeme) =>
+  match (tok.kind) {
+    @TokIdent => tok.lexeme == lexeme,
+    _ => False
+  }
+
+isPunct: (ParserState, String) -> Bool
+isPunct = (st, lexeme) => tokIsPunct(peek(st), lexeme)
+
+isKw: (ParserState, String) -> Bool
+isKw = (st, lexeme) => tokIsKeyword(peek(st), lexeme)
+
+expectPunct: (ParserState, String) -> ParseRes(Token)
+expectPunct = (st, lexeme) =>
+  if isPunct(st, lexeme) then
+    let @{ tok = token, next = state } = consume(st) in
+    Ok({ value = tok, state = next })
+  else
+    Err(
+      parseErr(
+        st,
+        "expected " + show(lexeme) + ", got " + show(peek(st).lexeme)
+      )
+    )
+
+expectKw: (ParserState, String) -> ParseRes(Token)
+expectKw = (st, lexeme) =>
+  if isKw(st, lexeme) then
+    let @{ tok = token, next = state } = consume(st) in
+    Ok({ value = tok, state = next })
+  else
+    Err(
+      parseErr(
+        st,
+        "expected " + show(lexeme) + ", got " + show(peek(st).lexeme)
+      )
+    )
+
+decGtDepth: Int -> Int
+decGtDepth = d => if d > 0 then d - 1 else 0
+
+startsWithUpper: String -> Bool
+startsWithUpper = s =>
+  match (Strings.charAt(s, Z)) {
+    @Some(ch) =>
+      let code = Chars.toInt(ch) in
+      code >= 65 && code <= 90,
+    @None => False
+  }
+
+bpBranches: Int = 5
+
+bpWhere: Int = 8
+
+bpLambda: Int = 10
+
+bpFnType: Int = 20
+
+bpPrefix: Int = 70
+
+bpAs: Int = 70
+
+bpPostfix: Int = 80
+
+infixPriority: (ParserState, Token) -> Maybe({ left: Int, right: Int })
+infixPriority = (st, tok) =>
+  match (tok.kind) {
+    @TokPunct =>
+      if tok.lexeme == ">" && st.gtTermDepth > 0 then
+        None
+      else
+        match (tok.lexeme) {
+          "|>" => Some({ left = 15, right = 16 }),
+          "||" => Some({ left = 25, right = 26 }),
+          "&&" => Some({ left = 30, right = 31 }),
+          "==" | "!=" | "<=" | ">" | ">=" | "<" =>
+            Some({ left = 40, right = 41 }),
+          "+" | "-" => Some({ left = 50, right = 51 }),
+          "*" | "/" | "%" => Some({ left = 60, right = 61 }),
+          _ => None
+        },
+    _ => None
+  }
+
+makeVarPat: (String, Span) -> SurfacePattern
+makeVarPat = (name, span) =>
+  if name == "_" then PWild(span) else PVar(name, span)
+
+makeLamVarParam: (String, Maybe(SurfaceExpr), Span) -> PatParam
+makeLamVarParam = (name, ann, span) => {
+  pattern = makeVarPat(name, span),
+  annotation = ann,
+  span = span
+}
+
+patternLiteralOrRangeStart: ParserState -> Bool
+patternLiteralOrRangeStart = st =>
+  let tok = peek(st) in
+  match (tok.kind) {
+    @TokChar(_) | @TokString(_) | @TokInt | @TokFloat => True,
+    @TokPunct =>
+      if tok.lexeme == ".." then
+        True
+      else if tok.lexeme == "-" then
+        match (peek1(st).kind) {
+          @TokInt | @TokFloat => True,
+          _ => False
+        }
+      else
+        False,
+    _ => False
+  }
+
+patternBindingStart: ParserState -> Bool
+patternBindingStart = st =>
+  isPunct(st, "@") || tokIsIdent(peek(st)) && tokIsPunct(peek1(st), "@")
+
+parsePatternLiteral: ParserState -> ParseRes(RangeBound)
+parsePatternLiteral = st =>
+  let tok = peek(st) in
+  match (tok.kind) {
+    @TokChar(c) =>
+      let @{ next = state } = consume(st) in
+      Ok({
+        value = {
+          value = PatChar(c),
+          lexeme = tok.lexeme,
+          span = tokenSpan(tok)
+        },
+        state = next
+      }),
+    @TokString(s) =>
+      let @{ next = state } = consume(st) in
+      Ok({
+        value = {
+          value = PatString(s),
+          lexeme = tok.lexeme,
+          span = tokenSpan(tok)
+        },
+        state = next
+      }),
+    @TokInt =>
+      let @{ next = state } = consume(st) in
+      match (Ints.parse(tok.lexeme)) {
+        @Some(n) =>
+          Ok({
+            value = {
+              value = PatInt(n),
+              lexeme = tok.lexeme,
+              span = tokenSpan(tok)
+            },
+            state = next
+          }),
+        @None =>
+          Err(parseErrAt(tok, "invalid integer literal " + show(tok.lexeme)))
+      },
+    @TokFloat =>
+      Err(parseErr(st, "floating-point literals are not allowed in patterns")),
+    @TokPunct =>
+      if tok.lexeme == "-" then
+        let @{ minusTok = token, st1 = state } = consume(st) in
+        let numTok = peek(st1) in
+        match (numTok.kind) {
+          @TokInt =>
+            let @{ st2 = state } = consume(st1) in
+            let negLexeme = "-" + numTok.lexeme in
+            match (Ints.parse(negLexeme)) {
+              @Some(n) =>
+                Ok({
+                  value = {
+                    value = PatInt(n),
+                    lexeme = negLexeme,
+                    span = spanBetween(minusTok, numTok)
+                  },
+                  state = st2
+                }),
+              @None =>
+                Err(
+                  parseErrAt(
+                    numTok,
+                    "invalid integer literal " + show(negLexeme)
+                  )
+                )
+            },
+          @TokFloat =>
+            Err(
+              parseErr(
+                st1,
+                "floating-point literals are not allowed in patterns"
+              )
+            ),
+          _ =>
+            Err(
+              parseErr(
+                st1,
+                "expected an integer literal after '-' in pattern, got "
+                  + show(numTok.lexeme)
+              )
+            )
+        }
+      else
+        Err(
+          parseErr(st, "expected a literal pattern, got " + show(tok.lexeme))
+        ),
+    _ =>
+      Err(parseErr(st, "expected a literal pattern, got " + show(tok.lexeme)))
+  }
+
+rangeKindOf: LitPatVal -> Maybe(RangeKind)
+rangeKindOf =
+  @PatInt(_) => Some(RangeInt)
+  <| @PatChar(_) => Some(RangeChar)
+  <| @PatString(_) => None
+
+sameRangeKind: (RangeKind, RangeKind) -> Bool
+sameRangeKind = (a, b) =>
+  match (a, b) {
+    (@RangeInt, @RangeInt) => True,
+    (@RangeChar, @RangeChar) => True,
+    (_, _) => False
+  }
+
+parsePatternLiteralOrRange: ParserState -> ParseRes(SurfacePattern)
+parsePatternLiteralOrRange = st =>
+  let startTok = peek(st) in
+  if isPunct(st, "..") then
+    let @{ dotsTok = token, st1 = state } = consume(st) in
+    let @Ok(@{ endLit = value, st2 = state }) = parsePatternLiteral(st1)
+      else! @Err(e) => Err(e) in
+    match (rangeKindOf(endLit.value)) {
+      @Some(rk) =>
+        Ok({
+          value = PRange(
+            rk,
+            None,
+            Some(endLit),
+            spanBetween(dotsTok, st2.lastToken)
+          ),
+          state = st2
+        }),
+      @None =>
+        Err(
+          parseErr(
+            st2,
+            "range patterns only support character and integer literals"
+          )
+        )
+    }
+  else
+    let @Ok(@{ startLit = value, st1 = state }) = parsePatternLiteral(st)
+      else! @Err(e) => Err(e) in
+    if isPunct(st1, "..") then
+      match (rangeKindOf(startLit.value)) {
+        @None =>
+          Err(
+            parseErr(
+              st1,
+              "range patterns only support character and integer literals"
+            )
+          ),
+        @Some(rk) =>
+          let @{ dotsTok = token, st2 = state } = consume(st1) in
+          if patternLiteralOrRangeStart(st2) && !isPunct(st2, "..") then
+            let @Ok(@{ endLit = value, st3 = state }) = parsePatternLiteral(st2)
+              else! @Err(e) => Err(e) in
+            match (rangeKindOf(endLit.value)) {
+              @Some(rk2) =>
+                if sameRangeKind(rk, rk2) then
+                  Ok({
+                    value = PRange(
+                      rk,
+                      Some(startLit),
+                      Some(endLit),
+                      spanBetween(startTok, st3.lastToken)
+                    ),
+                    state = st3
+                  })
+                else
+                  Err(
+                    parseErr(
+                      st3,
+                      "range pattern bounds must have the same literal kind"
+                    )
+                  ),
+              @None =>
+                Err(
+                  parseErr(
+                    st3,
+                    "range pattern bounds must have the same literal kind"
+                  )
+                )
+            }
+          else
+            Ok({
+              value = PRange(
+                rk,
+                Some(startLit),
+                None,
+                spanBetween(startTok, dotsTok)
+              ),
+              state = st2
+            })
+      }
+    else
+      Ok({
+        value = PLit(startLit.value, startLit.lexeme, startLit.span),
+        state = st1
+      })
+
+parseRecordPatternFieldName: ParserState -> ParseRes(String)
+parseRecordPatternFieldName = st =>
+  let tok = peek(st) in
+  if tokIsIdent(tok) then
+    let @{ next = state } = consume(st) in
+    Ok({ value = tok.lexeme, state = next })
+  else
+    Err(
+      parseErr(
+        st,
+        "expected a record field name after '=', got "
+          + show(tok.lexeme)
+          + "; record pattern entries use 'pattern = field'"
+      )
+    )
+
+isAllSignatures: List(SurfaceItem) -> Bool
+isAllSignatures <- items =>
+  match (items) {
+    @[] => True,
+    @[@ItemSignature(_, _, _), ...rest] => isAllSignatures(rest),
+    _ => False
+  }
+
+hasPatternBinding: List(SurfaceItem) -> Bool
+hasPatternBinding <- items =>
+  match (items) {
+    @[] => False,
+    @[@ItemPatBinding(_, _, _), ..._] => True,
+    @[_, ...rest] => hasPatternBinding(rest)
+  }
+
+listContainsStr: (List(String), String) -> Bool
+listContainsStr <- (xs, target) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else listContainsStr(rest, target)
+  }
+
+splitLastExpr: (List(SurfaceExpr), List(SurfaceExpr)) ->
+  Maybe({ steps: List(SurfaceExpr), finalExpr: SurfaceExpr })
+splitLastExpr <- (xs, acc) =>
+  match (xs) {
+    @[] => None,
+    @[last] => Some({ steps = reverse(acc), finalExpr = last }),
+    @[x, ...rest] => splitLastExpr(rest, [x, ...acc])
+  }
+
+convertFnTypeParams: (ParserState, List(PatParam), List(Param)) ->
+  Result(List(Param), Diagnostic)
+convertFnTypeParams <- (st, params, acc) =>
+  match (params) {
+    @[] => Ok(reverse(acc)),
+    @[p, ...rest] =>
+      match (p.pattern) {
+        @PVar(vName, pSpan) =>
+          let param = match (p.annotation) {
+            @Some(ann) => {
+              name = Some(vName),
+              annotation = ann,
+              span = p.span
+            },
+            @None => {
+              name = None,
+              annotation = EVar(vName, pSpan),
+              span = p.span
+            }
+          } in
+          convertFnTypeParams(st, rest, [param, ...acc]),
+        _ =>
+          Err(
+            parseErr(st, "patterns are not allowed in function type parameters")
+          )
+      }
+  }
+
+convertLambdaParams: (ParserState, List(Param), List(PatParam)) ->
+  Result(List(PatParam), Diagnostic)
+convertLambdaParams <- (st, params, acc) =>
+  match (params) {
+    @[] => Ok(reverse(acc)),
+    @[p, ...rest] =>
+      match (p.name) {
+        @Some(name) =>
+          convertLambdaParams(
+            st,
+            rest,
+            [makeLamVarParam(name, Some(p.annotation), p.span), ...acc]
+          ),
+        @None =>
+          match (p.annotation) {
+            @EVar(name, _) =>
+              convertLambdaParams(
+                st,
+                rest,
+                [makeLamVarParam(name, None, p.span), ...acc]
+              ),
+            _ =>
+              Err(
+                parseErr(
+                  st,
+                  "lambda parameters must be identifiers or patterns"
+                )
+              )
+          }
+      }
+  }
+
+mutual {
+  parseRecordPatternEntry: ParserState -> ParseRes(RecordPatEntry)
+  parseRecordPatternEntry <- st =>
+    let startTok = peek(st) in
+    if isPunct(st, "@") || isKw(st, "_") || patternLiteralOrRangeStart(st) then
+      let @Ok(@{ pat = value, st1 = state }) = parsePattern(st, False)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ field = value, st3 = state }) = parseRecordPatternFieldName(
+        st2
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          key = field,
+          pattern = pat,
+          span = spanBetween(startTok, st3.lastToken)
+        },
+        state = st3
+      })
+    else if tokIsIdent(startTok) && tokIsPunct(peek1(st), "@") then
+      let fallback = () =>
+        let @{ nameTok = token, st1 = state } = consume(st) in
+        let @Ok(@{ st2 = state }) = expectPunct(st1, "@")
+          else! @Err(e) => Err(e) in
+        let keyTok = peek(st2) in
+        if tokIsIdent(keyTok) then
+          let @{ st3 = state } = consume(st2) in
+          Ok({
+            value = {
+              key = keyTok.lexeme,
+              pattern = makeVarPat(nameTok.lexeme, tokenSpan(nameTok)),
+              span = spanBetween(startTok, keyTok)
+            },
+            state = st3
+          })
+        else
+          Err(parseErr(st2, "expected a key after '@'")) in
+      match (parseNamedPattern(st)) {
+        @Ok(@{ pat = value, st1 = state }) =>
+          if isPunct(st1, "=") then
+            let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+              else! @Err(e) => Err(e) in
+            let @Ok(
+              @{ field = value, st3 = state }
+            ) = parseRecordPatternFieldName(st2)
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = {
+                key = field,
+                pattern = pat,
+                span = spanBetween(startTok, st3.lastToken)
+              },
+              state = st3
+            })
+          else
+            fallback(),
+        @Err(_) => fallback()
+      }
+    else if tokIsIdent(startTok) && tokIsPunct(peek1(st), "=") then
+      let @{ patTok = token, st1 = state } = consume(st) in
+      let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ field = value, st3 = state }) = parseRecordPatternFieldName(
+        st2
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          key = field,
+          pattern = makeVarPat(patTok.lexeme, tokenSpan(patTok)),
+          span = spanBetween(startTok, st3.lastToken)
+        },
+        state = st3
+      })
+    else if tokIsIdent(startTok) then
+      let @{ st1 = state } = consume(st) in
+      Ok({
+        value = {
+          key = startTok.lexeme,
+          pattern = makeVarPat(startTok.lexeme, tokenSpan(startTok)),
+          span = tokenSpan(startTok)
+        },
+        state = st1
+      })
+    else
+      Err(
+        parseErr(
+          st,
+          "expected a record pattern entry, got " + show(startTok.lexeme)
+        )
+      )
+
+  parseRecordPatternLoop: (ParserState, List(RecordPatEntry)) ->
+    ParseRes(List(RecordPatEntry))
+  parseRecordPatternLoop <- (st, acc) =>
+    let @Ok(@{ entry = value, st1 = state }) = parseRecordPatternEntry(st)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [entry, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parseRecordPatternLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseRecordPattern: (ParserState, Bool) -> ParseRes(SurfacePattern)
+  parseRecordPattern <- (st, atP) =>
+    let @Ok(@{ startTok = value, st1 = state }) = if atP then
+      expectPunct(st, "@")
+    else
+      Ok({ value = peek(st), state = st })
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "{") else! @Err(e) => Err(e) in
+    let @Ok(@{ entries = value, st3 = state }) = if isPunct(st2, "}") then
+      okEmpty<RecordPatEntry>(st2)
+    else
+      parseRecordPatternLoop(st2, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st4 = state }) = expectPunct(st3, "}")
+      else! @Err(e) => Err(e) in
+    Ok({ value = PRecord(entries, spanBetween(startTok, endTok)), state = st4 })
+
+  parseCtorPatArgsLoop: (ParserState, List(SurfacePattern)) ->
+    ParseRes(List(SurfacePattern))
+  parseCtorPatArgsLoop <- (st, acc) =>
+    let @Ok(@{ pat = value, st1 = state }) = parsePattern(st, False)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [pat, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parseCtorPatArgsLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseCtorPatProofLoop: (ParserState, List(SurfacePattern)) ->
+    ParseRes(List(SurfacePattern))
+  parseCtorPatProofLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ pat = value, st1 = state }) = parsePattern(st, False)
+        else! @Err(e) => Err(e) in
+      let nextAcc = [pat, ...acc] in
+      if isPunct(st1, ",") then
+        let @{ st2 = state } = consume(st1) in
+        parseCtorPatProofLoop(st2, nextAcc)
+      else
+        Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseConstructorPattern: (ParserState, Bool) -> ParseRes(SurfacePattern)
+  parseConstructorPattern <- (st, atP) =>
+    let @Ok(@{ startTok = value, st1 = state }) = if atP then
+      expectPunct(st, "@")
+    else
+      Ok({ value = peek(st), state = st })
+      else! @Err(e) => Err(e) in
+    let nameTok = peek(st1) in
+    if !tokIsIdent(nameTok) then
+      Err(
+        parseErr(
+          st1,
+          "expected a constructor name, got " + show(nameTok.lexeme)
+        )
+      )
+    else
+      let @{ st2 = state } = consume(st1) in
+      let savedNested = st2.nestedCtorPat in
+      let stNested = { ...st2, nestedCtorPat = True } in
+      let @Ok(@{ args = value, st3 = state }) = if isPunct(stNested, "(") then
+        let @{ stOpen = state } = consume(stNested) in
+        if isPunct(stOpen, ")") then
+          Err(
+            parseErr(stOpen, "constructor pattern arguments must not be empty")
+          )
+        else
+          let @Ok(@{ parsed = value, stAfter = state }) = parseCtorPatArgsLoop(
+            stOpen,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ stClose = state }) = expectPunct(stAfter, ")")
+            else! @Err(e) => Err(e) in
+          Ok({ value = parsed, state = stClose })
+      else
+        okEmpty<SurfacePattern>(stNested)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ proofArgs = value, st4 = state }) = if isKw(st3, "proof") then
+        let @{ stP = state } = consume(st3) in
+        let @Ok(@{ stOpen = state }) = expectPunct(stP, "{")
+          else! @Err(e) => Err(e) in
+        if isPunct(stOpen, "}") then
+          Err(parseErr(stOpen, "constructor proof pattern must not be empty"))
+        else
+          let @Ok(@{ parsed = value, stAfter = state }) = parseCtorPatProofLoop(
+            stOpen,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ stClose = state }) = expectPunct(stAfter, "}")
+            else! @Err(e) => Err(e) in
+          Ok({ value = parsed, state = stClose })
+      else
+        okEmpty<SurfacePattern>(st3)
+        else! @Err(e) => Err(e) in
+      let stOut = { ...st4, nestedCtorPat = savedNested } in
+      Ok({
+        value = PCtor(
+          nameTok.lexeme,
+          args,
+          proofArgs,
+          spanBetween(startTok, stOut.lastToken)
+        ),
+        state = stOut
+      })
+
+  parseListPatternLoop: (ParserState, List(SurfacePattern)) ->
+    ParseRes({ elements: List(SurfacePattern), tail: Maybe(SurfacePattern) })
+  parseListPatternLoop <- (st, acc) =>
+    if isPunct(st, "]") then
+      Ok({ value = { elements = reverse(acc), tail = None }, state = st })
+    else if isPunct(st, "...") then
+      let @{ st1 = state } = consume(st) in
+      let @Ok(@{ tailPat = value, st2 = state }) = parsePattern(st1, False)
+        else! @Err(e) => Err(e) in
+      if isPunct(st2, ",") then
+        let @{ st3 = state } = consume(st2) in
+        if isPunct(st3, "]") then
+          Ok({
+            value = { elements = reverse(acc), tail = Some(tailPat) },
+            state = st3
+          })
+        else
+          Err(
+            parseErr(
+              st3,
+              "rest pattern '...tail' must be the last element of a list pattern"
+            )
+          )
+      else
+        Ok({
+          value = { elements = reverse(acc), tail = Some(tailPat) },
+          state = st2
+        })
+    else
+      let @Ok(@{ elem = value, st1 = state }) = parsePattern(st, False)
+        else! @Err(e) => Err(e) in
+      let nextAcc = [elem, ...acc] in
+      if isPunct(st1, ",") then
+        let @{ st2 = state } = consume(st1) in
+        if isPunct(st2, "]") then
+          Ok({
+            value = { elements = reverse(nextAcc), tail = None },
+            state = st2
+          })
+        else
+          parseListPatternLoop(st2, nextAcc)
+      else
+        Ok({
+          value = { elements = reverse(nextAcc), tail = None },
+          state = st1
+        })
+
+  parseListPattern: (ParserState, Bool) -> ParseRes(SurfacePattern)
+  parseListPattern <- (st, requireAt) =>
+    let @Ok(@{ startTok = value, st1 = state }) = if requireAt then
+      expectPunct(st, "@")
+    else
+      Ok({ value = peek(st), state = st })
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "[") else! @Err(e) => Err(e) in
+    let savedNested = st2.nestedCtorPat in
+    let stNested = { ...st2, nestedCtorPat = True } in
+    let @Ok(@{ body = value, st3 = state }) = parseListPatternLoop(stNested, [])
+      else! @Err(e) => Err(e) in
+    let stRestored = { ...st3, nestedCtorPat = savedNested } in
+    let @Ok(@{ endTok = value, st4 = state }) = expectPunct(stRestored, "]")
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = PList(body.elements, body.tail, spanBetween(startTok, endTok)),
+      state = st4
+    })
+
+  parseNamedPattern: ParserState -> ParseRes(SurfacePattern)
+  parseNamedPattern <- st =>
+    let @{ nameTok = token, st1 = state } = consume(st) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "@") else! @Err(e) => Err(e) in
+    let @Ok(@{ pat = value, st3 = state }) = if isPunct(st2, "(") then
+      let @{ stOpen = state } = consume(st2) in
+      let @Ok(@{ inner = value, stAfter = state }) = parsePattern(stOpen, False)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ stClose = state }) = expectPunct(stAfter, ")")
+        else! @Err(e) => Err(e) in
+      Ok({ value = inner, state = stClose })
+    else if isPunct(st2, "{") then
+      parseRecordPattern(st2, False)
+    else if isPunct(st2, "[") then
+      parseListPattern(st2, False)
+    else if patternLiteralOrRangeStart(st2) then
+      parsePatternLiteralOrRange(st2)
+    else
+      parseConstructorPattern(st2, False)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = PNamed(nameTok.lexeme, pat, spanBetween(nameTok, st3.lastToken)),
+      state = st3
+    })
+
+  parsePatternPrimary: (ParserState, Bool) -> ParseRes(SurfacePattern)
+  parsePatternPrimary <- (st, allowOpen) =>
+    let tok = peek(st) in
+    if isPunct(st, "@") then
+      let nextTok = peek1(st) in
+      if tokIsPunct(nextTok, "{") then
+        parseRecordPattern(st, True)
+      else if tokIsPunct(nextTok, "[") then
+        parseListPattern(st, True)
+      else if tokIsIdent(nextTok) then
+        parseConstructorPattern(st, True)
+      else if allowOpen then
+        let @{ atTok = token, st1 = state } = consume(st) in
+        Ok({ value = POpen(None, tokenSpan(atTok)), state = st1 })
+      else
+        Err(parseErr(st, "open pattern is only allowed in binding position"))
+    else if tokIsIdent(tok) && tokIsPunct(peek1(st), "@") then
+      if allowOpen && tokIsPunct(peek2(st), "=") then
+        let @{ nameTok = token, st1 = state } = consume(st) in
+        let @Ok(@{ st2 = state }) = expectPunct(st1, "@")
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = POpen(
+            Some(nameTok.lexeme),
+            spanBetween(nameTok, st2.lastToken)
+          ),
+          state = st2
+        })
+      else
+        parseNamedPattern(st)
+    else if patternLiteralOrRangeStart(st) then
+      parsePatternLiteralOrRange(st)
+    else if isPunct(st, "(") then
+      let @{ st1 = state } = consume(st) in
+      let @Ok(@{ inner = value, st2 = state }) = parsePattern(st1, False)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st3 = state }) = expectPunct(st2, ")")
+        else! @Err(e) => Err(e) in
+      Ok({ value = inner, state = st3 })
+    else if isKw(st, "_") then
+      let @{ st1 = state } = consume(st) in
+      Ok({ value = PWild(tokenSpan(tok)), state = st1 })
+    else if tokIsIdent(tok) then
+      let nextTok = peek1(st) in
+      let isNestedCtorCall = st.nestedCtorPat
+        && (tokIsPunct(nextTok, "(")
+          || startsWithUpper(tok.lexeme) && tokIsKeyword(nextTok, "proof")) in
+      if isNestedCtorCall then
+        parseConstructorPattern(st, False)
+      else
+        let @{ st1 = state } = consume(st) in
+        if st.nestedCtorPat && startsWithUpper(tok.lexeme) then
+          Ok({ value = PCtor(tok.lexeme, [], [], tokenSpan(tok)), state = st1 })
+        else
+          Ok({ value = PVar(tok.lexeme, tokenSpan(tok)), state = st1 })
+    else
+      Err(parseErr(st, "expected a pattern, got " + show(tok.lexeme)))
+
+  parsePatternOrLoop: (ParserState, List(SurfacePattern)) ->
+    ParseRes(List(SurfacePattern))
+  parsePatternOrLoop <- (st, acc) =>
+    if isPunct(st, "|") then
+      let @{ st1 = state } = consume(st) in
+      let @Ok(@{ alt = value, st2 = state }) = parsePatternPrimary(st1, False)
+        else! @Err(e) => Err(e) in
+      parsePatternOrLoop(st2, [alt, ...acc])
+    else
+      Ok({ value = reverse(acc), state = st })
+
+  parsePattern: (ParserState, Bool) -> ParseRes(SurfacePattern)
+  parsePattern <- (st, allowOpen) =>
+    let startTok = peek(st) in
+    let @Ok(@{ first = value, st1 = state }) = parsePatternPrimary(
+      st,
+      allowOpen
+    )
+      else! @Err(e) => Err(e) in
+    if isPunct(st1, "|") then
+      let @Ok(@{ alts = value, st2 = state }) = parsePatternOrLoop(st1, [first])
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = POr(alts, spanBetween(startTok, st2.lastToken)),
+        state = st2
+      })
+    else
+      Ok({ value = first, state = st1 })
+
+  parsePatternWithAnn: (ParserState, Bool) ->
+    ParseRes({ pattern: SurfacePattern, annotation: Maybe(SurfaceExpr) })
+  parsePatternWithAnn <- (st, allowOpen) =>
+    let @Ok(@{ pat = value, st1 = state }) = parsePattern(st, allowOpen)
+      else! @Err(e) => Err(e) in
+    if isPunct(st1, ":") then
+      let @{ st2 = state } = consume(st1) in
+      let @Ok(@{ ann = value, st3 = state }) = parseExpression(st2, 0)
+        else! @Err(e) => Err(e) in
+      Ok({ value = { pattern = pat, annotation = Some(ann) }, state = st3 })
+    else
+      Ok({ value = { pattern = pat, annotation = None }, state = st1 })
+
+  parsePatternParameter: (ParserState, Bool) -> ParseRes(PatParam)
+  parsePatternParameter <- (st, allowOpen) =>
+    let startTok = peek(st) in
+    let @Ok(@{ parsed = value, st1 = state }) = parsePatternWithAnn(
+      st,
+      allowOpen
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = {
+        pattern = parsed.pattern,
+        annotation = parsed.annotation,
+        span = spanBetween(startTok, st1.lastToken)
+      },
+      state = st1
+    })
+
+  parsePatternParamListLoop: (ParserState, Bool, List(PatParam)) ->
+    ParseRes(List(PatParam))
+  parsePatternParamListLoop <- (st, allowOpen, acc) =>
+    let @Ok(@{ param = value, st1 = state }) = parsePatternParameter(
+      st,
+      allowOpen
+    )
+      else! @Err(e) => Err(e) in
+    let nextAcc = [param, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parsePatternParamListLoop(st2, allowOpen, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parsePatternParameterList: (ParserState, Bool) -> ParseRes(List(PatParam))
+  parsePatternParameterList <- (st, allowOpen) =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "(") else! @Err(e) => Err(e) in
+    let @Ok(@{ params = value, st2 = state }) = if isPunct(st1, ")") then
+      okEmpty<PatParam>(st1)
+    else
+      parsePatternParamListLoop(st1, allowOpen, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st3 = state }) = expectPunct(st2, ")") else! @Err(e) => Err(e) in
+    Ok({ value = params, state = st3 })
+
+  parseGroupedExpression: ParserState -> ParseRes(SurfaceExpr)
+  parseGroupedExpression <- st =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "(") else! @Err(e) => Err(e) in
+    let savedDisallow = st1.disallowBranches in
+    let @Ok(@{ expr = value, st2 = state }) = parseExpression(
+      { ...st1, disallowBranches = False },
+      0
+    )
+      else! @Err(e) => Err(e) in
+    let stRestored = { ...st2, disallowBranches = savedDisallow } in
+    let @Ok(@{ st3 = state }) = expectPunct(stRestored, ")")
+      else! @Err(e) => Err(e) in
+    Ok({ value = expr, state = st3 })
+
+  parseLambdaFromParameters: (
+    ParserState,
+    List(PatParam),
+    Token,
+    List(PatParam),
+    List(SurfaceExpr),
+    Maybe(SurfaceExpr)
+  ) -> ParseRes(SurfaceExpr)
+  parseLambdaFromParameters <- (
+    st,
+    params,
+    startTok,
+    implParams,
+    implConstraints,
+    resultAnn
+  ) =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "=>") else! @Err(e) => Err(e) in
+    let @Ok(@{ body = value, st2 = state }) = parseExpression(st1, bpLambda)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ELam(
+        implParams,
+        implConstraints,
+        params,
+        resultAnn,
+        body,
+        False,
+        spanBetween(startTok, st2.lastToken)
+      ),
+      state = st2
+    })
+
+  parseArrowFormAfterParameters: (
+    ParserState,
+    List(PatParam),
+    Token,
+    List(PatParam),
+    List(SurfaceExpr)
+  ) -> Maybe(ParseRes(SurfaceExpr))
+  parseArrowFormAfterParameters <- (
+    st,
+    params,
+    startTok,
+    implParams,
+    implConstraints
+  ) =>
+    if isPunct(st, "=>") then
+      Some(
+        parseLambdaFromParameters(
+          st,
+          params,
+          startTok,
+          implParams,
+          implConstraints,
+          None
+        )
+      )
+    else if isPunct(st, "->") then
+      let @{ st1 = state } = consume(st) in
+      match (parseExpression(st1, bpFnType)) {
+        @Err(e) => Some(Err(e)),
+        @Ok(@{ result = value, st2 = state }) =>
+          if isPunct(st2, "=>") then
+            Some(
+              parseLambdaFromParameters(
+                st2,
+                params,
+                startTok,
+                implParams,
+                implConstraints,
+                Some(result)
+              )
+            )
+          else
+            match (convertFnTypeParams(st2, params, [])) {
+              @Err(e) => Some(Err(e)),
+              @Ok(surfaceParams) =>
+                Some(
+                  Ok({
+                    value = EFnType(
+                      implParams,
+                      implConstraints,
+                      surfaceParams,
+                      result,
+                      spanBetween(startTok, st2.lastToken)
+                    ),
+                    state = st2
+                  })
+                )
+            }
+      }
+    else
+      None
+
+  parseFunctionTypeParameter: ParserState -> ParseRes(Param)
+  parseFunctionTypeParameter <- st =>
+    let startTok = peek(st) in
+    if tokIsIdent(startTok) && tokIsPunct(peek1(st), ":") then
+      let @{ nameTok = token, st1 = state } = consume(st) in
+      let @Ok(@{ st2 = state }) = expectPunct(st1, ":")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ ann = value, st3 = state }) = parseExpression(st2, 0)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          name = Some(nameTok.lexeme),
+          annotation = ann,
+          span = spanBetween(startTok, st3.lastToken)
+        },
+        state = st3
+      })
+    else
+      let @Ok(@{ ann = value, st1 = state }) = parseExpression(st, 0)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          name = None,
+          annotation = ann,
+          span = spanBetween(startTok, st1.lastToken)
+        },
+        state = st1
+      })
+
+  parseFnTypeParamListLoop: (ParserState, List(Param)) -> ParseRes(List(Param))
+  parseFnTypeParamListLoop <- (st, acc) =>
+    let @Ok(@{ param = value, st1 = state }) = parseFunctionTypeParameter(st)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [param, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parseFnTypeParamListLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseFunctionTypeParameterList: ParserState -> ParseRes(List(Param))
+  parseFunctionTypeParameterList <- st =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "(") else! @Err(e) => Err(e) in
+    let @Ok(@{ params = value, st2 = state }) = if isPunct(st1, ")") then
+      okEmpty<Param>(st1)
+    else
+      parseFnTypeParamListLoop(st1, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st3 = state }) = expectPunct(st2, ")") else! @Err(e) => Err(e) in
+    Ok({ value = params, state = st3 })
+
+  tryParseStrictFunctionType: (ParserState, Token) ->
+    Maybe({ value: SurfaceExpr, state: ParserState })
+  tryParseStrictFunctionType <- (st, startTok) =>
+    match (parseFunctionTypeParameterList(st)) {
+      @Err(_) => None,
+      @Ok(@{ params = value, st1 = state }) =>
+        if isPunct(st1, "->") then
+          let @{ st2 = state } = consume(st1) in
+          match (parseExpression(st2, bpFnType)) {
+            @Err(_) => None,
+            @Ok(@{ result = value, st3 = state }) =>
+              Some({
+                value = EFnType(
+                  [],
+                  [],
+                  params,
+                  result,
+                  spanBetween(startTok, st3.lastToken)
+                ),
+                state = st3
+              })
+          }
+        else
+          None
+    }
+
+  parseParenthesizedExpressionOrLambda: ParserState -> ParseRes(SurfaceExpr)
+  parseParenthesizedExpressionOrLambda <- st =>
+    let startTok = peek(st) in
+    match (parsePatternParameterList(st, False)) {
+      @Ok(@{ params = value, st1 = state }) =>
+        match (parseArrowFormAfterParameters(st1, params, startTok, [], [])) {
+          @Some(res) => res,
+          @None => parseGroupedExpression(st)
+        },
+      @Err(_) =>
+        match (tryParseStrictFunctionType(st, startTok)) {
+          @Some(res) => Ok(res),
+          @None => parseGroupedExpression(st)
+        }
+    }
+
+  parseImplicitParamsLoop: (ParserState, List(PatParam)) ->
+    ParseRes(List(PatParam))
+  parseImplicitParamsLoop <- (st, acc) =>
+    let @Ok(@{ param = value, st1 = state }) = parsePatternParameter(st, False)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [param, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parseImplicitParamsLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseConstraintsLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseConstraintsLoop <- (st, acc) =>
+    let @Ok(@{ c = value, st1 = state }) = parseExpression(st, 0)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [c, ...acc] in
+    if isPunct(st1, "&") then
+      let @{ st2 = state } = consume(st1) in
+      parseConstraintsLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseImplicitList: ParserState ->
+    ParseRes({ params: List(PatParam), constraints: List(SurfaceExpr) })
+  parseImplicitList <- st =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "<") else! @Err(e) => Err(e) in
+    let savedGt = st1.gtTermDepth in
+    let stIn = { ...st1, gtTermDepth = savedGt + 1 } in
+    if isPunct(stIn, ">") then
+      Err(parseErr(stIn, "implicit parameter list must not be empty"))
+    else
+      let @Ok(@{ params = value, st2 = state }) = parseImplicitParamsLoop(
+        stIn,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ constraints = value, st3 = state }) = if isPunct(st2, "|") then
+        let @{ stBar = state } = consume(st2) in
+        parseConstraintsLoop(stBar, [])
+      else
+        okEmpty<SurfaceExpr>(st2)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st4 = state }) = expectPunct(st3, ">")
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = { params = params, constraints = constraints },
+        state = { ...st4, gtTermDepth = savedGt }
+      })
+
+  parseFunctionHeading: ParserState -> ParseRes(SurfaceExpr)
+  parseFunctionHeading <- st =>
+    let startTok = peek(st) in
+    let @Ok(@{ imp = value, st1 = state }) = parseImplicitList(st)
+      else! @Err(e) => Err(e) in
+    if !isPunct(st1, "(") then
+      Err(parseErr(st1, "expected '(' after implicit parameters"))
+    else
+      match (parsePatternParameterList(st1, False)) {
+        @Ok(@{ patParams = value, st2 = state }) =>
+          match (
+            parseArrowFormAfterParameters(
+              st2,
+              patParams,
+              startTok,
+              imp.params,
+              imp.constraints
+            )
+          ) {
+            @Some(res) => res,
+            @None =>
+              Err(
+                parseErr(st2, "implicit function heading requires '=>' or '->'")
+              )
+          },
+        @Err(_) =>
+          let fnTypeTry: ParseRes(
+            SurfaceExpr
+          ) = match (parseFunctionTypeParameterList(st1)) {
+            @Err(e) => Err(e),
+            @Ok(@{ surfParams = value, st2 = state }) =>
+              let @Ok(@{ st3 = state }) = expectPunct(st2, "->")
+                else! @Err(e) => Err(e) in
+              let @Ok(@{ result = value, st4 = state }) = parseExpression(
+                st3,
+                bpFnType
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = EFnType(
+                  imp.params,
+                  imp.constraints,
+                  surfParams,
+                  result,
+                  spanBetween(startTok, st4.lastToken)
+                ),
+                state = st4
+              })
+          } in
+          match (fnTypeTry) {
+            @Ok(res) => Ok(res),
+            @Err(_) =>
+              let @Ok(@{ body = value, st2 = state }) = parseGroupedExpression(
+                st1
+              )
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = ELam(
+                  imp.params,
+                  imp.constraints,
+                  [],
+                  None,
+                  body,
+                  True,
+                  spanBetween(startTok, st2.lastToken)
+                ),
+                state = st2
+              })
+          }
+      }
+
+  parseBranches: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseBranches <- (st, left, startTok) =>
+    let @Ok(leftBranches) = match (left) {
+      @ELam(_, _, _, _, _, _, _) => Ok([left]),
+      @EBranches(bs, _, _) => Ok(bs),
+      _ => Err(parseErr(st, "branches must start with a lambda"))
+    }
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st1 = state }) = expectPunct(st, "<|") else! @Err(e) => Err(e) in
+    let @Ok(@{ right = value, st2 = state }) = parseExpression(st1, bpBranches)
+      else! @Err(e) => Err(e) in
+    match (right) {
+      @ELam(_, _, _, _, _, _, _) =>
+        Ok({
+          value = EBranches(
+            appendList<SurfaceExpr>(leftBranches, [right]),
+            False,
+            spanBetween(startTok, st2.lastToken)
+          ),
+          state = st2
+        }),
+      @EBranches(bs, _, _) =>
+        Ok({
+          value = EBranches(
+            appendList<SurfaceExpr>(leftBranches, bs),
+            False,
+            spanBetween(startTok, st2.lastToken)
+          ),
+          state = st2
+        }),
+      _ => Err(parseErr(st2, "each branch must be a lambda"))
+    }
+
+  parseImplicitArgsLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseImplicitArgsLoop <- (st, acc) =>
+    let @Ok(@{ arg = value, st1 = state }) = parseExpression(st, 0)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [arg, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parseImplicitArgsLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  tryParseImplicitApplication: (ParserState, SurfaceExpr, Token) ->
+    Maybe({ value: SurfaceExpr, state: ParserState })
+  tryParseImplicitApplication <- (st, left, startTok) =>
+    match (expectPunct(st, "<")) {
+      @Err(_) => None,
+      @Ok(@{ st1 = state }) =>
+        if isPunct(st1, ">") then
+          None
+        else
+          let savedGt = st1.gtTermDepth in
+          let stIn = { ...st1, gtTermDepth = savedGt + 1 } in
+          match (parseImplicitArgsLoop(stIn, [])) {
+            @Err(_) => None,
+            @Ok(@{ args = value, st2 = state }) =>
+              match (expectPunct(st2, ">")) {
+                @Err(_) => None,
+                @Ok(@{ endTok = value, st3 = state }) =>
+                  let stOut = { ...st3, gtTermDepth = savedGt } in
+                  if isPunct(stOut, "(") then
+                    Some({
+                      value = EImplicitApp(
+                        left,
+                        args,
+                        spanBetween(startTok, endTok)
+                      ),
+                      state = stOut
+                    })
+                  else
+                    None
+              }
+          }
+    }
+
+  parseAppArgsLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseAppArgsLoop <- (st, acc) =>
+    let @Ok(@{ arg = value, st1 = state }) = parseExpression(st, 0)
+      else! @Err(e) => Err(e) in
+    let nextAcc = [arg, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      parseAppArgsLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseApplication: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseApplication <- (st, left, startTok) =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "(") else! @Err(e) => Err(e) in
+    let savedDisallow = st1.disallowBranches in
+    let stIn = { ...st1, disallowBranches = False } in
+    let @Ok(@{ args = value, st2 = state }) = if isPunct(stIn, ")") then
+      okEmpty<SurfaceExpr>(stIn)
+    else
+      parseAppArgsLoop(stIn, [])
+      else! @Err(e) => Err(e) in
+    let stRestored = { ...st2, disallowBranches = savedDisallow } in
+    let @Ok(@{ endTok = value, st3 = state }) = expectPunct(stRestored, ")")
+      else! @Err(e) => Err(e) in
+    Ok({ value = EApp(left, args, spanBetween(startTok, endTok)), state = st3 })
+
+  parseFunctionArrow: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseFunctionArrow <- (st, left, startTok) =>
+    let param = {
+      name = None,
+      annotation = left,
+      span = spanBetween(startTok, st.lastToken)
+    } in
+    let @Ok(@{ st1 = state }) = expectPunct(st, "->") else! @Err(e) => Err(e) in
+    let @Ok(@{ result = value, st2 = state }) = parseExpression(st1, bpFnType)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EFnType(
+        [],
+        [],
+        [param],
+        result,
+        spanBetween(startTok, st2.lastToken)
+      ),
+      state = st2
+    })
+
+  parseLambda: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseLambda <- (st, left, startTok) =>
+    match (left) {
+      @EVar(name, vSpan) =>
+        parseLambdaFromParameters(
+          st,
+          [makeLamVarParam(name, None, vSpan)],
+          startTok,
+          [],
+          [],
+          None
+        ),
+      @EFnType(implParams, implConstraints, fnParams, result, _) =>
+        let @Ok(patParams) = convertLambdaParams(st, fnParams, [])
+          else! @Err(e) => Err(e) in
+        parseLambdaFromParameters(
+          st,
+          patParams,
+          startTok,
+          implParams,
+          implConstraints,
+          Some(result)
+        ),
+      _ => Err(parseErr(st, "invalid lambda parameter list"))
+    }
+
+  parseSection: ParserState -> ParseRes(SurfaceExpr)
+  parseSection <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectPunct(st, "`")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ body = value, st2 = state }) = parseExpression(st1, 0)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st3 = state }) = expectPunct(st2, "`")
+      else! @Err(e) => Err(e) in
+    Ok({ value = ESection(body, spanBetween(startTok, endTok)), state = st3 })
+
+  parseCtorPayloadLoop: (
+    ParserState,
+    List(SurfaceExpr),
+    List(Maybe(String)),
+    List(Maybe(Span))
+  ) -> ParseRes({
+      types: List(SurfaceExpr),
+      names: List(Maybe(String)),
+      nameSpans: List(Maybe(Span))
+    })
+  parseCtorPayloadLoop <- (st, typesAcc, namesAcc, spansAcc) =>
+    if isPunct(st, ")") then
+      Ok({
+        value = {
+          types = reverse(typesAcc),
+          names = reverse(namesAcc),
+          nameSpans = reverse(spansAcc)
+        },
+        state = st
+      })
+    else
+      let tok = peek(st) in
+      let @Ok(@{ pType = value, pName, pSpan, st1 = state }) = if tokIsIdent(
+        tok
+      )
+        && !isKeyword(tok.lexeme)
+        && tokIsPunct(peek1(st), ":") then
+        let @{ paramTok = token, stA = state } = consume(st) in
+        let @Ok(@{ stB = state }) = expectPunct(stA, ":")
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ ty = value, stC = state }) = parseExpression(stB, 0)
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = ty,
+          pName = Some(paramTok.lexeme),
+          pSpan = Some(tokenSpan(paramTok)),
+          state = stC
+        })
+      else
+        let @Ok(@{ ty = value, stC = state }) = parseExpression(st, 0)
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = ty,
+          pName = None as Maybe(String),
+          pSpan = None as Maybe(Span),
+          state = stC
+        })
+        else! @Err(e) => Err(e) in
+      let nextTypes = [pType, ...typesAcc] in
+      let nextNames = [pName, ...namesAcc] in
+      let nextSpans = [pSpan, ...spansAcc] in
+      if isPunct(st1, ",") then
+        let @{ st2 = state } = consume(st1) in
+        parseCtorPayloadLoop(st2, nextTypes, nextNames, nextSpans)
+      else
+        Ok({
+          value = {
+            types = reverse(nextTypes),
+            names = reverse(nextNames),
+            nameSpans = reverse(nextSpans)
+          },
+          state = st1
+        })
+
+  parseCtorProofLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseCtorProofLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ p = value, st1 = state }) = parseExpression(st, 0)
+        else! @Err(e) => Err(e) in
+      if isPunct(st1, "=") then
+        Err(
+          parseErr(
+            st1,
+            "constructor proof declaration cannot have an explicit proof term"
+          )
+        )
+      else
+        let nextAcc = [p, ...acc] in
+        if isPunct(st1, ",") then
+          let @{ st2 = state } = consume(st1) in
+          parseCtorProofLoop(st2, nextAcc)
+        else
+          Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseConstructor: ParserState -> ParseRes(CtorDecl)
+  parseConstructor <- st =>
+    let startTok = peek(st) in
+    let @{ unique, st1 } = if isKw(st, "newtype") then
+      let @{ next = state } = consume(st) in
+      { unique = True, st1 = next }
+    else
+      { unique = False, st1 = st } in
+    let nameTok = peek(st1) in
+    if !tokIsIdent(nameTok) then
+      Err(
+        parseErr(
+          st1,
+          "expected a constructor name, got " + show(nameTok.lexeme)
+        )
+      )
+    else if isKw(st1, "newtype") then
+      Err(parseErr(st1, "expected a constructor name after 'newtype'"))
+    else
+      let @{ st2 = state } = consume(st1) in
+      let @Ok(@{ payload = value, st3 = state }) = if isPunct(st2, "(") then
+        let @{ stOpen = state } = consume(st2) in
+        if isPunct(stOpen, ")") then
+          Err(parseErr(stOpen, "payload of the constructor must not be empty"))
+        else
+          let @Ok(@{ parsed = value, stAfter = state }) = parseCtorPayloadLoop(
+            stOpen,
+            [],
+            [],
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ stClose = state }) = expectPunct(stAfter, ")")
+            else! @Err(e) => Err(e) in
+          Ok({ value = parsed, state = stClose })
+      else
+        Ok({
+          value = {
+            types = [] as List(SurfaceExpr),
+            names = [] as List(Maybe(String)),
+            nameSpans = [] as List(Maybe(Span))
+          },
+          state = st2
+        })
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ proofs = value, st4 = state }) = if isKw(st3, "proof") then
+        let @{ stP = state } = consume(st3) in
+        let @Ok(@{ stOpen = state }) = expectPunct(stP, "{")
+          else! @Err(e) => Err(e) in
+        if isPunct(stOpen, "}") then
+          Err(parseErr(stOpen, "constructor proof block must not be empty"))
+        else
+          let @Ok(@{ parsed = value, stAfter = state }) = parseCtorProofLoop(
+            stOpen,
+            []
+          )
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ stClose = state }) = expectPunct(stAfter, "}")
+            else! @Err(e) => Err(e) in
+          Ok({ value = parsed, state = stClose })
+      else
+        okEmpty<SurfaceExpr>(st3)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = {
+          name = nameTok.lexeme,
+          payloadTypes = payload.types,
+          payloadNames = payload.names,
+          payloadNameSpans = payload.nameSpans,
+          proofTypes = proofs,
+          unique = unique,
+          span = spanBetween(startTok, st4.lastToken)
+        },
+        state = st4
+      })
+
+  parseChoiceCtorsLoop: (ParserState, List(CtorDecl)) ->
+    ParseRes(List(CtorDecl))
+  parseChoiceCtorsLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ ctor = value, st1 = state }) = parseConstructor(st)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseChoiceCtorsLoop(st2, [ctor, ...acc])
+
+  parseChoice: ParserState -> ParseRes(SurfaceExpr)
+  parseChoice <- st =>
+    let @{ startTok = token, st1 = state } = consume(st) in
+    let savedGt = st1.gtTermDepth in
+    let stIn = { ...st1, gtTermDepth = decGtDepth(savedGt) } in
+    let @Ok(@{ st2 = state }) = expectPunct(stIn, "{")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ ctors = value, st3 = state }) = parseChoiceCtorsLoop(st2, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st4 = state }) = expectPunct(st3, "}")
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EChoice(ctors, spanBetween(startTok, endTok)),
+      state = { ...st4, gtTermDepth = savedGt }
+    })
+
+  parseRecordUpdateLoop: (ParserState, List(SurfaceItem), List(String)) ->
+    ParseRes(List(SurfaceItem))
+  parseRecordUpdateLoop <- (st, acc, seen) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else if isPunct(st, "...") then
+      Err(
+        parseErr(st, "record spread supports only one leading '...base' entry")
+      )
+    else
+      let @Ok(@{ item = value, st1 = state }) = parseItem(st, False)
+        else! @Err(e) => Err(e) in
+      match (item) {
+        @ItemBinding(name, ann, _, rec, _) =>
+          if rec then
+            Err(parseErr(st1, "record spread update entries cannot use '<-'"))
+          else
+            match (ann) {
+              @Some(_) =>
+                Err(
+                  parseErr(
+                    st1,
+                    "record spread update entries cannot have type annotations"
+                  )
+                ),
+              @None =>
+                if listContainsStr(seen, name) then
+                  Err(
+                    parseErr(st1, "duplicate record update field " + show(name))
+                  )
+                else
+                  let st2 = if isPunct(st1, ",") then
+                    consume(st1).state
+                  else
+                    st1 in
+                  parseRecordUpdateLoop(st2, [item, ...acc], [name, ...seen])
+            },
+        _ =>
+          Err(
+            parseErr(
+              st1,
+              "record spread update entries must be 'key = value' bindings"
+            )
+          )
+      }
+
+  parseCombinationItemsLoop: (ParserState, List(SurfaceItem)) ->
+    ParseRes(List(SurfaceItem))
+  parseCombinationItemsLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else if isPunct(st, "...") then
+      Err(
+        parseErr(
+          st,
+          "record spread '...base' must appear first in a record literal"
+        )
+      )
+    else
+      let @Ok(@{ item = value, st1 = state }) = parseItem(st, False)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseCombinationItemsLoop(st2, [item, ...acc])
+
+  parseCombination: ParserState -> ParseRes(SurfaceExpr)
+  parseCombination <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectPunct(st, "{")
+      else! @Err(e) => Err(e) in
+    let savedDisallow = st1.disallowBranches in
+    let savedGt = st1.gtTermDepth in
+    let stIn = {
+      ...st1,
+      disallowBranches = False,
+      gtTermDepth = decGtDepth(savedGt)
+    } in
+    if isPunct(stIn, "...") then
+      let @{ stSpread = state } = consume(stIn) in
+      let @Ok(@{ base = value, st2 = state }) = parseExpression(stSpread, 0)
+        else! @Err(e) => Err(e) in
+      let st3 = if isPunct(st2, ",") then consume(st2).state else st2 in
+      let @Ok(@{ updates = value, st4 = state }) = parseRecordUpdateLoop(
+        st3,
+        [],
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ endTok = value, st5 = state }) = expectPunct(st4, "}")
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = ERecordUpdate(base, updates, spanBetween(startTok, endTok)),
+        state = {
+          ...st5,
+          disallowBranches = savedDisallow,
+          gtTermDepth = savedGt
+        }
+      })
+    else
+      let @Ok(@{ items = value, st2 = state }) = parseCombinationItemsLoop(
+        stIn,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ endTok = value, st3 = state }) = expectPunct(st2, "}")
+        else! @Err(e) => Err(e) in
+      let node = match (items) {
+        @[] => ECombination([], spanBetween(startTok, endTok)),
+        _ =>
+          if isAllSignatures(items) then
+            ECombinationType(items, spanBetween(startTok, endTok))
+          else
+            ECombination(items, spanBetween(startTok, endTok))
+      } in
+      Ok({
+        value = node,
+        state = {
+          ...st3,
+          disallowBranches = savedDisallow,
+          gtTermDepth = savedGt
+        }
+      })
+
+  parseNewtype: ParserState -> ParseRes(SurfaceExpr)
+  parseNewtype <- st =>
+    let @{ startTok = token, st1 = state } = consume(st) in
+    let @Ok(@{ inner = value, st2 = state }) = parseExpression(st1, bpPostfix)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ENewtype(inner, spanBetween(startTok, st2.lastToken)),
+      state = st2
+    })
+
+  parseTotal: ParserState -> ParseRes(SurfaceExpr)
+  parseTotal <- st =>
+    let @{ startTok = token, st1 = state } = consume(st) in
+    let @Ok(@{ inner = value, st2 = state }) = parseExpression(st1, bpPostfix)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ETotal(inner, spanBetween(startTok, st2.lastToken)),
+      state = st2
+    })
+
+  parseAs: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseAs <- (st, left, startTok) =>
+    let @{ st1 = state } = consume(st) in
+    let @Ok(@{ ty = value, st2 = state }) = parseExpression(st1, bpAs + 1)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EAs(left, ty, spanBetween(startTok, st2.lastToken)),
+      state = st2
+    })
+
+  parseProjection: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseProjection <- (st, left, startTok) =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, ".") else! @Err(e) => Err(e) in
+    let keyTok = peek(st1) in
+    if tokIsIdent(keyTok) then
+      let @{ st2 = state } = consume(st1) in
+      Ok({
+        value = EProjection(
+          left,
+          keyTok.lexeme,
+          tokenSpan(keyTok),
+          spanBetween(startTok, keyTok)
+        ),
+        state = st2
+      })
+    else
+      Err(parseErr(st1, "expected a key after '.', got " + show(keyTok.lexeme)))
+
+  parseSequenceLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes({ elements: List(SurfaceExpr), tail: Maybe(SurfaceExpr) })
+  parseSequenceLoop <- (st, acc) =>
+    if isPunct(st, "]") then
+      Ok({ value = { elements = reverse(acc), tail = None }, state = st })
+    else if isPunct(st, "...") then
+      let @{ st1 = state } = consume(st) in
+      let @Ok(@{ tailExpr = value, st2 = state }) = parseExpression(st1, 0)
+        else! @Err(e) => Err(e) in
+      if isPunct(st2, ",") then
+        let @{ st3 = state } = consume(st2) in
+        if isPunct(st3, "]") then
+          Ok({
+            value = { elements = reverse(acc), tail = Some(tailExpr) },
+            state = st3
+          })
+        else
+          Err(
+            parseErr(
+              st3,
+              "spread element '...tail' must be the last element of a sequence"
+            )
+          )
+      else
+        Ok({
+          value = { elements = reverse(acc), tail = Some(tailExpr) },
+          state = st2
+        })
+    else
+      let @Ok(@{ elem = value, st1 = state }) = parseExpression(st, 0)
+        else! @Err(e) => Err(e) in
+      let nextAcc = [elem, ...acc] in
+      if isPunct(st1, ",") then
+        let @{ st2 = state } = consume(st1) in
+        if isPunct(st2, "]") then
+          Ok({
+            value = { elements = reverse(nextAcc), tail = None },
+            state = st2
+          })
+        else
+          parseSequenceLoop(st2, nextAcc)
+      else
+        Ok({
+          value = { elements = reverse(nextAcc), tail = None },
+          state = st1
+        })
+
+  parseSequence: ParserState -> ParseRes(SurfaceExpr)
+  parseSequence <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectPunct(st, "[")
+      else! @Err(e) => Err(e) in
+    let savedDisallow = st1.disallowBranches in
+    let savedGt = st1.gtTermDepth in
+    let stIn = {
+      ...st1,
+      disallowBranches = False,
+      gtTermDepth = decGtDepth(savedGt)
+    } in
+    let @Ok(@{ body = value, st2 = state }) = parseSequenceLoop(stIn, [])
+      else! @Err(e) => Err(e) in
+    let stRestored = {
+      ...st2,
+      disallowBranches = savedDisallow,
+      gtTermDepth = savedGt
+    } in
+    let @Ok(@{ endTok = value, st3 = state }) = expectPunct(stRestored, "]")
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ESequence(
+        body.elements,
+        body.tail,
+        spanBetween(startTok, endTok)
+      ),
+      state = st3
+    })
+
+  parseMutualItemsLoop: (ParserState, List(SurfaceItem)) ->
+    ParseRes(List(SurfaceItem))
+  parseMutualItemsLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else if isKw(st, "proof") then
+      Err(
+        parseErr(
+          st,
+          "proof blocks are not allowed inside mutual blocks; place proof after the mutual block"
+        )
+      )
+    else
+      let @Ok(@{ item = value, st1 = state }) = if isKw(st, "impl") then
+        parseInstanceBinding(st)
+      else
+        parseItem(st, False)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseMutualItemsLoop(st2, [item, ...acc])
+
+  parseMutualItems: ParserState ->
+    ParseRes({ items: List(SurfaceItem), span: Span })
+  parseMutualItems <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "mutual")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "{") else! @Err(e) => Err(e) in
+    let @Ok(@{ items = value, st3 = state }) = parseMutualItemsLoop(st2, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st4 = state }) = expectPunct(st3, "}")
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = { items = items, span = spanBetween(startTok, endTok) },
+      state = st4
+    })
+
+  parseInterfaceHeading: ParserState ->
+    ParseRes({ params: List(Param), constraints: List(SurfaceExpr) })
+  parseInterfaceHeading <- st =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "(") else! @Err(e) => Err(e) in
+    let @Ok(@{ params = value, st2 = state }) = if isPunct(st1, ")")
+      || isPunct(st1, "|") then
+      okEmpty<Param>(st1)
+    else
+      parseFnTypeParamListLoop(st1, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ constraints = value, st3 = state }) = if isPunct(st2, "|") then
+      let @{ stBar = state } = consume(st2) in
+      parseConstraintsLoop(stBar, [])
+    else
+      okEmpty<SurfaceExpr>(st2)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st4 = state }) = expectPunct(st3, ")") else! @Err(e) => Err(e) in
+    Ok({ value = { params = params, constraints = constraints }, state = st4 })
+
+  parseInterface: ParserState -> ParseRes(SurfaceExpr)
+  parseInterface <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "interface")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ head = value, st2 = state }) = parseInterfaceHeading(st1)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st3 = state }) = expectPunct(st2, "=>")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ body = value, st4 = state }) = parseCombination(st3)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EInterface(
+        head.params,
+        head.constraints,
+        body,
+        spanBetween(startTok, st4.lastToken)
+      ),
+      state = st4
+    })
+
+  parseLet: ParserState -> ParseRes(SurfaceExpr)
+  parseLet <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "let")
+      else! @Err(e) => Err(e) in
+    let @{ threaded, st2 } = if isPunct(st1, "!")
+      && tokenImmediatelyFollows(startTok, peek(st1)) then
+      { threaded = True, st2 = consume(st1).state }
+    else
+      { threaded = False, st2 = st1 } in
+    let @Ok(@{ patAnn = value, st3 = state }) = parsePatternWithAnn(st2, True)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st4 = state }) = expectPunct(st3, "=") else! @Err(e) => Err(e) in
+    let savedDisallow = st4.disallowBranches in
+    let @Ok(@{ valExpr = value, st5Raw = state }) = parseExpression(
+      { ...st4, disallowBranches = False },
+      0
+    )
+      else! @Err(e) => Err(e) in
+    let st5 = { ...st5Raw, disallowBranches = savedDisallow } in
+    let @Ok(@{ elseBranch = value, elseHandler, st6 = state }) = if isKw(
+      st5,
+      "else"
+    ) then
+      let @{ elseTok = token, stE1 = state } = consume(st5) in
+      let @{ isHandler, stE2 } = if isPunct(stE1, "!")
+        && tokenImmediatelyFollows(elseTok, peek(stE1)) then
+        { isHandler = True, stE2 = consume(stE1).state }
+      else
+        { isHandler = False, stE2 = stE1 } in
+      if isHandler && isPunct(stE2, "{") then
+        let blockStart = peek(stE2) in
+        let @Ok(@{ block = value, stE3 = state }) = parseBranchBlock(stE2)
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = Some(
+            EBranches(
+              block.branches,
+              True,
+              spanBetween(blockStart, block.endTok)
+            )
+          ),
+          elseHandler = True,
+          state = stE3
+        })
+      else
+        let @Ok(@{ expr = value, stE3Raw = state }) = parseExpression(
+          { ...stE2, disallowBranches = False },
+          0
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = Some(expr),
+          elseHandler = isHandler,
+          state = { ...stE3Raw, disallowBranches = savedDisallow }
+        })
+    else
+      Ok({
+        value = None as Maybe(SurfaceExpr),
+        elseHandler = False,
+        state = st5
+      })
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st7 = state }) = expectKw(st6, "in") else! @Err(e) => Err(e) in
+    let @Ok(@{ body = value, st8 = state }) = parseExpression(
+      st7,
+      bpBranches + 1
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ELet(
+        patAnn.pattern,
+        patAnn.annotation,
+        valExpr,
+        elseBranch,
+        body,
+        threaded,
+        elseHandler,
+        spanBetween(startTok, st8.lastToken)
+      ),
+      state = st8
+    })
+
+  parseRewriteItemsLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseRewriteItemsLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ expr = value, st1 = state }) = parseExpression(st, 0)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseRewriteItemsLoop(st2, [expr, ...acc])
+
+  parseRewriteBlock: ParserState -> ParseRes(SurfaceExpr)
+  parseRewriteBlock <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "rewrite")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "{") else! @Err(e) => Err(e) in
+    let @Ok(@{ items = value, st3 = state }) = parseRewriteItemsLoop(st2, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st4 = state }) = expectPunct(st3, "}")
+      else! @Err(e) => Err(e) in
+    match (splitLastExpr(items, [])) {
+      @Some(@{ steps, finalExpr }) =>
+        match (steps) {
+          @[] =>
+            Err(
+              parseErrAt(
+                startTok,
+                "rewrite block expects at least one proof and a final expression"
+              )
+            ),
+          _ =>
+            Ok({
+              value = ERewriteBlock(
+                steps,
+                finalExpr,
+                spanBetween(startTok, endTok)
+              ),
+              state = st4
+            })
+        },
+      @None =>
+        Err(
+          parseErrAt(
+            startTok,
+            "rewrite block expects at least one proof and a final expression"
+          )
+        )
+    }
+
+  parseBarePatternLambda: ParserState -> ParseRes(SurfaceExpr)
+  parseBarePatternLambda <- st =>
+    let startTok = peek(st) in
+    let @Ok(@{ pat = value, st1 = state }) = parsePattern(st, True)
+      else! @Err(e) => Err(e) in
+    let param = { pattern = pat, annotation = None, span = patSpan(pat) } in
+    parseLambdaFromParameters(st1, [param], startTok, [], [], None)
+
+  tryParseBarePatternLambda: ParserState -> Maybe(ParseRes(SurfaceExpr))
+  tryParseBarePatternLambda <- st =>
+    let startTok = peek(st) in
+    match (parsePattern(st, True)) {
+      @Err(_) => None,
+      @Ok(@{ pat = value, st1 = state }) =>
+        if isPunct(st1, "=>") then
+          let param = {
+            pattern = pat,
+            annotation = None,
+            span = patSpan(pat)
+          } in
+          Some(parseLambdaFromParameters(st1, [param], startTok, [], [], None))
+        else
+          None
+    }
+
+  parseBranchBlockEntry: ParserState -> ParseRes(SurfaceExpr)
+  parseBranchBlockEntry <- st =>
+    let startTok = peek(st) in
+    let @Ok(@{ params = value, st1 = state }) = if isPunct(st, "(") then
+      parsePatternParameterList(st, True)
+    else
+      let @Ok(@{ pat = value, stP = state }) = parsePattern(st, True)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = [
+          {
+            pattern = pat,
+            annotation = None as Maybe(SurfaceExpr),
+            span = patSpan(pat)
+          }
+        ],
+        state = stP
+      })
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "=>")
+      else! @Err(e) => Err(e) in
+    let savedDisallow = st2.disallowBranches in
+    let @Ok(@{ body = value, st3Raw = state }) = parseExpression(
+      { ...st2, disallowBranches = True },
+      0
+    )
+      else! @Err(e) => Err(e) in
+    let st3 = { ...st3Raw, disallowBranches = savedDisallow } in
+    Ok({
+      value = ELam(
+        [],
+        [],
+        params,
+        None,
+        body,
+        False,
+        spanBetween(startTok, st3.lastToken)
+      ),
+      state = st3
+    })
+
+  parseBranchBlockLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseBranchBlockLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ branch = value, st1 = state }) = parseBranchBlockEntry(st)
+        else! @Err(e) => Err(e) in
+      let nextAcc = [branch, ...acc] in
+      if isPunct(st1, ",") then
+        let @{ st2 = state } = consume(st1) in
+        parseBranchBlockLoop(st2, nextAcc)
+      else if isPunct(st1, "}") then
+        Ok({ value = reverse(nextAcc), state = st1 })
+      else
+        Err(
+          parseErr(
+            st1,
+            "expected ',' or '}' after branch, got " + show(peek(st1).lexeme)
+          )
+        )
+
+  parseBranchBlock: ParserState ->
+    ParseRes({ branches: List(SurfaceExpr), endTok: Token })
+  parseBranchBlock <- st =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "{") else! @Err(e) => Err(e) in
+    let @Ok(@{ branches = value, st2 = state }) = parseBranchBlockLoop(st1, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st3 = state }) = expectPunct(st2, "}")
+      else! @Err(e) => Err(e) in
+    Ok({ value = { branches = branches, endTok = endTok }, state = st3 })
+
+  parseMatchScrutineesLoop: (ParserState, List(SurfaceExpr)) ->
+    ParseRes(List(SurfaceExpr))
+  parseMatchScrutineesLoop <- (st, acc) =>
+    let savedDisallow = st.disallowBranches in
+    let @Ok(@{ expr = value, st1Raw = state }) = parseExpression(
+      { ...st, disallowBranches = False },
+      0
+    )
+      else! @Err(e) => Err(e) in
+    let st1 = { ...st1Raw, disallowBranches = savedDisallow } in
+    let nextAcc = [expr, ...acc] in
+    if isPunct(st1, ",") then
+      let @{ st2 = state } = consume(st1) in
+      if isPunct(st2, ")") then
+        Ok({ value = reverse(nextAcc), state = st2 })
+      else
+        parseMatchScrutineesLoop(st2, nextAcc)
+    else
+      Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseMatch: ParserState -> ParseRes(SurfaceExpr)
+  parseMatch <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "match")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "(") else! @Err(e) => Err(e) in
+    if isPunct(st2, ")") then
+      Err(parseErr(st2, "match expression requires at least one scrutinee"))
+    else
+      let @Ok(@{ scrutinees = value, st3 = state }) = parseMatchScrutineesLoop(
+        st2,
+        []
+      )
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st4 = state }) = expectPunct(st3, ")")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ block = value, st5 = state }) = parseBranchBlock(st4)
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = EMatch(
+          scrutinees,
+          block.branches,
+          spanBetween(startTok, block.endTok)
+        ),
+        state = st5
+      })
+
+  parseDoTokensLoop: (ParserState, List(DoToken)) -> ParseRes(List(DoToken))
+  parseDoTokensLoop <- (st, acc) =>
+    let nameTok = peek(st) in
+    if !tokIsIdent(nameTok) then
+      Err(
+        parseErr(
+          st,
+          "expected a token name in do header, got " + show(nameTok.lexeme)
+        )
+      )
+    else
+      let @{ st1 = state } = consume(st) in
+      let nextAcc = [
+        { name = nameTok.lexeme, span = tokenSpan(nameTok) },
+        ...acc
+      ] in
+      if isPunct(st1, ",") then
+        let @{ st2 = state } = consume(st1) in
+        parseDoTokensLoop(st2, nextAcc)
+      else
+        Ok({ value = reverse(nextAcc), state = st1 })
+
+  parseDo: ParserState -> ParseRes(SurfaceExpr)
+  parseDo <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "do")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "(") else! @Err(e) => Err(e) in
+    if isPunct(st2, ")") then
+      Err(parseErr(st2, "do block requires at least one token name"))
+    else
+      let @Ok(@{ tokens = value, st3 = state }) = parseDoTokensLoop(st2, [])
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st4 = state }) = expectPunct(st3, ")")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st5 = state }) = expectPunct(st4, "{")
+        else! @Err(e) => Err(e) in
+      let savedDisallow = st5.disallowBranches in
+      let @Ok(@{ body = value, st6Raw = state }) = parseExpression(
+        { ...st5, disallowBranches = False },
+        0
+      )
+        else! @Err(e) => Err(e) in
+      let st6 = { ...st6Raw, disallowBranches = savedDisallow } in
+      let @Ok(@{ endTok = value, st7 = state }) = expectPunct(st6, "}")
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = EDo(tokens, body, spanBetween(startTok, endTok)),
+        state = st7
+      })
+
+  parseWhere: (ParserState, SurfaceExpr, Token) -> ParseRes(SurfaceExpr)
+  parseWhere <- (st, left, startTok) =>
+    let @Ok(@{ st1 = state }) = expectKw(st, "where") else! @Err(e) => Err(e) in
+    if isPunct(st1, "{") then
+      let @Ok(@{ target = value, st2 = state }) = parseCombination(st1)
+        else! @Err(e) => Err(e) in
+      match (target) {
+        @ERecordUpdate(_, _, _) =>
+          Err(parseErr(st2, "record spread update is not allowed in where")),
+        @ECombination(keys, _) =>
+          if hasPatternBinding(keys) then
+            Err(parseErr(st2, "pattern bindings are not allowed in where"))
+          else
+            Ok({
+              value = EWhere(
+                WhereBindings,
+                target,
+                left,
+                spanBetween(startTok, st2.lastToken)
+              ),
+              state = st2
+            }),
+        _ =>
+          Ok({
+            value = EWhere(
+              WhereBindings,
+              target,
+              left,
+              spanBetween(startTok, st2.lastToken)
+            ),
+            state = st2
+          })
+      }
+    else
+      let @Ok(@{ target = value, st2 = state }) = parseExpression(
+        st1,
+        bpPostfix
+      )
+        else! @Err(e) => Err(e) in
+      Ok({
+        value = EWhere(
+          WhereOpen,
+          target,
+          left,
+          spanBetween(startTok, st2.lastToken)
+        ),
+        state = st2
+      })
+
+  parseHole: ParserState -> ParseRes(SurfaceExpr)
+  parseHole <- st =>
+    let @Ok(@{ qTok = value, st1 = state }) = expectPunct(st, "?")
+      else! @Err(e) => Err(e) in
+    let next = peek(st1) in
+    if tokIsIdent(next) && tokenImmediatelyFollows(qTok, next) then
+      let @{ nameTok = token, st2 = state } = consume(st1) in
+      Ok({
+        value = EHole(Some(nameTok.lexeme), spanBetween(qTok, nameTok)),
+        state = st2
+      })
+    else
+      Ok({ value = EHole(None, tokenSpan(qTok)), state = st1 })
+
+  parseImpossible: ParserState -> ParseRes(SurfaceExpr)
+  parseImpossible <- st =>
+    let @Ok(@{ tok = value, st1 = state }) = expectKw(st, "impossible")
+      else! @Err(e) => Err(e) in
+    Ok({ value = EImpossible(tokenSpan(tok)), state = st1 })
+
+  parseIf: ParserState -> ParseRes(SurfaceExpr)
+  parseIf <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "if")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ cond = value, st2 = state }) = parseExpression(st1, 0)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st3 = state }) = expectKw(st2, "then") else! @Err(e) => Err(e) in
+    let @Ok(@{ thenBr = value, st4 = state }) = parseExpression(st3, 0)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st5 = state }) = expectKw(st4, "else") else! @Err(e) => Err(e) in
+    let @Ok(@{ elseBr = value, st6 = state }) = parseExpression(
+      st5,
+      bpBranches + 1
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EIf(cond, thenBr, elseBr, spanBetween(startTok, st6.lastToken)),
+      state = st6
+    })
+
+  parseMultiplicity: (ParserState, MultKind) -> ParseRes(SurfaceExpr)
+  parseMultiplicity <- (st, kind) =>
+    let @{ startTok = token, st1 = state } = consume(st) in
+    let @Ok(@{ inner = value, st2 = state }) = parseExpression(st1, bpPostfix)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EMultiplicity(kind, inner, spanBetween(startTok, st2.lastToken)),
+      state = st2
+    })
+
+  parsePrefixOperator: ParserState -> ParseRes(SurfaceExpr)
+  parsePrefixOperator <- st =>
+    let @{ opTok = token, st1 = state } = consume(st) in
+    let @Ok(@{ operand = value, st2 = state }) = parseExpression(
+      st1,
+      bpPrefix + 1
+    )
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = EPrefix(
+        opTok.lexeme,
+        tokenSpan(opTok),
+        operand,
+        spanBetween(opTok, st2.lastToken)
+      ),
+      state = st2
+    })
+
+  parseImportPath: ParserState -> ParseRes({ path: String, span: Span })
+  parseImportPath <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "import")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "(") else! @Err(e) => Err(e) in
+    let pathTok = peek(st2) in
+    match (pathTok.kind) {
+      @TokString(pathVal) =>
+        let @{ st3 = state } = consume(st2) in
+        let @Ok(@{ endTok = value, st4 = state }) = expectPunct(st3, ")")
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = { path = pathVal, span = spanBetween(startTok, endTok) },
+          state = st4
+        }),
+      _ => Err(parseErr(st2, "expected a module path string"))
+    }
+
+  parsePrefix: ParserState -> ParseRes(SurfaceExpr)
+  parsePrefix <- st =>
+    let tok = peek(st) in
+    match (tok.kind) {
+      @TokInt =>
+        match (tryParseBarePatternLambda(st)) {
+          @Some(res) => res,
+          @None =>
+            let @{ st1 = state } = consume(st) in
+            Ok({
+              value = ELit(LitValInt(tok.lexeme), tokenSpan(tok)),
+              state = st1
+            })
+        },
+      @TokString(val) =>
+        match (tryParseBarePatternLambda(st)) {
+          @Some(res) => res,
+          @None =>
+            let @{ st1 = state } = consume(st) in
+            Ok({
+              value = ELit(LitValString(tok.lexeme, val), tokenSpan(tok)),
+              state = st1
+            })
+        },
+      @TokChar(val) =>
+        match (tryParseBarePatternLambda(st)) {
+          @Some(res) => res,
+          @None =>
+            let @{ st1 = state } = consume(st) in
+            Ok({
+              value = ELit(LitValChar(tok.lexeme, val), tokenSpan(tok)),
+              state = st1
+            })
+        },
+      @TokFloat =>
+        let @{ st1 = state } = consume(st) in
+        Ok({
+          value = ELit(LitValFloat(tok.lexeme), tokenSpan(tok)),
+          state = st1
+        }),
+      @TokIdent =>
+        match (tok.lexeme) {
+          "choice" => parseChoice(st),
+          "newtype" => parseNewtype(st),
+          "if" => parseIf(st),
+          "total" => parseTotal(st),
+          "let" => parseLet(st),
+          "do" => parseDo(st),
+          "match" => parseMatch(st),
+          "rewrite" =>
+            if tokIsPunct(peek1(st), "{") then
+              parseRewriteBlock(st)
+            else
+              let @{ st1 = state } = consume(st) in
+              Ok({ value = EVar("rewrite", tokenSpan(tok)), state = st1 }),
+          "decide" =>
+            let @{ st1 = state } = consume(st) in
+            Ok({ value = EVar("decide", tokenSpan(tok)), state = st1 }),
+          "interface" => parseInterface(st),
+          "mutual" =>
+            let @Ok(@{ m = value, st1 = state }) = parseMutualItems(st)
+              else! @Err(e) => Err(e) in
+            Ok({ value = EMutual(m.items, m.span), state = st1 }),
+          "import" =>
+            let @Ok(@{ imp = value, st1 = state }) = parseImportPath(st)
+              else! @Err(e) => Err(e) in
+            Ok({ value = EImport(imp.path, imp.span), state = st1 }),
+          "impl" =>
+            Err(
+              parseErr(
+                st,
+                "'impl' is only allowed as a top-level declaration ('impl Head = { ... }')"
+              )
+            ),
+          "oracle" =>
+            Err(
+              parseErr(
+                st,
+                "'oracle' is only allowed as the right-hand side of a top-level declaration ('Name: Type = oracle')"
+              )
+            ),
+          "impossible" => parseImpossible(st),
+          "affine" => parseMultiplicity(st, MultAffine),
+          "linear" => parseMultiplicity(st, MultLinear),
+          "erase" => parseMultiplicity(st, MultErase),
+          _ =>
+            if tokIsPunct(peek1(st), "@") then
+              match (tryParseBarePatternLambda(st)) {
+                @Some(res) => res,
+                @None =>
+                  let @{ st1 = state } = consume(st) in
+                  Ok({ value = EVar(tok.lexeme, tokenSpan(tok)), state = st1 })
+              }
+            else
+              let @{ st1 = state } = consume(st) in
+              Ok({ value = EVar(tok.lexeme, tokenSpan(tok)), state = st1 })
+        },
+      @TokPunct =>
+        match (tok.lexeme) {
+          "(" => parseParenthesizedExpressionOrLambda(st),
+          "@" | ".." => parseBarePatternLambda(st),
+          "<" => parseFunctionHeading(st),
+          "{" => parseCombination(st),
+          "[" => parseSequence(st),
+          "`" => parseSection(st),
+          "?" => parseHole(st),
+          "-" =>
+            let isNegInt = match (peek1(st).kind) {
+              @TokInt => True,
+              _ => False
+            } in
+            if isNegInt then
+              match (tryParseBarePatternLambda(st)) {
+                @Some(res) => res,
+                @None => parsePrefixOperator(st)
+              }
+            else
+              parsePrefixOperator(st),
+          "!" | "+" => parsePrefixOperator(st),
+          _ =>
+            Err(parseErr(st, "expected an expression, got " + show(tok.lexeme)))
+        },
+      @TokEof =>
+        Err(parseErr(st, "expected an expression, got " + show(tok.lexeme)))
+    }
+
+  parseExprLoop: (ParserState, SurfaceExpr, Token, Int) -> ParseRes(SurfaceExpr)
+  parseExprLoop <- (st, left, startTok, minBp) =>
+    let tok = peek(st) in
+    if tokIsPunct(tok, "<|") then
+      if st.disallowBranches || bpBranches < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseBranches(
+          st,
+          left,
+          startTok
+        )
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else if tokIsPunct(tok, "->") then
+      if bpFnType < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseFunctionArrow(
+          st,
+          left,
+          startTok
+        )
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else if tokIsPunct(tok, "=>") then
+      if bpLambda < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseLambda(
+          st,
+          left,
+          startTok
+        )
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else if tokIsPunct(tok, "<") && bpPostfix >= minBp then
+      match (tryParseImplicitApplication(st, left, startTok)) {
+        @Some(@{ next = value, st1 = state }) =>
+          parseExprLoop(st1, next, startTok, minBp),
+        @None =>
+          match (infixPriority(st, tok)) {
+            @Some(@{ lBp = left, rBp = right }) =>
+              if lBp >= minBp then
+                let @{ opTok = token, st1 = state } = consume(st) in
+                let @Ok(@{ rightExpr = value, st2 = state }) = parseExpression(
+                  st1,
+                  rBp
+                )
+                  else! @Err(e) => Err(e) in
+                let next = EInfix(
+                  opTok.lexeme,
+                  tokenSpan(opTok),
+                  left,
+                  rightExpr,
+                  spanBetween(startTok, st2.lastToken)
+                ) in
+                parseExprLoop(st2, next, startTok, minBp)
+              else
+                Ok({ value = left, state = st }),
+            @None => Ok({ value = left, state = st })
+          }
+      }
+    else if tokIsPunct(tok, "(") then
+      if bpPostfix < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseApplication(
+          st,
+          left,
+          startTok
+        )
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else if tokIsPunct(tok, ".") then
+      if bpPostfix < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseProjection(
+          st,
+          left,
+          startTok
+        )
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else if tokIsKeyword(tok, "as") then
+      if bpAs < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseAs(st, left, startTok)
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else if tokIsKeyword(tok, "where") then
+      if bpWhere < minBp then
+        Ok({ value = left, state = st })
+      else
+        let @Ok(@{ next = value, st1 = state }) = parseWhere(st, left, startTok)
+          else! @Err(e) => Err(e) in
+        parseExprLoop(st1, next, startTok, minBp)
+    else
+      match (infixPriority(st, tok)) {
+        @Some(@{ lBp = left, rBp = right }) =>
+          if lBp >= minBp then
+            let @{ opTok = token, st1 = state } = consume(st) in
+            let @Ok(@{ rightExpr = value, st2 = state }) = parseExpression(
+              st1,
+              rBp
+            )
+              else! @Err(e) => Err(e) in
+            let next = EInfix(
+              opTok.lexeme,
+              tokenSpan(opTok),
+              left,
+              rightExpr,
+              spanBetween(startTok, st2.lastToken)
+            ) in
+            parseExprLoop(st2, next, startTok, minBp)
+          else
+            Ok({ value = left, state = st }),
+        @None => Ok({ value = left, state = st })
+      }
+
+  parseExpression: (ParserState, Int) -> ParseRes(SurfaceExpr)
+  parseExpression <- (st, minBp) =>
+    let startTok = peek(st) in
+    let @Ok(@{ left = value, st1 = state }) = parsePrefix(st)
+      else! @Err(e) => Err(e) in
+    parseExprLoop(st1, left, startTok, minBp)
+
+  parseImportImpl: ParserState -> ParseRes(SurfaceItem)
+  parseImportImpl <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "import")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectKw(st1, "impl") else! @Err(e) => Err(e) in
+    let pathTok = peek(st2) in
+    match (pathTok.kind) {
+      @TokString(pathVal) =>
+        let @{ st3 = state } = consume(st2) in
+        Ok({
+          value = ItemImportImpl(pathVal, spanBetween(startTok, pathTok)),
+          state = st3
+        }),
+      _ => Err(parseErr(st2, "expected a module path string"))
+    }
+
+  parseExportCombLoop: (ParserState, List(SurfaceItem)) ->
+    ParseRes(List(SurfaceItem))
+  parseExportCombLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ item = value, st1 = state }) = if patternBindingStart(st) then
+        parsePatternBinding(st)
+      else if tokIsIdent(peek(st))
+        && !tokIsPunct(peek1(st), ":")
+        && !tokIsPunct(peek1(st), "=")
+        && !tokIsPunct(peek1(st), "<-") then
+        let @{ nameTok = token, stNext = state } = consume(st) in
+        let sp = tokenSpan(nameTok) in
+        Ok({
+          value = ItemBinding(
+            nameTok.lexeme,
+            None,
+            EVar(nameTok.lexeme, sp),
+            False,
+            sp
+          ),
+          state = stNext
+        })
+      else
+        parseItem(st, False)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseExportCombLoop(st2, [item, ...acc])
+
+  parseExportCombination: ParserState -> ParseRes(SurfaceExpr)
+  parseExportCombination <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectPunct(st, "{")
+      else! @Err(e) => Err(e) in
+    let savedGt = st1.gtTermDepth in
+    let stIn = { ...st1, gtTermDepth = decGtDepth(savedGt) } in
+    let @Ok(@{ items = value, st2 = state }) = parseExportCombLoop(stIn, [])
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ endTok = value, st3 = state }) = expectPunct(st2, "}")
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ECombination(items, spanBetween(startTok, endTok)),
+      state = { ...st3, gtTermDepth = savedGt }
+    })
+
+  parseExport: ParserState -> ParseRes(SurfaceItem)
+  parseExport <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "export")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ val = value, st2 = state }) = if isPunct(st1, "{") then
+      parseExportCombination(st1)
+    else
+      parseExpression(st1, 0)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ItemExport(val, spanBetween(startTok, st2.lastToken)),
+      state = st2
+    })
+
+  parseExportImpl: ParserState -> ParseRes(SurfaceItem)
+  parseExportImpl <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "export")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectKw(st1, "impl") else! @Err(e) => Err(e) in
+    let pathTok = peek(st2) in
+    match (pathTok.kind) {
+      @TokString(pathVal) =>
+        let @{ st3 = state } = consume(st2) in
+        Ok({
+          value = ItemExportImpl(pathVal, spanBetween(startTok, pathTok)),
+          state = st3
+        }),
+      _ => Err(parseErr(st2, "expected a module path string"))
+    }
+
+  parseProofClause: ParserState -> ParseRes(ProofClause)
+  parseProofClause <- st =>
+    let labelTok = peek(st) in
+    if !tokIsIdent(labelTok) then
+      Err(
+        parseErr(
+          st,
+          "expected 'ensures', 'acc', or 'decreases' clause in proof block, got "
+            + show(labelTok.lexeme)
+        )
+      )
+    else
+      let labelSpan = tokenSpan(labelTok) in
+      match (labelTok.lexeme) {
+        "ensures" =>
+          let @{ st1 = state } = consume(st) in
+          let @Ok(@{ resName = value, resSpan, st2 = state }) = if isPunct(
+            st1,
+            "("
+          ) then
+            let @{ stOpen = state } = consume(st1) in
+            let nameTok = peek(stOpen) in
+            if tokIsIdent(nameTok) && !isKeyword(nameTok.lexeme) then
+              let @{ stN = state } = consume(stOpen) in
+              let @Ok(@{ stClose = state }) = expectPunct(stN, ")")
+                else! @Err(e) => Err(e) in
+              Ok({
+                value = Some(nameTok.lexeme),
+                resSpan = Some(tokenSpan(nameTok)),
+                state = stClose
+              })
+            else
+              Err(
+                parseErr(
+                  stOpen,
+                  "expected a result binder name in ensures(...), got "
+                    + show(nameTok.lexeme)
+                )
+              )
+          else
+            Ok({
+              value = None as Maybe(String),
+              resSpan = None as Maybe(Span),
+              state = st1
+            })
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ st3 = state }) = expectPunct(st2, ":")
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ prop = value, st4 = state }) = parseExpression(st3, 0)
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ valOpt = value, st5 = state }) = if isPunct(st4, "=") then
+            let @{ stEq = state } = consume(st4) in
+            let @Ok(@{ v = value, stV = state }) = parseExpression(stEq, 0)
+              else! @Err(e) => Err(e) in
+            Ok({ value = Some(v), state = stV })
+          else
+            Ok({ value = None as Maybe(SurfaceExpr), state = st4 })
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = {
+              kind = ProofEnsures,
+              labelSpan = labelSpan,
+              resultName = resName,
+              resultNameSpan = resSpan,
+              proposition = Some(prop),
+              value = valOpt,
+              span = spanBetween(labelTok, st5.lastToken)
+            },
+            state = st5
+          }),
+        "acc" | "decreases" =>
+          let @{ st1 = state } = consume(st) in
+          let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ v = value, st3 = state }) = parseExpression(st2, 0)
+            else! @Err(e) => Err(e) in
+          let kind = if labelTok.lexeme == "acc" then
+            ProofAcc
+          else
+            ProofDecreases in
+          Ok({
+            value = {
+              kind = kind,
+              labelSpan = labelSpan,
+              resultName = None,
+              resultNameSpan = None,
+              proposition = None,
+              value = Some(v),
+              span = spanBetween(labelTok, st3.lastToken)
+            },
+            state = st3
+          }),
+        _ =>
+          Err(
+            parseErr(
+              st,
+              "expected 'ensures', 'acc', or 'decreases' clause in proof block, got "
+                + show(labelTok.lexeme)
+            )
+          )
+      }
+
+  parseProofClausesLoop: (ParserState, List(ProofClause)) ->
+    ParseRes(List(ProofClause))
+  parseProofClausesLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ clause = value, st1 = state }) = parseProofClause(st)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseProofClausesLoop(st2, [clause, ...acc])
+
+  parseProofWhereLoop: (ParserState, List(SurfaceItem)) ->
+    ParseRes(List(SurfaceItem))
+  parseProofWhereLoop <- (st, acc) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ item = value, st1 = state }) = parseItem(st, False)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseProofWhereLoop(st2, [item, ...acc])
+
+  parseProofBlock: ParserState -> ParseRes(SurfaceItem)
+  parseProofBlock <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "proof")
+      else! @Err(e) => Err(e) in
+    let savedDisallow = st1.disallowBranches in
+    let savedGt = st1.gtTermDepth in
+    let stIn = {
+      ...st1,
+      disallowBranches = False,
+      gtTermDepth = decGtDepth(savedGt)
+    } in
+    let targetTok = peek(stIn) in
+    if !tokIsIdent(targetTok) || isKeyword(targetTok.lexeme) then
+      Err(
+        parseErr(
+          stIn,
+          "expected a function name after 'proof', got "
+            + show(targetTok.lexeme)
+        )
+      )
+    else
+      let @{ st2 = state } = consume(stIn) in
+      let @Ok(@{ st3 = state }) = expectPunct(st2, "=")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st4 = state }) = expectPunct(st3, "{")
+        else! @Err(e) => Err(e) in
+      if isPunct(st4, "}") then
+        Err(parseErr(st4, "proof block must not be empty"))
+      else
+        let @Ok(@{ clauses = value, st5 = state }) = parseProofClausesLoop(
+          st4,
+          []
+        )
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ st6 = state }) = expectPunct(st5, "}")
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ whereItems = value, st7 = state }) = if isKw(
+          st6,
+          "where"
+        ) then
+          let @{ stW = state } = consume(st6) in
+          if !isPunct(stW, "{") then
+            Err(parseErr(stW, "proof block where clause expects '{ ... }'"))
+          else
+            let @{ stOpen = state } = consume(stW) in
+            let @Ok(@{ items = value, stAfter = state }) = parseProofWhereLoop(
+              stOpen,
+              []
+            )
+              else! @Err(e) => Err(e) in
+            let @Ok(@{ stClose = state }) = expectPunct(stAfter, "}")
+              else! @Err(e) => Err(e) in
+            Ok({ value = Some(items), state = stClose })
+        else
+          Ok({ value = None as Maybe(List(SurfaceItem)), state = st6 })
+          else! @Err(e) => Err(e) in
+        Ok({
+          value = ItemProofBlock(
+            targetTok.lexeme,
+            tokenSpan(targetTok),
+            clauses,
+            whereItems,
+            spanBetween(startTok, st7.lastToken)
+          ),
+          state = {
+            ...st7,
+            disallowBranches = savedDisallow,
+            gtTermDepth = savedGt
+          }
+        })
+
+  parsePatternBinding: ParserState -> ParseRes(SurfaceItem)
+  parsePatternBinding <- st =>
+    let startTok = peek(st) in
+    let @Ok(@{ pat = value, st1 = state }) = parsePattern(st, True)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st2 = state }) = expectPunct(st1, "=") else! @Err(e) => Err(e) in
+    let @Ok(@{ val = value, st3 = state }) = parseExpression(st2, 0)
+      else! @Err(e) => Err(e) in
+    Ok({
+      value = ItemPatBinding(pat, val, spanBetween(startTok, st3.lastToken)),
+      state = st3
+    })
+
+  parseInstanceBinding: ParserState -> ParseRes(SurfaceItem)
+  parseInstanceBinding <- st =>
+    let @Ok(@{ startTok = value, st1 = state }) = expectKw(st, "impl")
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ imp = value, st2 = state }) = if isPunct(st1, "<") then
+      parseImplicitList(st1)
+    else
+      Ok({
+        value = {
+          params = [] as List(PatParam),
+          constraints = [] as List(SurfaceExpr)
+        },
+        state = st1
+      })
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ head = value, st3 = state }) = parseExpression(st2, 0)
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st4 = state }) = expectPunct(st3, "=") else! @Err(e) => Err(e) in
+    let @Ok(@{ body = value, st5 = state }) = parseCombination(st4)
+      else! @Err(e) => Err(e) in
+    match (body) {
+      @ERecordUpdate(_, _, _) =>
+        Err(parseErr(st5, "record spread update is not allowed in impl block")),
+      _ =>
+        Ok({
+          value = ItemInstance(
+            head,
+            imp.params,
+            imp.constraints,
+            body,
+            spanBetween(startTok, st5.lastToken)
+          ),
+          state = st5
+        })
+    }
+
+  parseItem: (ParserState, Bool) -> ParseRes(SurfaceItem)
+  parseItem <- (st, allowOracle) =>
+    if patternBindingStart(st) then
+      parsePatternBinding(st)
+    else
+      let nameTok = peek(st) in
+      if !tokIsIdent(nameTok) then
+        Err(
+          parseErr(st, "expected a binding name, got " + show(nameTok.lexeme))
+        )
+      else if isKw(st, "oracle") then
+        Err(
+          parseErr(
+            st,
+            "'oracle' is not a valid binding name; use 'Name: Type = oracle'"
+          )
+        )
+      else
+        let @{ st1 = state } = consume(st) in
+        let @Ok(@{ ann = value, st2 = state }) = if isPunct(st1, ":") then
+          let @{ stC = state } = consume(st1) in
+          let @Ok(@{ ty = value, stT = state }) = parseExpression(stC, 0)
+            else! @Err(e) => Err(e) in
+          Ok({ value = Some(ty), state = stT })
+        else
+          Ok({ value = None as Maybe(SurfaceExpr), state = st1 })
+          else! @Err(e) => Err(e) in
+        if isPunct(st2, "=") || isPunct(st2, "<-") then
+          let @{ opTok = token, st3 = state } = consume(st2) in
+          let recursive = opTok.lexeme == "<-" in
+          if isKw(st3, "oracle") then
+            if recursive then
+              Err(parseErr(st3, "oracle declarations must use '=', not '<-'"))
+            else if !allowOracle then
+              Err(
+                parseErr(
+                  st3,
+                  "'= oracle' is only allowed as a top-level declaration"
+                )
+              )
+            else
+              let @{ st4 = state } = consume(st3) in
+              let separated = match (ann) {
+                @None => True,
+                @Some(_) => False
+              } in
+              Ok({
+                value = ItemOracle(
+                  nameTok.lexeme,
+                  ann,
+                  separated,
+                  spanBetween(nameTok, st4.lastToken)
+                ),
+                state = st4
+              })
+          else
+            let @Ok(@{ val = value, st4 = state }) = parseExpression(st3, 0)
+              else! @Err(e) => Err(e) in
+            Ok({
+              value = ItemBinding(
+                nameTok.lexeme,
+                ann,
+                val,
+                recursive,
+                spanBetween(nameTok, st4.lastToken)
+              ),
+              state = st4
+            })
+        else
+          match (ann) {
+            @Some(ty) =>
+              Ok({
+                value = ItemSignature(
+                  nameTok.lexeme,
+                  ty,
+                  spanBetween(nameTok, st2.lastToken)
+                ),
+                state = st2
+              }),
+            @None =>
+              Err(
+                parseErr(
+                  st2,
+                  "expected an annotation, '=' or '<-' after the key name"
+                )
+              )
+          }
+
+  parseModuleItem: ParserState -> ParseRes(SurfaceItem)
+  parseModuleItem <- st =>
+    if isKw(st, "proof") then
+      parseProofBlock(st)
+    else if isKw(st, "impl") then
+      parseInstanceBinding(st)
+    else if isKw(st, "mutual") then
+      let @Ok(@{ m = value, st1 = state }) = parseMutualItems(st)
+        else! @Err(e) => Err(e) in
+      Ok({ value = ItemMutual(m.items, m.span), state = st1 })
+    else if isKw(st, "import") then
+      if tokIsKeyword(peek1(st), "impl") then
+        parseImportImpl(st)
+      else
+        let @Ok(@{ imp = value, st1 = state }) = parseImportPath(st)
+          else! @Err(e) => Err(e) in
+        Ok({ value = ItemImport(imp.path, imp.span), state = st1 })
+    else if isKw(st, "export") then
+      if tokIsKeyword(peek1(st), "impl") then
+        parseExportImpl(st)
+      else
+        parseExport(st)
+    else
+      parseItem(st, True)
+
+  parseProgramLoop: (ParserState, List(SurfaceItem)) ->
+    ParseRes(List(SurfaceItem))
+  parseProgramLoop <- (st, acc) =>
+    if isEof(st) then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ item = value, st1 = state }) = parseModuleItem(st)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseProgramLoop(st2, [item, ...acc])
+}
+
+parseProgramTokens: List(Token) -> Result(SurfaceProgram, Diagnostic)
+parseProgramTokens = tokens =>
+  let st0 = makeParser(tokens) in
+  let startTok = peek(st0) in
+  let @Ok(@{ items = value, st1 = state }) = parseProgramLoop(st0, [])
+    else! @Err(e) => Err(e) in
+  let span = match (items) {
+    @[] => tokenSpan(startTok),
+    _ => spanBetween(startTok, st1.lastToken)
+  } in
+  Ok({ items = items, span = span })
+
+parseProgram: String -> Result(SurfaceProgram, Diagnostic)
+parseProgram = source =>
+  let @Ok(tokens) = tokenize(source) else! @Err(e) => Err(e) in
+  parseProgramTokens(tokens)
+
+parseExpressionSource: String -> Result(SurfaceExpr, Diagnostic)
+parseExpressionSource = source =>
+  let @Ok(tokens) = tokenize(source) else! @Err(e) => Err(e) in
+  let st0 = makeParser(tokens) in
+  let @Ok(@{ expr = value, st1 = state }) = parseExpression(st0, 0)
+    else! @Err(e) => Err(e) in
+  if isEof(st1) then
+    Ok(expr)
+  else
+    Err(parseErr(st1, "unexpected token " + show(peek(st1).lexeme)))
+
+export {
+  ParserState,
+  ParseRes,
+  makeParser,
+  peek,
+  peek1,
+  peek2,
+  isEof,
+  consume,
+  parseErr,
+  tokIsIdent,
+  tokIsPunct,
+  tokIsKeyword,
+  isPunct,
+  isKw,
+  expectPunct,
+  expectKw,
+  parseProgramTokens,
+  parseProgram,
+  parseExpressionSource
+}

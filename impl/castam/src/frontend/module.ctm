@@ -1,0 +1,1969 @@
+Strings = import("std:string")
+Chars = import("std:char")
+M = import("std:map")
+@{
+  Span,
+  DiagPhase,
+  Diagnostic,
+  makeDiag,
+  diagWithPath
+} = import("frontend/span")
+@{ SurfaceItem, SurfaceExpr, SurfaceProgram, itemSpan } = import("frontend/ast")
+@{ parseProgram } = import("frontend/parser")
+@{
+  FfiManifest,
+  parseFfiManifest,
+  validateDeclarationItems,
+  surfaceOracleDeclarations,
+  validateFfiManifest
+} = import("frontend/ffi")
+
+ProjectConfig = {
+  manifestPath: Maybe(String),
+  directory: String,
+  name: String,
+  root: String,
+  libTable: M.Map(String, String),
+  mainModule: Maybe(String),
+  entry: Maybe(String),
+  manifestPresent: Bool
+}
+
+ManifestEvaluator = (String, String, affine IO) -> {
+  result: Result(ProjectConfig, Diagnostic),
+  io: affine IO
+}
+
+LibraryContext = {
+  canonicalLibId: Maybe(String),
+  manifestName: Maybe(String),
+  rootDir: String,
+  libTable: M.Map(String, String),
+  rootProjectDir: String,
+  rootLibPrefix: Maybe(String),
+  stdRoot: String,
+  globalLibRoots: List(String)
+}
+
+ModuleSource = {
+  name: String,
+  path: Maybe(String),
+  surface: SurfaceProgram,
+  dependencies: List(String),
+  dependencyMap: M.Map(String, String),
+  declarations: List(SurfaceItem),
+  oracles: List(SurfaceItem),
+  declarationPath: Maybe(String),
+  declarationSource: Maybe(String),
+  declarationSurface: Maybe(SurfaceProgram),
+  declarationStandalone: Bool,
+  ffiManifest: Maybe(FfiManifest),
+  source: Maybe(String)
+}
+
+VisitStatus = choice { StatusLoading, StatusDone }
+
+GraphState = {
+  visited: M.Map(String, VisitStatus),
+  order: List(ModuleSource),
+  ctxCache: M.Map(String, LibraryContext)
+}
+
+modErr: (String, String, Maybe(Span), Maybe(String)) -> Diagnostic
+modErr = (code, msg, span, path) => makeDiag(PhaseModule, code, msg, span, path)
+
+ensureTrailingSlash: String -> String
+ensureTrailingSlash = dir =>
+  if dir == "" then
+    "./"
+  else if Strings.endsWith(dir, "/") then
+    dir
+  else
+    dir + "/"
+
+stripTrailingSlashes: List(Char) -> List(Char)
+stripTrailingSlashes <- revChars =>
+  match (revChars) {
+    @['/', ...rest] =>
+      match (rest) {
+        @[] => ['/'],
+        _ => stripTrailingSlashes(rest)
+      },
+    _ => revChars
+  }
+
+stripTrailingSlash: String -> String
+stripTrailingSlash = path =>
+  if path == "" || path == "/" then
+    path
+  else
+    Strings.fromChars(
+      reverse(stripTrailingSlashes(reverse(Strings.toChars(path))))
+    )
+
+joinPath: (String, String) -> String
+joinPath = (dir, rel) =>
+  if dir == "" || dir == "." || dir == "./" then
+    rel
+  else
+    ensureTrailingSlash(dir) + rel
+
+dropLastSegmentRev: List(Char) -> List(Char)
+dropLastSegmentRev <- revChars =>
+  match (revChars) {
+    @[] => [],
+    @['/', ...rest] =>
+      match (rest) {
+        @[] => ['/'],
+        _ => rest
+      },
+    @[_, ...rest] => dropLastSegmentRev(rest)
+  }
+
+parentDir: String -> Maybe(String)
+parentDir = path =>
+  let cleaned = stripTrailingSlash(path) in
+  if cleaned == "" || cleaned == "/" || cleaned == "." then
+    None
+  else
+    let rev = reverse(Strings.toChars(cleaned)) in
+    let parentRev = dropLastSegmentRev(rev) in
+    match (parentRev) {
+      @[] => Some("."),
+      _ =>
+        let p = Strings.fromChars(reverse(parentRev)) in
+        if p == cleaned then None else Some(p)
+    }
+
+takeLastSegmentRev: (List(Char), List(Char)) -> List(Char)
+takeLastSegmentRev <- (revChars, acc) =>
+  match (revChars) {
+    @[] => acc,
+    @['/', ..._] => acc,
+    @[c, ...rest] => takeLastSegmentRev(rest, [c, ...acc])
+  }
+
+baseName: String -> String
+baseName = path =>
+  let cleaned = stripTrailingSlash(path) in
+  let chars = takeLastSegmentRev(reverse(Strings.toChars(cleaned)), []) in
+  let name = Strings.fromChars(chars) in
+  if name == "" then "project" else name
+
+dirOfFile: String -> String
+dirOfFile = filePath =>
+  match (parentDir(filePath)) {
+    @Some(d) => ensureTrailingSlash(d),
+    @None => "./"
+  }
+
+stripSuffix: (String, String) -> Maybe(String)
+stripSuffix = (text, suffix) =>
+  if Strings.endsWith(text, suffix) then
+    let textLen = Strings.length(text) in
+    let sufLen = Strings.length(suffix) in
+    Some(Strings.substring(text, Z, natSub(textLen, sufLen)))
+  else
+    None
+
+stripCtmSuffix: String -> String
+stripCtmSuffix = name =>
+  match (stripSuffix(name, ".d.ctm")) {
+    @Some(base) => base,
+    @None =>
+      match (stripSuffix(name, ".ctm")) {
+        @Some(base) => base,
+        @None => name
+      }
+  }
+
+isValidLibChar: Char -> Bool
+isValidLibChar = ch =>
+  let code = Chars.toInt(ch) in
+  code >= 65 && code <= 90
+    || code >= 97 && code <= 122
+    || code >= 48 && code <= 57
+    || ch == '-'
+    || ch == '_'
+
+validLibNameChars: List(Char) -> Bool
+validLibNameChars <- chars =>
+  match (chars) {
+    @[] => True,
+    @[c, ...rest] =>
+      if isValidLibChar(c) then validLibNameChars(rest) else False
+  }
+
+validLibName: String -> Bool
+validLibName = name =>
+  if name == "" then False else validLibNameChars(Strings.toChars(name))
+
+validateSegmentsLoop: (List(String), Maybe(Span)) -> Result(String, Diagnostic)
+validateSegmentsLoop <- (segs, span) =>
+  match (segs) {
+    @[] =>
+      Err(modErr("invalid-module-path", "module path is empty", span, None)),
+    @[seg] =>
+      if seg == "" || seg == "." || seg == ".." then
+        Err(
+          modErr(
+            "invalid-module-path",
+            "invalid module path segment " + show(seg),
+            span,
+            None
+          )
+        )
+      else if Strings.endsWith(seg, ".d") || Strings.endsWith(seg, ".ffi") then
+        Err(
+          modErr(
+            "reserved-module-name",
+            "module name " + show(seg) + " uses a reserved suffix",
+            span,
+            None
+          )
+        )
+      else
+        Ok(seg),
+    @[seg, ...rest] =>
+      if seg == "" || seg == "." || seg == ".." then
+        Err(
+          modErr(
+            "invalid-module-path",
+            "invalid module path segment " + show(seg),
+            span,
+            None
+          )
+        )
+      else
+        validateSegmentsLoop(rest, span)
+  }
+
+validateRelativeModulePath: (String, Maybe(Span)) -> Result(Unit, Diagnostic)
+validateRelativeModulePath = (relPath, span) =>
+  if relPath == "" then
+    Err(
+      modErr(
+        "invalid-module-path",
+        "module path must be a non-empty string",
+        span,
+        None
+      )
+    )
+  else if Strings.startsWith(relPath, "/") then
+    Err(
+      modErr("invalid-module-path", "module path must be relative", span, None)
+    )
+  else if Strings.contains(relPath, "\\") then
+    Err(
+      modErr(
+        "invalid-module-path",
+        "module path must use '/' separators",
+        span,
+        None
+      )
+    )
+  else
+    let segs = Strings.split(relPath, "/") in
+    let @Ok(_) = validateSegmentsLoop(segs, span) else! @Err(e) => Err(e) in
+    Ok({})
+
+ModuleSpec = { libName: Maybe(String), relPath: String }
+
+parseModuleSpec: (String, Maybe(Span)) -> Result(ModuleSpec, Diagnostic)
+parseModuleSpec = (spec, span) =>
+  if spec == "" then
+    Err(
+      modErr(
+        "invalid-module-path",
+        "module path must be a non-empty string",
+        span,
+        None
+      )
+    )
+  else
+    let parts = Strings.split(spec, ":") in
+    match (parts) {
+      @[rel] =>
+        let @Ok(_) = validateRelativeModulePath(rel, span)
+          else! @Err(e) => Err(e) in
+        Ok({ libName = None, relPath = rel }),
+      @[lib, rel] =>
+        if lib == "" || rel == "" then
+          Err(
+            modErr(
+              "invalid-module-path",
+              "both library name and module path must be non-empty",
+              span,
+              None
+            )
+          )
+        else if !validLibName(lib) then
+          Err(
+            modErr(
+              "invalid-module-path",
+              "invalid library name " + show(lib),
+              span,
+              None
+            )
+          )
+        else
+          let @Ok(_) = validateRelativeModulePath(rel, span)
+            else! @Err(e) => Err(e) in
+          Ok({ libName = Some(lib), relPath = rel }),
+      _ =>
+        Err(
+          modErr(
+            "invalid-module-path",
+            "module path may contain at most one ':'",
+            span,
+            None
+          )
+        )
+    }
+
+canonicalModuleId: (Maybe(String), String) -> String
+canonicalModuleId = (libId, relPath) =>
+  match (libId) {
+    @Some(lib) => lib + ":" + relPath,
+    @None => relPath
+  }
+
+ImportAcc = { paths: List(String), seen: M.Map(String, Bool) }
+
+recordImportPath: (String, ImportAcc) -> ImportAcc
+recordImportPath = (path, acc) =>
+  if M.member<String, Bool>(acc.seen, path) then
+    acc
+  else
+    {
+      paths = [path, ...acc.paths],
+      seen = M.insert<String, Bool>(acc.seen, path, True)
+    }
+
+mutual {
+  collectImportsExpr: (SurfaceExpr, ImportAcc) -> ImportAcc
+  collectImportsExpr <- (expr, acc) =>
+    match (expr) {
+      @EImport(path, _) => recordImportPath(path, acc),
+      @ECombination(
+        items,
+        _
+      ) | @ECombinationType(items, _) | @EMutual(items, _) =>
+        collectImportsItems(items, acc),
+      @ERecordUpdate(base, updates, _) =>
+        collectImportsItems(updates, collectImportsExpr(base, acc)),
+      @ENewtype(
+        inner,
+        _
+      ) | @ETotal(
+        inner,
+        _
+      ) | @EMultiplicity(
+        _,
+        inner,
+        _
+      ) | @ESection(
+        inner,
+        _
+      ) | @EPrefix(_, _, inner, _) | @EProjection(inner, _, _, _) =>
+        collectImportsExpr(inner, acc),
+      @EApp(fn, args, _) | @EImplicitApp(fn, args, _) =>
+        collectImportsExprs(args, collectImportsExpr(fn, acc)),
+      @EInfix(_, _, l, r, _) | @EAs(l, r, _) | @EWhere(_, l, r, _) =>
+        collectImportsExpr(r, collectImportsExpr(l, acc)),
+      @EFnType(_, cs, ps, res, _) =>
+        let a1 = collectImportsExprs(cs, acc) in
+        let a2 = collectImportsParams(ps, a1) in
+        collectImportsExpr(res, a2),
+      @ELam(_, cs, _, resAnn, body, _, _) =>
+        let a1 = collectImportsExprs(cs, acc) in
+        let a2 = collectImportsMaybeExpr(resAnn, a1) in
+        collectImportsExpr(body, a2),
+      @EIf(c, t, e, _) =>
+        collectImportsExpr(
+          e,
+          collectImportsExpr(t, collectImportsExpr(c, acc))
+        ),
+      @ESequence(els, tail, _) =>
+        collectImportsMaybeExpr(tail, collectImportsExprs(els, acc)),
+      @EBranches(bs, _, _) => collectImportsExprs(bs, acc),
+      @EMatch(sc, bs, _) =>
+        collectImportsExprs(bs, collectImportsExprs(sc, acc)),
+      @EDo(_, body, _) => collectImportsExpr(body, acc),
+      @ELet(_, ann, val, els, body, _, _, _) =>
+        let a1 = collectImportsMaybeExpr(ann, acc) in
+        let a2 = collectImportsExpr(val, a1) in
+        let a3 = collectImportsMaybeExpr(els, a2) in
+        collectImportsExpr(body, a3),
+      @EInterface(ps, cs, body, _) =>
+        let a1 = collectImportsParams(ps, acc) in
+        let a2 = collectImportsExprs(cs, a1) in
+        collectImportsExpr(body, a2),
+      @ERewriteBlock(steps, fin, _) =>
+        collectImportsExpr(fin, collectImportsExprs(steps, acc)),
+      @EChoice(ctors, _) =>
+        foldl(
+          ctors,
+          acc,
+          (a, c) =>
+            collectImportsExprs(
+              c.proofTypes,
+              collectImportsExprs(c.payloadTypes, a)
+            )
+        ),
+      @EVar(_, _) | @ELit(_, _) | @EHole(_, _) | @EImpossible(_) => acc
+    }
+
+  collectImportsMaybeExpr: (Maybe(SurfaceExpr), ImportAcc) -> ImportAcc
+  collectImportsMaybeExpr <- (opt, acc) =>
+    match (opt) {
+      @Some(e) => collectImportsExpr(e, acc),
+      @None => acc
+    }
+
+  collectImportsExprs: (List(SurfaceExpr), ImportAcc) -> ImportAcc
+  collectImportsExprs <- (xs, acc) =>
+    match (xs) {
+      @[] => acc,
+      @[x, ...rest] => collectImportsExprs(rest, collectImportsExpr(x, acc))
+    }
+
+  collectImportsParams: (
+    List({ name: Maybe(String), annotation: SurfaceExpr, span: Span }),
+    ImportAcc
+  ) -> ImportAcc
+  collectImportsParams <- (ps, acc) =>
+    match (ps) {
+      @[] => acc,
+      @[p, ...rest] =>
+        collectImportsParams(rest, collectImportsExpr(p.annotation, acc))
+    }
+
+  collectImportsItems: (List(SurfaceItem), ImportAcc) -> ImportAcc
+  collectImportsItems <- (items, acc) =>
+    match (items) {
+      @[] => acc,
+      @[item, ...rest] =>
+        let next = match (item) {
+          @ItemImport(path, _) => recordImportPath(path, acc),
+          @ItemImportImpl(path, _) => recordImportPath(path, acc),
+          @ItemBinding(_, ann, val, _, _) =>
+            collectImportsExpr(val, collectImportsMaybeExpr(ann, acc)),
+          @ItemSignature(_, ann, _) => collectImportsExpr(ann, acc),
+          @ItemPatBinding(_, val, _) => collectImportsExpr(val, acc),
+          @ItemInstance(head, _, cs, body, _) =>
+            let a1 = collectImportsExpr(head, acc) in
+            let a2 = collectImportsExprs(cs, a1) in
+            collectImportsExpr(body, a2),
+          @ItemMutual(ch, _) => collectImportsItems(ch, acc),
+          @ItemOracle(_, ann, _, _) => collectImportsMaybeExpr(ann, acc),
+          @ItemExport(val, _) => collectImportsExpr(val, acc),
+          @ItemExportImpl(_, _) => acc,
+          @ItemProofBlock(_, _, clauses, whereOpt, _) =>
+            let a1 = foldl(
+              clauses,
+              acc,
+              (a, c) =>
+                collectImportsMaybeExpr(
+                  c.value,
+                  collectImportsMaybeExpr(c.proposition, a)
+                )
+            ) in
+            match (whereOpt) {
+              @Some(ws) => collectImportsItems(ws, a1),
+              @None => a1
+            }
+        } in
+        collectImportsItems(rest, next)
+    }
+}
+
+collectSurfaceImports: SurfaceProgram -> List(String)
+collectSurfaceImports = prog =>
+  let res = collectImportsItems(
+    prog.items,
+    { paths = [], seen = M.empty<String, Bool>() }
+  ) in
+  reverse(res.paths)
+
+collectExportImplLoop: (List(SurfaceItem), ImportAcc) -> List(String)
+collectExportImplLoop <- (items, acc) =>
+  match (items) {
+    @[] => reverse(acc.paths),
+    @[@ItemExportImpl(path, _), ...rest] =>
+      collectExportImplLoop(rest, recordImportPath(path, acc)),
+    @[_, ...rest] => collectExportImplLoop(rest, acc)
+  }
+
+collectExportImplPaths: SurfaceProgram -> List(String)
+collectExportImplPaths = prog =>
+  collectExportImplLoop(
+    prog.items,
+    { paths = [], seen = M.empty<String, Bool>() }
+  )
+
+mergeDepsLoop: (List(String), M.Map(String, Bool), List(String)) -> List(String)
+mergeDepsLoop <- (xs, seen, acc) =>
+  match (xs) {
+    @[] => reverse(acc),
+    @[x, ...rest] =>
+      if M.member<String, Bool>(seen, x) then
+        mergeDepsLoop(rest, seen, acc)
+      else
+        mergeDepsLoop(rest, M.insert<String, Bool>(seen, x, True), [x, ...acc])
+  }
+
+mergeModuleDependencies: (List(String), List(String)) -> List(String)
+mergeModuleDependencies = (declDeps, implDeps) =>
+  mergeDepsLoop(
+    appendList<String>(declDeps, implDeps),
+    M.empty<String, Bool>(),
+    []
+  )
+
+findImportSpanLoop: (List(SurfaceItem), String) -> Maybe(Span)
+findImportSpanLoop <- (items, path) =>
+  match (items) {
+    @[] => None,
+    @[@ItemImport(p, sp), ...rest] =>
+      if p == path then Some(sp) else findImportSpanLoop(rest, path),
+    @[@ItemImportImpl(p, sp), ...rest] =>
+      if p == path then Some(sp) else findImportSpanLoop(rest, path),
+    @[@ItemBinding(_, _, @EImport(p, sp), _, _), ...rest] =>
+      if p == path then Some(sp) else findImportSpanLoop(rest, path),
+    @[@ItemPatBinding(_, @EImport(p, sp), _), ...rest] =>
+      if p == path then Some(sp) else findImportSpanLoop(rest, path),
+    @[_, ...rest] => findImportSpanLoop(rest, path)
+  }
+
+fileExists: (String, affine IO) -> { exists: Bool, io: affine IO }
+fileExists = (path, io) =>
+  let @{ res = result, io1 = io } = os.exists(path, io) in
+  match (res) {
+    @Ok(b) => { exists = b, io = io1 },
+    @Err(_) => { exists = False, io = io1 }
+  }
+
+showIoError: IOError -> String
+showIoError =
+  @NotFound(s) => "file not found: " + s
+  <| @PermissionDenied(s) => "permission denied: " + s
+  <| @InvalidPath(s) => "invalid path: " + s
+  <| @IoFailure(s) => "I/O failure: " + s
+
+readSourceFile: (String, affine IO) -> {
+  result: Result(String, Diagnostic),
+  io: affine IO
+}
+readSourceFile = (path, io) =>
+  let @{ res = result, io1 = io } = os.readFile(path, io) in
+  match (res) {
+    @Ok(src) => { result = Ok(src), io = io1 },
+    @Err(err) => {
+      result = Err(modErr("io-error", showIoError(err), None, Some(path))),
+      io = io1
+    }
+  }
+
+walkUpForStdlib: (String, Int, affine IO) -> {
+  found: Maybe(String),
+  io: affine IO
+}
+walkUpForStdlib <- (dir, remaining, io) =>
+  if remaining <= 0 then
+    { found = None, io = io }
+  else
+    let candidate = ensureTrailingSlash(joinPath(dir, "stdlib")) in
+    let @{ exists, io1 = io } = fileExists(candidate + "prelude.ctm", io) in
+    if exists then
+      { found = Some(candidate), io = io1 }
+    else
+      match (parentDir(dir)) {
+        @Some(p) => walkUpForStdlib(p, remaining - 1, io1),
+        @None => { found = None, io = io1 }
+      }
+
+probeRelativeStdlib: (List(String), affine IO) -> {
+  found: Maybe(String),
+  io: affine IO
+}
+probeRelativeStdlib <- (candidates, io) =>
+  match (candidates) {
+    @[] => { found = None, io = io },
+    @[dir, ...rest] =>
+      let norm = ensureTrailingSlash(dir) in
+      let @{ exists, io1 = io } = fileExists(norm + "prelude.ctm", io) in
+      if exists then
+        { found = Some(norm), io = io1 }
+      else
+        probeRelativeStdlib(rest, io1)
+  }
+
+discoverStdRoot: (String, affine IO) -> {
+  result: Result(String, Diagnostic),
+  io: affine IO
+}
+discoverStdRoot = (startDir, io) =>
+  let @{ envRes = result, io1 = io } = os.getEnv("CASTAM_STDLIB", io) in
+  match (envRes) {
+    @Some(envDir) =>
+      if envDir != "" then
+        let norm = ensureTrailingSlash(envDir) in
+        let @{ exists, io2 = io } = fileExists(norm + "prelude.ctm", io1) in
+        if exists then
+          { result = Ok(norm), io = io2 }
+        else
+          {
+            result = Err(
+              modErr(
+                "stdlib-not-found",
+                "CASTAM_STDLIB does not contain prelude.ctm: " + norm,
+                None,
+                None
+              )
+            ),
+            io = io2
+          }
+      else
+        let @{ found, io2 = io } = walkUpForStdlib(startDir, 12, io1) in
+        match (found) {
+          @Some(dir) => { result = Ok(dir), io = io2 },
+          @None =>
+            let @{ relFound = found, io3 = io } = probeRelativeStdlib(
+              ["stdlib/", "../stdlib/", "../../stdlib/", "../../../stdlib/"],
+              io2
+            ) in
+            match (relFound) {
+              @Some(dir) => { result = Ok(dir), io = io3 },
+              @None => {
+                result = Err(
+                  modErr(
+                    "stdlib-not-found",
+                    "could not locate stdlib/prelude.ctm",
+                    None,
+                    None
+                  )
+                ),
+                io = io3
+              }
+            }
+        },
+    @None =>
+      let @{ found, io2 = io } = walkUpForStdlib(startDir, 12, io1) in
+      match (found) {
+        @Some(dir) => { result = Ok(dir), io = io2 },
+        @None =>
+          let @{ relFound = found, io3 = io } = probeRelativeStdlib(
+            ["stdlib/", "../stdlib/", "../../stdlib/", "../../../stdlib/"],
+            io2
+          ) in
+          match (relFound) {
+            @Some(dir) => { result = Ok(dir), io = io3 },
+            @None => {
+              result = Err(
+                modErr(
+                  "stdlib-not-found",
+                  "could not locate stdlib/prelude.ctm",
+                  None,
+                  None
+                )
+              ),
+              io = io3
+            }
+          }
+      }
+  }
+
+discoverGlobalLibRoots: affine IO -> { roots: List(String), io: affine IO }
+discoverGlobalLibRoots = io =>
+  let @{ envRes = result, io1 = io } = os.getEnv("CASTAM_LIB", io) in
+  match (envRes) {
+    @Some(val) =>
+      if val != "" then
+        let parts = filter(Strings.split(val, ":"), s => s != "") in
+        { roots = map(parts, ensureTrailingSlash), io = io1 }
+      else
+        let @{ homeRes = result, io2 = io } = os.getEnv("HOME", io1) in
+        let roots = match (homeRes) {
+          @Some(h) => [ensureTrailingSlash(joinPath(h, ".castam/lib"))],
+          @None => []
+        } in
+        { roots = roots, io = io2 },
+    @None =>
+      let @{ homeRes = result, io2 = io } = os.getEnv("HOME", io1) in
+      let roots = match (homeRes) {
+        @Some(h) => [ensureTrailingSlash(joinPath(h, ".castam/lib"))],
+        @None => []
+      } in
+      { roots = roots, io = io2 }
+  }
+
+defaultProjectConfig: String -> ProjectConfig
+defaultProjectConfig = dir =>
+  let norm = ensureTrailingSlash(dir) in
+  {
+    manifestPath = None,
+    directory = norm,
+    name = baseName(norm),
+    root = norm,
+    libTable = M.empty<String, String>(),
+    mainModule = None,
+    entry = None,
+    manifestPresent = False
+  }
+
+defaultManifestEvaluator: ManifestEvaluator
+defaultManifestEvaluator = (_, dir, io) => {
+  result = Ok(defaultProjectConfig(dir)),
+  io = io
+}
+
+loadProjectConfig: (String, ManifestEvaluator, affine IO) -> {
+  result: Result(ProjectConfig, Diagnostic),
+  io: affine IO
+}
+loadProjectConfig = (dir, evalManifest, io) =>
+  let norm = ensureTrailingSlash(dir) in
+  let manifestFile = norm + "project.ctm" in
+  let @{ exists, io1 = io } = fileExists(manifestFile, io) in
+  if exists then
+    evalManifest(manifestFile, norm, io1)
+  else
+    { result = Ok(defaultProjectConfig(norm)), io = io1 }
+
+makeLibraryContext: (ProjectConfig, String, List(String)) -> LibraryContext
+makeLibraryContext = (cfg, stdRoot, globalRoots) => {
+  canonicalLibId = None,
+  manifestName = if cfg.manifestPresent then Some(cfg.name) else None,
+  rootDir = ensureTrailingSlash(cfg.root),
+  libTable = cfg.libTable,
+  rootProjectDir = ensureTrailingSlash(cfg.root),
+  rootLibPrefix = None,
+  stdRoot = ensureTrailingSlash(stdRoot),
+  globalLibRoots = globalRoots
+}
+
+makeSimpleLibraryContext: (String, String, List(String)) -> LibraryContext
+makeSimpleLibraryContext = (rootDir, stdRoot, globalRoots) =>
+  let norm = ensureTrailingSlash(rootDir) in
+  {
+    canonicalLibId = None,
+    manifestName = None,
+    rootDir = norm,
+    libTable = M.empty<String, String>(),
+    rootProjectDir = norm,
+    rootLibPrefix = None,
+    stdRoot = ensureTrailingSlash(stdRoot),
+    globalLibRoots = globalRoots
+  }
+
+stdLibraryContext: LibraryContext -> LibraryContext
+stdLibraryContext = parent => {
+  canonicalLibId = Some("std"),
+  manifestName = Some("std"),
+  rootDir = parent.stdRoot,
+  libTable = M.empty<String, String>(),
+  rootProjectDir = parent.stdRoot,
+  rootLibPrefix = Some("std"),
+  stdRoot = parent.stdRoot,
+  globalLibRoots = parent.globalLibRoots
+}
+
+relativeDirPath: (String, String) -> Result(String, Diagnostic)
+relativeDirPath = (dir, baseDir) =>
+  let d = ensureTrailingSlash(dir) in
+  let b = ensureTrailingSlash(baseDir) in
+  if d == b then
+    Ok("")
+  else if Strings.startsWith(d, b) then
+    let bLen = Strings.length(b) in
+    let dLen = Strings.length(d) in
+    let tail = Strings.substring(d, bLen, natSub(dLen, bLen)) in
+    Ok(stripTrailingSlash(tail))
+  else
+    Err(
+      modErr(
+        "invalid-project-manifest",
+        "library directory " + show(d) + " escapes project root " + show(b),
+        None,
+        None
+      )
+    )
+
+childCanonicalLibId: (LibraryContext, String) ->
+  Result(Maybe(String), Diagnostic)
+childCanonicalLibId = (parent, dir) =>
+  let @Ok(rel) = relativeDirPath(dir, parent.rootProjectDir)
+    else! @Err(e) => Err(e) in
+  match (parent.rootLibPrefix) {
+    @Some(pref) =>
+      if rel != "" then Ok(Some(pref + "/" + rel)) else Ok(Some(pref)),
+    @None => if rel != "" then Ok(Some(rel)) else Ok(None)
+  }
+
+ResolvedFiles = {
+  implPath: Maybe(String),
+  declPath: Maybe(String),
+  ffiPath: Maybe(String),
+  found: Bool
+}
+
+resolveFilesInRoot: (String, String, Maybe(Span), affine IO) -> {
+  result: Result(ResolvedFiles, Diagnostic),
+  io: affine IO
+}
+resolveFilesInRoot = (root, relPath, span, io) =>
+  let base = ensureTrailingSlash(root) + relPath in
+  let ctm = base + ".ctm" in
+  let dctm = base + ".d.ctm" in
+  let ffi = base + ".ffi.ctm" in
+  let @{ hasCtm = exists, io1 = io } = fileExists(ctm, io) in
+  let @{ hasDctm = exists, io2 = io } = fileExists(dctm, io1) in
+  let @{ hasFfi = exists, io3 = io } = fileExists(ffi, io2) in
+  if hasCtm then
+    {
+      result = Ok({
+        implPath = Some(ctm),
+        declPath = if hasDctm then Some(dctm) else None,
+        ffiPath = if hasFfi then Some(ffi) else None,
+        found = True
+      }),
+      io = io3
+    }
+  else if hasFfi then
+    {
+      result = Err(
+        modErr(
+          "missing-module-implementation",
+          "FFI binding has no module implementation",
+          span,
+          Some(ffi)
+        )
+      ),
+      io = io3
+    }
+  else if hasDctm then
+    {
+      result = Ok({
+        implPath = None,
+        declPath = Some(dctm),
+        ffiPath = None,
+        found = True
+      }),
+      io = io3
+    }
+  else
+    {
+      result = Ok({
+        implPath = None,
+        declPath = None,
+        ffiPath = None,
+        found = False
+      }),
+      io = io3
+    }
+
+ResolvedModule = {
+  canonicalId: String,
+  targetCtx: LibraryContext,
+  implPath: Maybe(String),
+  declPath: Maybe(String),
+  ffiPath: Maybe(String)
+}
+
+cacheKeyForCtx: (Maybe(String), String, Maybe(String)) -> String
+cacheKeyForCtx = (cid, dir, pref) =>
+  let c = match (cid) {
+    @Some(s) => s,
+    @None => ""
+  } in
+  let p = match (pref) {
+    @Some(s) => s,
+    @None => ""
+  } in
+  c + "|" + dir + "|" + p
+
+loadChildContext: (
+  LibraryContext,
+  String,
+  Maybe(String),
+  Maybe(String),
+  Maybe(String),
+  ManifestEvaluator,
+  GraphState,
+  affine IO
+) -> {
+  result: Result({ ctx: LibraryContext, graph: GraphState }, Diagnostic),
+  io: affine IO
+}
+loadChildContext = (
+  parent,
+  dir,
+  canonId,
+  rootProjOpt,
+  rootPref,
+  evalManifest,
+  graph,
+  io
+) =>
+  let dirStr = ensureTrailingSlash(dir) in
+  let key = cacheKeyForCtx(canonId, dirStr, rootPref) in
+  match (M.lookup<String, LibraryContext>(graph.ctxCache, key)) {
+    @Some(cached) => { result = Ok({ ctx = cached, graph = graph }), io = io },
+    @None =>
+      let manifestFile = dirStr + "project.ctm" in
+      let @{ hasManifest = exists, io1 = io } = fileExists(manifestFile, io) in
+      if hasManifest then
+        let @{ cfgRes = result, io2 = io } = evalManifest(
+          manifestFile,
+          dirStr,
+          io1
+        ) in
+        match (cfgRes) {
+          @Err(e) => { result = Err(e), io = io2 },
+          @Ok(cfg) =>
+            let rootProj = match (rootProjOpt) {
+              @Some(r) => r,
+              @None => ensureTrailingSlash(cfg.root)
+            } in
+            let childCtx: LibraryContext = {
+              canonicalLibId = canonId,
+              manifestName = Some(cfg.name),
+              rootDir = ensureTrailingSlash(cfg.root),
+              libTable = cfg.libTable,
+              rootProjectDir = rootProj,
+              rootLibPrefix = rootPref,
+              stdRoot = parent.stdRoot,
+              globalLibRoots = parent.globalLibRoots
+            } in
+            let nextGraph = {
+              ...graph,
+              ctxCache = M.insert<String, LibraryContext>(
+                graph.ctxCache,
+                key,
+                childCtx
+              )
+            } in
+            { result = Ok({ ctx = childCtx, graph = nextGraph }), io = io2 }
+        }
+      else
+        let rootProj = match (rootProjOpt) {
+          @Some(r) => r,
+          @None => dirStr
+        } in
+        let childCtx: LibraryContext = {
+          canonicalLibId = canonId,
+          manifestName = None,
+          rootDir = dirStr,
+          libTable = M.empty<String, String>(),
+          rootProjectDir = rootProj,
+          rootLibPrefix = rootPref,
+          stdRoot = parent.stdRoot,
+          globalLibRoots = parent.globalLibRoots
+        } in
+        let nextGraph = {
+          ...graph,
+          ctxCache = M.insert<String, LibraryContext>(
+            graph.ctxCache,
+            key,
+            childCtx
+          )
+        } in
+        { result = Ok({ ctx = childCtx, graph = nextGraph }), io = io1 }
+  }
+
+searchGlobalRootsLoop: (
+  LibraryContext,
+  List(String),
+  String,
+  String,
+  String,
+  Maybe(Span),
+  ManifestEvaluator,
+  GraphState,
+  affine IO
+) -> {
+  result: Result({ resolved: ResolvedModule, graph: GraphState }, Diagnostic),
+  io: affine IO
+}
+searchGlobalRootsLoop <- (
+  ctx,
+  roots,
+  libName,
+  relPath,
+  spec,
+  span,
+  evalManifest,
+  graph,
+  io
+) =>
+  match (roots) {
+    @[] => {
+      result = Err(
+        modErr(
+          "module-not-found",
+          "module " + show(spec) + " was not found",
+          span,
+          None
+        )
+      ),
+      io = io
+    },
+    @[gRoot, ...rest] =>
+      let candidate = ensureTrailingSlash(gRoot) + libName + "/" in
+      let @{ hasProj = exists, io1 = io } = fileExists(
+        candidate + "project.ctm",
+        io
+      ) in
+      let @{ filesRes = result, io2 = io } = resolveFilesInRoot(
+        candidate,
+        relPath,
+        span,
+        io1
+      ) in
+      match (filesRes) {
+        @Err(e) => { result = Err(e), io = io2 },
+        @Ok(files) =>
+          if hasProj || files.found then
+            let @{ childRes = result, io3 = io } = loadChildContext(
+              ctx,
+              candidate,
+              Some(libName),
+              None,
+              Some(libName),
+              evalManifest,
+              graph,
+              io2
+            ) in
+            match (childRes) {
+              @Err(e) => { result = Err(e), io = io3 },
+              @Ok(@{ childCtx = ctx, g2 = graph }) =>
+                let @{ rFiles = result, io4 = io } = resolveFilesInRoot(
+                  childCtx.rootDir,
+                  relPath,
+                  span,
+                  io3
+                ) in
+                match (rFiles) {
+                  @Err(e) => { result = Err(e), io = io4 },
+                  @Ok(rf) =>
+                    if rf.found then
+                      {
+                        result = Ok({
+                          resolved = {
+                            canonicalId = canonicalModuleId(
+                              childCtx.canonicalLibId,
+                              relPath
+                            ),
+                            targetCtx = childCtx,
+                            implPath = rf.implPath,
+                            declPath = rf.declPath,
+                            ffiPath = rf.ffiPath
+                          },
+                          graph = g2
+                        }),
+                        io = io4
+                      }
+                    else
+                      {
+                        result = Err(
+                          modErr(
+                            "module-not-found",
+                            "module "
+                              + show(spec)
+                              + " was not found in library "
+                              + show(libName),
+                            span,
+                            None
+                          )
+                        ),
+                        io = io4
+                      }
+                }
+            }
+          else
+            searchGlobalRootsLoop(
+              ctx,
+              rest,
+              libName,
+              relPath,
+              spec,
+              span,
+              evalManifest,
+              graph,
+              io2
+            )
+      }
+  }
+
+resolveModuleSpec: (
+  LibraryContext,
+  String,
+  Maybe(Span),
+  ManifestEvaluator,
+  GraphState,
+  affine IO
+) -> {
+  result: Result({ resolved: ResolvedModule, graph: GraphState }, Diagnostic),
+  io: affine IO
+}
+resolveModuleSpec = (ctx, spec, span, evalManifest, graph, io) =>
+  match (parseModuleSpec(spec, span)) {
+    @Err(e) => { result = Err(e), io = io },
+    @Ok(@{ libName, relPath }) =>
+      match (libName) {
+        @Some("std") =>
+          if relPath == "prelude" then
+            {
+              result = Err(
+                modErr(
+                  "reserved-module-name",
+                  "standard prelude is not an importable module",
+                  span,
+                  None
+                )
+              ),
+              io = io
+            }
+          else
+            let inStd = match (ctx.canonicalLibId) {
+              @Some("std") => True,
+              _ => False
+            } in
+            if relPath == "primitive" && !inStd then
+              {
+                result = Err(
+                  modErr(
+                    "internal-module",
+                    "std:primitive is internal to the standard library",
+                    span,
+                    None
+                  )
+                ),
+                io = io
+              }
+            else
+              let ctm = ctx.stdRoot + relPath + ".ctm" in
+              let @{ exists, io1 = io } = fileExists(ctm, io) in
+              if exists then
+                {
+                  result = Ok({
+                    resolved = {
+                      canonicalId = canonicalModuleId(Some("std"), relPath),
+                      targetCtx = stdLibraryContext(ctx),
+                      implPath = Some(ctm),
+                      declPath = None,
+                      ffiPath = None
+                    },
+                    graph = graph
+                  }),
+                  io = io1
+                }
+              else
+                {
+                  result = Err(
+                    modErr(
+                      "module-not-found",
+                      "standard library module "
+                        + show(spec)
+                        + " was not found",
+                      span,
+                      None
+                    )
+                  ),
+                  io = io1
+                },
+        @None =>
+          let @{ filesRes = result, io1 = io } = resolveFilesInRoot(
+            ctx.rootDir,
+            relPath,
+            span,
+            io
+          ) in
+          match (filesRes) {
+            @Err(e) => { result = Err(e), io = io1 },
+            @Ok(rf) =>
+              if rf.found then
+                {
+                  result = Ok({
+                    resolved = {
+                      canonicalId = canonicalModuleId(
+                        ctx.canonicalLibId,
+                        relPath
+                      ),
+                      targetCtx = ctx,
+                      implPath = rf.implPath,
+                      declPath = rf.declPath,
+                      ffiPath = rf.ffiPath
+                    },
+                    graph = graph
+                  }),
+                  io = io1
+                }
+              else
+                {
+                  result = Err(
+                    modErr(
+                      "module-not-found",
+                      "module " + show(spec) + " was not found",
+                      span,
+                      None
+                    )
+                  ),
+                  io = io1
+                }
+          },
+        @Some(lib) =>
+          let matchesSelf = match (ctx.manifestName) {
+            @Some(mName) => mName == lib,
+            @None => False
+          } in
+          if matchesSelf then
+            let @{ filesRes = result, io1 = io } = resolveFilesInRoot(
+              ctx.rootDir,
+              relPath,
+              span,
+              io
+            ) in
+            match (filesRes) {
+              @Err(e) => { result = Err(e), io = io1 },
+              @Ok(rf) =>
+                if rf.found then
+                  {
+                    result = Ok({
+                      resolved = {
+                        canonicalId = canonicalModuleId(
+                          ctx.canonicalLibId,
+                          relPath
+                        ),
+                        targetCtx = ctx,
+                        implPath = rf.implPath,
+                        declPath = rf.declPath,
+                        ffiPath = rf.ffiPath
+                      },
+                      graph = graph
+                    }),
+                    io = io1
+                  }
+                else
+                  {
+                    result = Err(
+                      modErr(
+                        "module-not-found",
+                        "module " + show(spec) + " was not found",
+                        span,
+                        None
+                      )
+                    ),
+                    io = io1
+                  }
+            }
+          else
+            match (M.lookup<String, String>(ctx.libTable, lib)) {
+              @Some(dir) =>
+                match (childCanonicalLibId(ctx, dir)) {
+                  @Err(e) => { result = Err(e), io = io },
+                  @Ok(childId) =>
+                    let @{ childRes = result, io1 = io } = loadChildContext(
+                      ctx,
+                      dir,
+                      childId,
+                      Some(ctx.rootProjectDir),
+                      ctx.rootLibPrefix,
+                      evalManifest,
+                      graph,
+                      io
+                    ) in
+                    match (childRes) {
+                      @Err(e) => { result = Err(e), io = io1 },
+                      @Ok(@{ childCtx = ctx, g2 = graph }) =>
+                        let @{
+                          filesRes = result,
+                          io2 = io
+                        } = resolveFilesInRoot(
+                          childCtx.rootDir,
+                          relPath,
+                          span,
+                          io1
+                        ) in
+                        match (filesRes) {
+                          @Err(e) => { result = Err(e), io = io2 },
+                          @Ok(rf) =>
+                            if rf.found then
+                              {
+                                result = Ok({
+                                  resolved = {
+                                    canonicalId = canonicalModuleId(
+                                      childCtx.canonicalLibId,
+                                      relPath
+                                    ),
+                                    targetCtx = childCtx,
+                                    implPath = rf.implPath,
+                                    declPath = rf.declPath,
+                                    ffiPath = rf.ffiPath
+                                  },
+                                  graph = g2
+                                }),
+                                io = io2
+                              }
+                            else
+                              {
+                                result = Err(
+                                  modErr(
+                                    "module-not-found",
+                                    "module "
+                                      + show(spec)
+                                      + " was not found in library "
+                                      + show(lib),
+                                    span,
+                                    None
+                                  )
+                                ),
+                                io = io2
+                              }
+                        }
+                    }
+                },
+              @None =>
+                searchGlobalRootsLoop(
+                  ctx,
+                  ctx.globalLibRoots,
+                  lib,
+                  relPath,
+                  spec,
+                  span,
+                  evalManifest,
+                  graph,
+                  io
+                )
+            }
+      }
+  }
+
+resolveDepMapLoop: (
+  LibraryContext,
+  List(String),
+  SurfaceProgram,
+  Maybe(SurfaceProgram),
+  ManifestEvaluator,
+  GraphState,
+  List(String),
+  M.Map(String, Bool),
+  M.Map(String, String),
+  affine IO
+) -> {
+  result: Result(
+    { deps: List(String), depMap: M.Map(String, String), graph: GraphState },
+    Diagnostic
+  ),
+  io: affine IO
+}
+resolveDepMapLoop <- (
+  ctx,
+  rawDeps,
+  implSurf,
+  declSurfOpt,
+  evalManifest,
+  graph,
+  depsAcc,
+  seenDeps,
+  depMap,
+  io
+) =>
+  match (rawDeps) {
+    @[] => {
+      result = Ok({ deps = reverse(depsAcc), depMap = depMap, graph = graph }),
+      io = io
+    },
+    @[rawDep, ...rest] =>
+      let span = match (findImportSpanLoop(implSurf.items, rawDep)) {
+        @Some(sp) => Some(sp),
+        @None =>
+          match (declSurfOpt) {
+            @Some(ds) => findImportSpanLoop(ds.items, rawDep),
+            @None => None
+          }
+      } in
+      let @{ res = result, io1 = io } = resolveModuleSpec(
+        ctx,
+        rawDep,
+        span,
+        evalManifest,
+        graph,
+        io
+      ) in
+      match (res) {
+        @Err(e) => { result = Err(e), io = io1 },
+        @Ok(@{ resolved, g2 = graph }) =>
+          let depId = resolved.canonicalId in
+          let nextMap = M.insert<String, String>(depMap, rawDep, depId) in
+          let @{ nextDeps, nextSeen } = if M.member<String, Bool>(
+            seenDeps,
+            depId
+          ) then
+            { nextDeps = depsAcc, nextSeen = seenDeps }
+          else
+            {
+              nextDeps = [depId, ...depsAcc],
+              nextSeen = M.insert<String, Bool>(seenDeps, depId, True)
+            } in
+          resolveDepMapLoop(
+            ctx,
+            rest,
+            implSurf,
+            declSurfOpt,
+            evalManifest,
+            g2,
+            nextDeps,
+            nextSeen,
+            nextMap,
+            io1
+          )
+      }
+  }
+
+resolveExportImplMapLoop: (
+  LibraryContext,
+  List(String),
+  M.Map(String, Bool),
+  ManifestEvaluator,
+  GraphState,
+  M.Map(String, String),
+  affine IO
+) -> { depMap: M.Map(String, String), graph: GraphState, io: affine IO }
+resolveExportImplMapLoop <- (
+  ctx,
+  exportPaths,
+  canonDepSet,
+  evalManifest,
+  graph,
+  depMap,
+  io
+) =>
+  match (exportPaths) {
+    @[] => { depMap = depMap, graph = graph, io = io },
+    @[ep, ...rest] =>
+      if M.member<String, String>(depMap, ep) then
+        resolveExportImplMapLoop(
+          ctx,
+          rest,
+          canonDepSet,
+          evalManifest,
+          graph,
+          depMap,
+          io
+        )
+      else
+        let @{ res = result, io1 = io } = resolveModuleSpec(
+          ctx,
+          ep,
+          None,
+          evalManifest,
+          graph,
+          io
+        ) in
+        match (res) {
+          @Ok(@{ resolved, g2 = graph }) =>
+            let nextMap = if M.member<String, Bool>(
+              canonDepSet,
+              resolved.canonicalId
+            ) then
+              M.insert<String, String>(depMap, ep, resolved.canonicalId)
+            else
+              depMap in
+            resolveExportImplMapLoop(
+              ctx,
+              rest,
+              canonDepSet,
+              evalManifest,
+              g2,
+              nextMap,
+              io1
+            ),
+          @Err(_) =>
+            resolveExportImplMapLoop(
+              ctx,
+              rest,
+              canonDepSet,
+              evalManifest,
+              graph,
+              depMap,
+              io1
+            )
+        }
+  }
+
+buildCanonDepSet: (List(String), M.Map(String, Bool)) -> M.Map(String, Bool)
+buildCanonDepSet <- (xs, acc) =>
+  match (xs) {
+    @[] => acc,
+    @[x, ...rest] =>
+      buildCanonDepSet(rest, M.insert<String, Bool>(acc, x, True))
+  }
+
+emptyProgram: SurfaceProgram = {
+  items = [],
+  span = { startLine = 1, startColumn = 1, endLine = 1, endColumn = 1 }
+}
+
+parseDeclFile: (String, Bool, affine IO) -> {
+  result: Result(
+    {
+      source: String,
+      surface: SurfaceProgram,
+      declarations: List(SurfaceItem)
+    },
+    Diagnostic
+  ),
+  io: affine IO
+}
+parseDeclFile = (declPath, allowExports, io) =>
+  let @{ srcRes = result, io1 = io } = readSourceFile(declPath, io) in
+  match (srcRes) {
+    @Err(e) => { result = Err(e), io = io1 },
+    @Ok(src) =>
+      match (parseProgram(src)) {
+        @Err(e) => { result = Err(diagWithPath(e, declPath)), io = io1 },
+        @Ok(surf) =>
+          match (
+            validateDeclarationItems(surf.items, allowExports, Some(declPath))
+          ) {
+            @Err(e) => { result = Err(e), io = io1 },
+            @Ok(decls) => {
+              result = Ok({
+                source = src,
+                surface = surf,
+                declarations = decls
+              }),
+              io = io1
+            }
+          }
+      }
+  }
+
+ImplLoadOut = { source: Maybe(String), surface: SurfaceProgram }
+
+loadImplSurface: (Maybe(String), affine IO) -> {
+  result: Result(ImplLoadOut, Diagnostic),
+  io: affine IO
+}
+loadImplSurface = (implPath, io) =>
+  match (implPath) {
+    @Some(p) =>
+      let @{ sRes = result, io1 = io } = readSourceFile(p, io) in
+      match (sRes) {
+        @Err(e) => { result = Err(e), io = io1 },
+        @Ok(src) =>
+          match (parseProgram(src)) {
+            @Err(e) => { result = Err(diagWithPath(e, p)), io = io1 },
+            @Ok(surf) => {
+              result = Ok({ source = Some(src), surface = surf }),
+              io = io1
+            }
+          }
+      },
+    @None => { result = Ok({ source = None, surface = emptyProgram }), io = io }
+  }
+
+DeclLoadOut = {
+  declSrc: Maybe(String),
+  declSurf: Maybe(SurfaceProgram),
+  decls: List(SurfaceItem)
+}
+
+loadDeclSurface: (Maybe(String), Bool, affine IO) -> {
+  result: Result(DeclLoadOut, Diagnostic),
+  io: affine IO
+}
+loadDeclSurface = (declPath, standalone, io) =>
+  match (declPath) {
+    @Some(dp) =>
+      let @{ dRes = result, io1 = io } = parseDeclFile(dp, standalone, io) in
+      match (dRes) {
+        @Err(e) => { result = Err(e), io = io1 },
+        @Ok(parsed) => {
+          result = Ok({
+            declSrc = Some(parsed.source),
+            declSurf = Some(parsed.surface),
+            decls = parsed.declarations
+          }),
+          io = io1
+        }
+      },
+    @None => {
+      result = Ok({ declSrc = None, declSurf = None, decls = [] }),
+      io = io
+    }
+  }
+
+loadFfiForModule: (
+  Bool,
+  List(SurfaceItem),
+  Maybe(String),
+  Maybe(String),
+  Maybe(String),
+  affine IO
+) -> { result: Result(Maybe(FfiManifest), Diagnostic), io: affine IO }
+loadFfiForModule = (standalone, oracles, implPath, declPath, ffiPath, io) =>
+  let hasOracles = match (oracles) {
+    @[] => False,
+    _ => True
+  } in
+  if standalone && hasOracles then
+    {
+      result = Err(
+        modErr(
+          "missing-module-implementation",
+          "declaration file has no module implementation",
+          None,
+          declPath
+        )
+      ),
+      io = io
+    }
+  else if hasOracles && isNone(ffiPath) then
+    {
+      result = Err(
+        modErr(
+          "missing-ffi-binding",
+          "module oracle declarations have no FFI binding manifest",
+          None,
+          implPath
+        )
+      ),
+      io = io
+    }
+  else
+    match (ffiPath) {
+      @Some(fp) =>
+        let @{ bRes = result, io1 = io } = readSourceFile(fp, io) in
+        match (bRes) {
+          @Err(e) => { result = Err(e), io = io1 },
+          @Ok(bSrc) =>
+            match (parseFfiManifest(bSrc)) {
+              @Err(e) => { result = Err(diagWithPath(e, fp)), io = io1 },
+              @Ok(manifest) =>
+                match (validateFfiManifest(manifest, oracles, fp)) {
+                  @Err(e) => { result = Err(e), io = io1 },
+                  @Ok(valid) => { result = Ok(Some(valid)), io = io1 }
+                }
+            }
+        },
+      @None => { result = Ok(None), io = io }
+    }
+
+mutual {
+  visitDepsLoop: (
+    LibraryContext,
+    List(String),
+    SurfaceProgram,
+    Maybe(SurfaceProgram),
+    List(String),
+    ManifestEvaluator,
+    GraphState,
+    affine IO
+  ) -> { result: Result(GraphState, Diagnostic), io: affine IO }
+  visitDepsLoop <- (
+    ctx,
+    deps,
+    implSurf,
+    declSurfOpt,
+    stack,
+    evalManifest,
+    graph,
+    io
+  ) =>
+    match (deps) {
+      @[] => { result = Ok(graph), io = io },
+      @[dep, ...rest] =>
+        let span = match (findImportSpanLoop(implSurf.items, dep)) {
+          @Some(sp) => Some(sp),
+          @None =>
+            match (declSurfOpt) {
+              @Some(ds) => findImportSpanLoop(ds.items, dep),
+              @None => None
+            }
+        } in
+        let @{ res = result, io1 = io } = visitModuleSource(
+          ctx,
+          dep,
+          span,
+          stack,
+          evalManifest,
+          graph,
+          io
+        ) in
+        match (res) {
+          @Err(e) => { result = Err(e), io = io1 },
+          @Ok(g2) =>
+            visitDepsLoop(
+              ctx,
+              rest,
+              implSurf,
+              declSurfOpt,
+              stack,
+              evalManifest,
+              g2,
+              io1
+            )
+        }
+    }
+
+  visitModuleSource: (
+    LibraryContext,
+    String,
+    Maybe(Span),
+    List(String),
+    ManifestEvaluator,
+    GraphState,
+    affine IO
+  ) -> { result: Result(GraphState, Diagnostic), io: affine IO }
+  visitModuleSource <- (ctx, spec, span, stack, evalManifest, graph, io) =>
+    let @{ resSpec = result, io1 = io } = resolveModuleSpec(
+      ctx,
+      spec,
+      span,
+      evalManifest,
+      graph,
+      io
+    ) in
+    match (resSpec) {
+      @Err(e) => { result = Err(e), io = io1 },
+      @Ok(@{ resolved, g1 = graph }) =>
+        let cid = resolved.canonicalId in
+        match (M.lookup<String, VisitStatus>(g1.visited, cid)) {
+          @Some(@StatusLoading) =>
+            let cycle = reverse([cid, ...stack]) in
+            {
+              result = Err(
+                modErr(
+                  "module-cycle",
+                  "module dependency cycle: " + Strings.join(cycle, " -> "),
+                  span,
+                  None
+                )
+              ),
+              io = io1
+            },
+          @Some(@StatusDone) => { result = Ok(g1), io = io1 },
+          @None =>
+            if cid == "std:primitive" then
+              {
+                result = Ok({
+                  ...g1,
+                  visited = M.insert<String, VisitStatus>(
+                    g1.visited,
+                    cid,
+                    StatusDone
+                  )
+                }),
+                io = io1
+              }
+            else
+              let @{ implRes = result, io2 = io } = loadImplSurface(
+                resolved.implPath,
+                io1
+              ) in
+              match (implRes) {
+                @Err(e) => { result = Err(e), io = io2 },
+                @Ok(@{ implSrc = source, implSurf = surface }) =>
+                  let standalone = isNone(resolved.implPath) in
+                  let @{ declRes = result, io3 = io } = loadDeclSurface(
+                    resolved.declPath,
+                    standalone,
+                    io2
+                  ) in
+                  match (declRes) {
+                    @Err(e) => { result = Err(e), io = io3 },
+                    @Ok(@{ declSrc, declSurf, decls }) =>
+                      let implDeps = collectSurfaceImports(implSurf) in
+                      let declDeps = match (declSurf) {
+                        @Some(ds) => collectSurfaceImports(ds),
+                        @None => []
+                      } in
+                      let rawDeps = mergeModuleDependencies(
+                        declDeps,
+                        implDeps
+                      ) in
+                      let oracles = appendList<SurfaceItem>(
+                        surfaceOracleDeclarations(decls, []),
+                        surfaceOracleDeclarations(implSurf.items, decls)
+                      ) in
+                      let @{ ffiRes = result, io4 = io } = loadFfiForModule(
+                        standalone,
+                        oracles,
+                        resolved.implPath,
+                        resolved.declPath,
+                        resolved.ffiPath,
+                        io3
+                      ) in
+                      match (ffiRes) {
+                        @Err(e) => { result = Err(e), io = io4 },
+                        @Ok(ffiManifest) =>
+                          let @{
+                            depMapRes = result,
+                            io5 = io
+                          } = resolveDepMapLoop(
+                            resolved.targetCtx,
+                            rawDeps,
+                            implSurf,
+                            declSurf,
+                            evalManifest,
+                            g1,
+                            [],
+                            M.empty<String, Bool>(),
+                            M.empty<String, String>(),
+                            io4
+                          ) in
+                          match (depMapRes) {
+                            @Err(e) => { result = Err(e), io = io5 },
+                            @Ok(@{ deps, depMap0 = depMap, g2 = graph }) =>
+                              let exportImpls = appendList<String>(
+                                match (declSurf) {
+                                  @Some(ds) => collectExportImplPaths(ds),
+                                  @None => []
+                                },
+                                collectExportImplPaths(implSurf)
+                              ) in
+                              let canonSet = buildCanonDepSet(
+                                deps,
+                                M.empty<String, Bool>()
+                              ) in
+                              let @{
+                                depMap,
+                                g3 = graph,
+                                io6 = io
+                              } = resolveExportImplMapLoop(
+                                resolved.targetCtx,
+                                exportImpls,
+                                canonSet,
+                                evalManifest,
+                                g2,
+                                depMap0,
+                                io5
+                              ) in
+                              let gLoading = {
+                                ...g3,
+                                visited = M.insert<String, VisitStatus>(
+                                  g3.visited,
+                                  cid,
+                                  StatusLoading
+                                )
+                              } in
+                              let @{
+                                depsVisitRes = result,
+                                io7 = io
+                              } = visitDepsLoop(
+                                resolved.targetCtx,
+                                rawDeps,
+                                implSurf,
+                                declSurf,
+                                [cid, ...stack],
+                                evalManifest,
+                                gLoading,
+                                io6
+                              ) in
+                              match (depsVisitRes) {
+                                @Err(e) => { result = Err(e), io = io7 },
+                                @Ok(gAfterDeps) =>
+                                  let modSource: ModuleSource = {
+                                    name = cid,
+                                    path = resolved.implPath,
+                                    surface = implSurf,
+                                    dependencies = deps,
+                                    dependencyMap = depMap,
+                                    declarations = decls,
+                                    oracles = oracles,
+                                    declarationPath = resolved.declPath,
+                                    declarationSource = declSrc,
+                                    declarationSurface = declSurf,
+                                    declarationStandalone = standalone,
+                                    ffiManifest = ffiManifest,
+                                    source = implSrc
+                                  } in
+                                  {
+                                    result = Ok({
+                                      ...gAfterDeps,
+                                      visited = M.insert<String, VisitStatus>(
+                                        gAfterDeps.visited,
+                                        cid,
+                                        StatusDone
+                                      ),
+                                      order = [modSource, ...gAfterDeps.order]
+                                    }),
+                                    io = io7
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+        }
+    }
+}
+
+loadModuleGraph: (LibraryContext, String, ManifestEvaluator, affine IO) -> {
+  result: Result(List(ModuleSource), Diagnostic),
+  io: affine IO
+}
+loadModuleGraph = (ctx, entrySpec, evalManifest, io) =>
+  let initGraph: GraphState = {
+    visited = M.empty<String, VisitStatus>(),
+    order = [],
+    ctxCache = M.empty<String, LibraryContext>()
+  } in
+  let @{ res = result, io1 = io } = visitModuleSource(
+    ctx,
+    entrySpec,
+    None,
+    [],
+    evalManifest,
+    initGraph,
+    io
+  ) in
+  match (res) {
+    @Err(e) => { result = Err(e), io = io1 },
+    @Ok(g) => { result = Ok(reverse(g.order)), io = io1 }
+  }
+
+loadSingleFileGraph: (String, String, ManifestEvaluator, affine IO) -> {
+  result: Result(List(ModuleSource), Diagnostic),
+  io: affine IO
+}
+loadSingleFileGraph = (filePath, stdRoot, evalManifest, io) =>
+  let rootDir = dirOfFile(filePath) in
+  let modName = stripCtmSuffix(baseName(filePath)) in
+  let @{ globalRoots = roots, io1 = io } = discoverGlobalLibRoots(io) in
+  let ctx = makeSimpleLibraryContext(rootDir, stdRoot, globalRoots) in
+  loadModuleGraph(ctx, modName, evalManifest, io1)
+
+export {
+  ProjectConfig,
+  ManifestEvaluator,
+  LibraryContext,
+  ModuleSource,
+  ModuleSpec,
+  ensureTrailingSlash,
+  stripTrailingSlash,
+  parentDir,
+  baseName,
+  joinPath,
+  dirOfFile,
+  stripCtmSuffix,
+  validLibName,
+  validateRelativeModulePath,
+  parseModuleSpec,
+  canonicalModuleId,
+  collectSurfaceImports,
+  collectExportImplPaths,
+  mergeModuleDependencies,
+  discoverStdRoot,
+  discoverGlobalLibRoots,
+  defaultProjectConfig,
+  defaultManifestEvaluator,
+  loadProjectConfig,
+  makeLibraryContext,
+  makeSimpleLibraryContext,
+  loadModuleGraph,
+  loadSingleFileGraph
+}

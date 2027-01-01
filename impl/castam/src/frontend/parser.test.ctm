@@ -1,0 +1,630 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  testIO,
+  expectEq,
+  expectTrue,
+  expectAll,
+  fail
+} = import("std:test")
+Strings = import("std:string")
+@{ showDiag } = import("frontend/span")
+import impl "frontend/span"
+@{
+  LitPatVal,
+  RangeKind,
+  SurfaceLitVal,
+  MultKind,
+  WhereKind,
+  ProofClauseKind,
+  SurfacePattern,
+  SurfaceItem,
+  SurfaceExpr,
+  SurfaceProgram
+} = import("frontend/ast")
+@{ parseProgram, parseExpressionSource } = import("frontend/parser")
+@{ parseFfiManifest } = import("frontend/ffi")
+
+showLit: SurfaceLitVal -> String
+showLit =
+  @LitValInt(s) => s
+  <| @LitValFloat(s) => s
+  <| @LitValString(s, _) => s
+  <| @LitValChar(s, _) => s
+
+showPatLit: LitPatVal -> String
+showPatLit =
+  @PatInt(n) => show(n)
+  <| @PatString(s) => show(s)
+  <| @PatChar(c) => show(c)
+
+showRangeKind: RangeKind -> String
+showRangeKind = @RangeInt => "int" <| @RangeChar => "char"
+
+showMultKind: MultKind -> String
+showMultKind =
+  @MultAffine => "affine"
+  <| @MultLinear => "linear"
+  <| @MultErase => "erase"
+
+showWhereKind: WhereKind -> String
+showWhereKind = @WhereBindings => "bindings" <| @WhereOpen => "open"
+
+showProofKind: ProofClauseKind -> String
+showProofKind =
+  @ProofEnsures => "ensures"
+  <| @ProofAcc => "acc"
+  <| @ProofDecreases => "decreases"
+
+mutual {
+  fmtPat: SurfacePattern -> String
+  fmtPat <- p =>
+    match (p) {
+      @PVar(n, _) => "(pvar " + n + ")",
+      @PWild(_) => "(pwild)",
+      @PLit(v, _, _) => "(plit " + showPatLit(v) + ")",
+      @PRange(k, s, e, _) =>
+        let ss = match (s) {
+          @Some(b) => showPatLit(b.value),
+          @None => "_"
+        } in
+        let es = match (e) {
+          @Some(b) => showPatLit(b.value),
+          @None => "_"
+        } in
+        "(prange " + showRangeKind(k) + " " + ss + " " + es + ")",
+      @POr(alts, _) => "(por " + Strings.join(map(alts, fmtPat), " ") + ")",
+      @PList(els, tail, _) =>
+        let t = match (tail) {
+          @Some(tp) => " ..." + fmtPat(tp),
+          @None => ""
+        } in
+        "(plist [" + Strings.join(map(els, fmtPat), " ") + "]" + t + ")",
+      @PCtor(name, args, proofs, _) =>
+        let a = Strings.join(map(args, fmtPat), " ") in
+        let pr = match (proofs) {
+          @[] => "",
+          _ => " proof(" + Strings.join(map(proofs, fmtPat), " ") + ")"
+        } in
+        "(pctor " + name + (if a == "" then "" else " " + a) + pr + ")",
+      @PNamed(n, inner, _) => "(pnamed " + n + " " + fmtPat(inner) + ")",
+      @PRecord(entries, _) =>
+        "(prec "
+          + Strings.join(
+            map(entries, e => e.key + "=" + fmtPat(e.pattern)),
+            " "
+          )
+          + ")",
+      @POpen(nOpt, _) =>
+        match (nOpt) {
+          @Some(n) => "(popen " + n + ")",
+          @None => "(popen _)"
+        }
+    }
+
+  fmtItem: SurfaceItem -> String
+  fmtItem <- item =>
+    match (item) {
+      @ItemBinding(name, ann, val, rec, _) =>
+        let tag = if rec then "rec" else "bind" in
+        let annS = match (ann) {
+          @Some(a) => ":" + fmtExpr(a),
+          @None => ""
+        } in
+        "(" + tag + " " + name + annS + " " + fmtExpr(val) + ")",
+      @ItemSignature(name, ann, _) => "(sig " + name + " " + fmtExpr(ann) + ")",
+      @ItemPatBinding(pat, val, _) =>
+        "(pbind " + fmtPat(pat) + " " + fmtExpr(val) + ")",
+      @ItemInstance(head, ips, ics, body, _) =>
+        "(impl <"
+          + show(length(ips))
+          + "|"
+          + show(length(ics))
+          + "> "
+          + fmtExpr(head)
+          + " "
+          + fmtExpr(body)
+          + ")",
+      @ItemMutual(items, _) =>
+        "(mutual " + Strings.join(map(items, fmtItem), " ") + ")",
+      @ItemImport(path, _) => "(import " + show(path) + ")",
+      @ItemImportImpl(path, _) => "(import-impl " + show(path) + ")",
+      @ItemOracle(name, ann, _, _) =>
+        let annS = match (ann) {
+          @Some(a) => " " + fmtExpr(a),
+          @None => ""
+        } in
+        "(oracle " + name + annS + ")",
+      @ItemExport(val, _) => "(export " + fmtExpr(val) + ")",
+      @ItemExportImpl(path, _) => "(export-impl " + show(path) + ")",
+      @ItemProofBlock(target, _, clauses, whereOpt, _) =>
+        let cs = Strings.join(map(clauses, c => showProofKind(c.kind)), ",") in
+        let ws = match (whereOpt) {
+          @Some(xs) => " where:" + show(length(xs)),
+          @None => ""
+        } in
+        "(proof " + target + " [" + cs + "]" + ws + ")"
+    }
+
+  fmtExpr: SurfaceExpr -> String
+  fmtExpr <- expr =>
+    match (expr) {
+      @EVar(n, _) => n,
+      @ELit(v, _) => showLit(v),
+      @ECombination(items, _) =>
+        "(rec " + Strings.join(map(items, fmtItem), " ") + ")",
+      @ERecordUpdate(base, updates, _) =>
+        "(upd "
+          + fmtExpr(base)
+          + " "
+          + Strings.join(map(updates, fmtItem), " ")
+          + ")",
+      @ECombinationType(keys, _) =>
+        "(recty " + Strings.join(map(keys, fmtItem), " ") + ")",
+      @ENewtype(inner, _) => "(newtype " + fmtExpr(inner) + ")",
+      @EProjection(obj, key, _, _) => "(." + key + " " + fmtExpr(obj) + ")",
+      @EMultiplicity(k, inner, _) =>
+        "(" + showMultKind(k) + " " + fmtExpr(inner) + ")",
+      @ETotal(inner, _) => "(total " + fmtExpr(inner) + ")",
+      @EChoice(ctors, _) =>
+        "(choice "
+          + Strings.join(
+            map(
+              ctors,
+              c =>
+                (if c.unique then "newtype:" else "")
+                  + c.name
+                  + "/"
+                  + show(length(c.payloadTypes))
+                  + "/"
+                  + show(length(c.proofTypes))
+            ),
+            " "
+          )
+          + ")",
+      @EFnType(ips, ics, ps, res, _) =>
+        "(fn <"
+          + show(length(ips))
+          + "|"
+          + show(length(ics))
+          + "> ("
+          + Strings.join(map(ps, p => fmtExpr(p.annotation)), " ")
+          + ") "
+          + fmtExpr(res)
+          + ")",
+      @ELam(ips, ics, ps, resAnn, body, grouped, _) =>
+        let tag = if grouped then "glam" else "lam" in
+        let rS = match (resAnn) {
+          @Some(r) => "->" + fmtExpr(r),
+          @None => ""
+        } in
+        "("
+          + tag
+          + " <"
+          + show(length(ips))
+          + "|"
+          + show(length(ics))
+          + "> ("
+          + Strings.join(map(ps, p => fmtPat(p.pattern)), " ")
+          + ")"
+          + rS
+          + " "
+          + fmtExpr(body)
+          + ")",
+      @ESection(body, _) => "(sec " + fmtExpr(body) + ")",
+      @EApp(fn, args, _) =>
+        "(app "
+          + fmtExpr(fn)
+          + " "
+          + Strings.join(map(args, fmtExpr), " ")
+          + ")",
+      @EImplicitApp(fn, args, _) =>
+        "(iapp "
+          + fmtExpr(fn)
+          + " <"
+          + Strings.join(map(args, fmtExpr), " ")
+          + ">)",
+      @ERewriteBlock(steps, fin, _) =>
+        "(rewrite "
+          + Strings.join(map(steps, fmtExpr), " ")
+          + " => "
+          + fmtExpr(fin)
+          + ")",
+      @EPrefix(op, _, inner, _) => "(" + op + " " + fmtExpr(inner) + ")",
+      @EInfix(op, _, l, r, _) =>
+        "(" + op + " " + fmtExpr(l) + " " + fmtExpr(r) + ")",
+      @EAs(e, ty, _) => "(as " + fmtExpr(e) + " " + fmtExpr(ty) + ")",
+      @EIf(c, t, e, _) =>
+        "(if " + fmtExpr(c) + " " + fmtExpr(t) + " " + fmtExpr(e) + ")",
+      @ESequence(els, tail, _) =>
+        let t = match (tail) {
+          @Some(te) => " ..." + fmtExpr(te),
+          @None => ""
+        } in
+        "(seq [" + Strings.join(map(els, fmtExpr), " ") + "]" + t + ")",
+      @EBranches(bs, blk, _) =>
+        "("
+          + (if blk then "bbranches" else "branches")
+          + " "
+          + Strings.join(map(bs, fmtExpr), " ")
+          + ")",
+      @EMatch(sc, bs, _) =>
+        "(match ("
+          + Strings.join(map(sc, fmtExpr), " ")
+          + ") "
+          + Strings.join(map(bs, fmtExpr), " ")
+          + ")",
+      @EDo(toks, body, _) =>
+        "(do ("
+          + Strings.join(map(toks, t => t.name), ",")
+          + ") "
+          + fmtExpr(body)
+          + ")",
+      @ELet(pat, ann, val, els, body, threaded, handler, _) =>
+        let tag = if threaded then "let!" else "let" in
+        let annS = match (ann) {
+          @Some(a) => ":" + fmtExpr(a),
+          @None => ""
+        } in
+        let elsS = match (els) {
+          @Some(e) => (if handler then " else! " else " else ") + fmtExpr(e),
+          @None => ""
+        } in
+        "("
+          + tag
+          + " "
+          + fmtPat(pat)
+          + annS
+          + "="
+          + fmtExpr(val)
+          + elsS
+          + " in "
+          + fmtExpr(body)
+          + ")",
+      @EWhere(k, target, body, _) =>
+        "(where-"
+          + showWhereKind(k)
+          + " "
+          + fmtExpr(body)
+          + " "
+          + fmtExpr(target)
+          + ")",
+      @EHole(nOpt, _) =>
+        match (nOpt) {
+          @Some(n) => "(hole " + n + ")",
+          @None => "(hole _)"
+        },
+      @EImpossible(_) => "(impossible)",
+      @EInterface(ps, cs, body, _) =>
+        "(iface ("
+          + show(length(ps))
+          + "|"
+          + show(length(cs))
+          + ") "
+          + fmtExpr(body)
+          + ")",
+      @EMutual(items, _) =>
+        "(emutual " + Strings.join(map(items, fmtItem), " ") + ")",
+      @EImport(path, _) => "(eimport " + show(path) + ")"
+    }
+}
+
+expectExpr: (String, String) -> TestResult
+expectExpr = (src, expected) =>
+  match (parseExpressionSource(src)) {
+    @Ok(e) => expectEq(fmtExpr(e), expected),
+    @Err(d) => fail("parse failed for " + show(src) + ": " + showDiag(d))
+  }
+
+expectProg: (String, String) -> TestResult
+expectProg = (src, expected) =>
+  match (parseProgram(src)) {
+    @Ok(p) => expectEq(Strings.join(map(p.items, fmtItem), " "), expected),
+    @Err(d) => fail("parse failed for " + show(src) + ": " + showDiag(d))
+  }
+
+expectProgErr: String -> TestResult
+expectProgErr = src =>
+  match (parseProgram(src)) {
+    @Ok(_) => fail("expected parse error for: " + show(src)),
+    @Err(_) => expectTrue(True)
+  }
+
+expectExprErr: String -> TestResult
+expectExprErr = src =>
+  match (parseExpressionSource(src)) {
+    @Ok(_) => fail("expected parse error for: " + show(src)),
+    @Err(_) => expectTrue(True)
+  }
+
+CorpusAcc = {
+  files: Int,
+  ffiFiles: Int,
+  failures: List(String),
+  sawOracle: Bool
+}
+
+shouldSkipDir: String -> Bool
+shouldSkipDir = name =>
+  name == "."
+    || name == ".."
+    || name == ".git"
+    || name == "dist"
+    || name == "_build"
+    || name == "node_modules"
+
+checkOneFile: (String, CorpusAcc, affine IO) -> {
+  acc: CorpusAcc,
+  io: affine IO
+}
+checkOneFile = (path, acc, io) =>
+  let @{ res = result, io1 = io } = os.readFile(path, io) in
+  match (res) {
+    @Err(_) => {
+      acc = { ...acc, failures = ["read failed: " + path, ...acc.failures] },
+      io = io1
+    },
+    @Ok(src) =>
+      let sawOracle = acc.sawOracle
+        || Strings.endsWith(path, "cir/oracle.ctm") in
+      if Strings.endsWith(path, ".ffi.ctm") then
+        match (parseFfiManifest(src)) {
+          @Ok(_) => {
+            acc = {
+              ...acc,
+              ffiFiles = acc.ffiFiles + 1,
+              sawOracle = sawOracle
+            },
+            io = io1
+          },
+          @Err(d) => {
+            acc = {
+              ...acc,
+              ffiFiles = acc.ffiFiles + 1,
+              failures = [path + ": " + showDiag(d), ...acc.failures],
+              sawOracle = sawOracle
+            },
+            io = io1
+          }
+        }
+      else
+        match (parseProgram(src)) {
+          @Ok(_) => {
+            acc = { ...acc, files = acc.files + 1, sawOracle = sawOracle },
+            io = io1
+          },
+          @Err(d) => {
+            acc = {
+              ...acc,
+              files = acc.files + 1,
+              failures = [path + ": " + showDiag(d), ...acc.failures],
+              sawOracle = sawOracle
+            },
+            io = io1
+          }
+        }
+  }
+
+mutual {
+  walkEntries: (String, List(String), CorpusAcc, affine IO) -> {
+    acc: CorpusAcc,
+    io: affine IO
+  }
+  walkEntries <- (dir, entries, acc, io) =>
+    match (entries) {
+      @[] => { acc = acc, io = io },
+      @[name, ...rest] =>
+        if shouldSkipDir(name) then
+          walkEntries(dir, rest, acc, io)
+        else
+          let full = dir + "/" + name in
+          if Strings.endsWith(name, ".ctm") then
+            let @{ acc2 = acc, io1 = io } = checkOneFile(full, acc, io) in
+            walkEntries(dir, rest, acc2, io1)
+          else
+            let @{ acc2 = acc, io1 = io } = walkDir(full, acc, io) in
+            walkEntries(dir, rest, acc2, io1)
+    }
+
+  walkDir: (String, CorpusAcc, affine IO) -> { acc: CorpusAcc, io: affine IO }
+  walkDir <- (dir, acc, io) =>
+    let @{ res = result, io1 = io } = os.listDir(dir, io) in
+    match (res) {
+      @Ok(entries) => walkEntries(dir, entries, acc, io1),
+      @Err(_) => { acc = acc, io = io1 }
+    }
+}
+
+walkRoots: (List(String), CorpusAcc, affine IO) -> {
+  acc: CorpusAcc,
+  io: affine IO
+}
+walkRoots <- (roots, acc, io) =>
+  match (roots) {
+    @[] => { acc = acc, io = io },
+    @[r, ...rest] =>
+      let @{ acc2 = acc, io1 = io } = walkDir(r, acc, io) in
+      walkRoots(rest, acc2, io1)
+  }
+
+tests: List(Test) = [
+  suite(
+    "frontend/parser",
+    [
+      test(
+        "operator precedence and associativity",
+        () =>
+          expectAll([
+            expectExpr("1 + 2 * 3", "(+ 1 (* 2 3))"),
+            expectExpr("1 - 2 - 3", "(- (- 1 2) 3)"),
+            expectExpr("-x + 1", "(+ (- x) 1)"),
+            expectExpr("!a && b || c", "(|| (&& (! a) b) c)"),
+            expectExpr("x |> f |> g", "(|> (|> x f) g)"),
+            expectExpr("a.b.c(1, 2) as T", "(as (app (.c (.b a)) 1 2) T)")
+          ])
+      ),
+      test(
+        "implicit application vs comparison lookahead",
+        () =>
+          expectAll([
+            expectExpr("f<Int, String>(x)", "(app (iapp f <Int String>) x)"),
+            expectExpr("a < b && c > d", "(&& (< a b) (> c d))"),
+            expectExpr(
+              "f<A>(x) < g<B>(y)",
+              "(< (app (iapp f <A>) x) (app (iapp g <B>) y))"
+            ),
+            expectExpr(
+              "M.insert<String, Bool>(m, k, v)",
+              "(app (iapp (.insert M) <String Bool>) m k v)"
+            ),
+            expectExpr("x < (y + 1)", "(< x (+ y 1))")
+          ])
+      ),
+      test(
+        "functions, lambdas, grouped implicit lambdas, and branches",
+        () =>
+          expectAll([
+            expectExpr("x => x", "(lam <0|0> ((pvar x)) x)"),
+            expectExpr(
+              "(x: Int, y: Int) -> Int => x + y",
+              "(lam <0|0> ((pvar x) (pvar y))->Int (+ x y))"
+            ),
+            expectExpr(
+              "<A: Type | Eq(A) & Show(A)>(x: A) -> Bool",
+              "(fn <1|2> (A) Bool)"
+            ),
+            expectExpr(
+              "<A: Type>(@Nil => 0 <| @Cons(x, rest) => 1)",
+              "(glam <1|0> () (branches (lam <0|0> ((pctor Nil)) 0) (lam <0|0> ((pctor Cons (pvar x) (pvar rest))) 1)))"
+            ),
+            expectExpr(
+              "'a'..'z' => True <| _ => False",
+              "(branches (lam <0|0> ((prange char 'a' 'z')) True) (lam <0|0> ((pwild)) False))"
+            ),
+            expectExpr(
+              "-1 => 0 <| ..0 => 1 <| 2.. => 2",
+              "(branches (lam <0|0> ((plit -1)) 0) (lam <0|0> ((prange int _ 0)) 1) (lam <0|0> ((prange int 2 _)) 2))"
+            ),
+            expectExpr("`_ + 1`", "(sec (+ _ 1))")
+          ])
+      ),
+      test(
+        "let, let!, else!, do, match, where, records, spreads",
+        () =>
+          expectAll([
+            expectExpr(
+              "let! x: Int = f() else! { @Err(e) => e } in x",
+              "(let! (pvar x):Int=(app f ) else! (bbranches (lam <0|0> ((pctor Err (pvar e))) e)) in x)"
+            ),
+            expectExpr("do (io, w) { f(io) }", "(do (io,w) (app f io))"),
+            expectExpr(
+              "match (x, y) { (@Some(a), @[b, ...rest]) => a, (_, _) => 0 }",
+              "(match (x y) (lam <0|0> ((pctor Some (pvar a)) (plist [(pvar b)] ...(pvar rest))) a) (lam <0|0> ((pwild) (pwild)) 0))"
+            ),
+            expectExpr(
+              "x + y where { x = 1, y = 2 }",
+              "(where-bindings (+ x y) (rec (bind x 1) (bind y 2)))"
+            ),
+            expectExpr("f(x) where M", "(where-open (app f x) M)"),
+            expectExpr(
+              "{ ...base, a = 1, b = 2 }",
+              "(upd base (bind a 1) (bind b 2))"
+            ),
+            expectExpr("[1, 2, ...xs]", "(seq [1 2] ...xs)"),
+            expectExpr(
+              "{ x: Int, y: String }",
+              "(recty (sig x Int) (sig y String))"
+            )
+          ])
+      ),
+      test(
+        "dependent types, holes, rewrite, decide, impossible, choice",
+        () =>
+          expectAll([
+            expectExpr("rewrite { p1, p2, body }", "(rewrite p1 p2 => body)"),
+            expectExpr("rewrite(p, x)", "(app rewrite p x)"),
+            expectExpr("decide(x)", "(app decide x)"),
+            expectExpr("impossible", "(impossible)"),
+            expectExpr("?", "(hole _)"),
+            expectExpr("?goal", "(hole goal)"),
+            expectExpr(
+              "choice { Mk(x: Int) proof { Equal(x, 0) }, newtype Empty }",
+              "(choice Mk/1/1 newtype:Empty/0/0)"
+            ),
+            expectExpr("newtype { x: Int }", "(newtype (recty (sig x Int)))"),
+            expectExpr("total (Int -> Int)", "(total (fn <0|0> (Int) Int))"),
+            expectExpr("affine IO", "(affine IO)"),
+            expectExpr("linear S", "(linear S)"),
+            expectExpr("erase Nat", "(erase Nat)")
+          ])
+      ),
+      test(
+        "record patterns and named patterns",
+        () =>
+          expectExpr(
+            "let @{ a, b = c, d @ e, p @ Some(x) = f } = r in a",
+            "(let (prec a=(pvar a) c=(pvar b) e=(pvar d) f=(pnamed p (pctor Some (pvar x))))=r in a)"
+          )
+      ),
+      test(
+        "top-level declarations: interface, impl, mutual, oracle, proof, import/export",
+        () =>
+          expectProg(
+            "import(\"std:map\")\nimport impl \"std:map\"\nEq = interface (A: Type | Base(A)) => { eq: (A, A) -> Bool }\nimpl <A: Type | Eq(A)> Eq(List(A)) = { eq = f }\nmutual { a: Int\n a <- 1 }\nfoo: Int -> Int = oracle\nproof foo = { ensures(r): Equal(r, r) = Refl, decreases = n } where { h = 1 }\nexport { foo, bar = 2 }\nexport impl \"std:map\"",
+            "(import \"std:map\") (import-impl \"std:map\") (bind Eq (iface (1|1) (recty (sig eq (fn <0|0> (A A) Bool))))) (impl <1|1> (app Eq (app List A)) (rec (bind eq f))) (mutual (sig a Int) (rec a 1)) (oracle foo (fn <0|0> (Int) Int)) (proof foo [ensures,decreases] where:1) (export (rec (bind foo foo) (bind bar 2))) (export-impl \"std:map\")"
+          )
+      ),
+      test(
+        "rejects invalid syntax",
+        () =>
+          expectAll([
+            expectExprErr("match (x) { @Foo() => 1 }"),
+            expectExprErr("match (x) { 1.5 => 1 }"),
+            expectExprErr("{ ...base, a = 1, a = 2 }"),
+            expectExprErr("[...xs, 1]"),
+            expectExprErr("impl Eq(Int) = { eq = f }"),
+            expectProgErr("mutual { proof f = { decreases = n } }"),
+            expectProgErr("oracle = 1"),
+            expectProgErr("x: Int <- oracle")
+          ])
+      ),
+      testIO(
+        "parses entire repository corpus with zero errors",
+        io =>
+          let init: CorpusAcc = {
+            files = 0,
+            ffiFiles = 0,
+            failures = [],
+            sawOracle = False
+          } in
+          let @{ acc, io1 = io } = walkRoots(
+            ["stdlib", "impl/castam/src", "tests", "examples"],
+            init,
+            io
+          ) in
+          let res = match (acc.failures) {
+            @[] =>
+              expectAll([
+                expectTrue(acc.files >= 170),
+                expectTrue(acc.ffiFiles >= 1),
+                expectTrue(acc.sawOracle)
+              ]),
+            _ =>
+              fail(
+                "corpus parse failures ("
+                  + show(length(acc.failures))
+                  + " of "
+                  + show(acc.files + acc.ffiFiles)
+                  + "):\n"
+                  + Strings.join(reverse(acc.failures), "\n")
+              )
+          } in
+          { result = res, io = io1 }
+      )
+    ]
+  )
+]
+
+export { tests }

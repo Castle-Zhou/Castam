@@ -1,0 +1,142 @@
+SourcePos = { line: Int, column: Int }
+
+Span = { startLine: Int, startColumn: Int, endLine: Int, endColumn: Int }
+
+DiagPhase = choice {
+  PhaseLex,
+  PhaseParse,
+  PhaseModule,
+  PhaseKernel,
+  PhaseElab,
+  PhaseErase,
+  PhaseCodegen
+}
+
+Diagnostic = {
+  phase: DiagPhase,
+  code: String,
+  message: String,
+  span: Maybe(Span),
+  path: Maybe(String)
+}
+
+makePos: (Int, Int) -> SourcePos
+makePos = (line, column) => { line = line, column = column }
+
+makeSpan: (Int, Int, Int, Int) -> Span
+makeSpan = (startLine, startColumn, endLine, endColumn) => {
+  startLine = startLine,
+  startColumn = startColumn,
+  endLine = endLine,
+  endColumn = endColumn
+}
+
+pointSpan: (Int, Int) -> Span
+pointSpan = (line, column) => makeSpan(line, column, line, column)
+
+mergeSpan: (Span, Span) -> Span
+mergeSpan = (left, right) => {
+  startLine = left.startLine,
+  startColumn = left.startColumn,
+  endLine = right.endLine,
+  endColumn = right.endColumn
+}
+
+showPhase: DiagPhase -> String
+showPhase =
+  @PhaseLex => "lex"
+  <| @PhaseParse => "parse"
+  <| @PhaseModule => "module"
+  <| @PhaseKernel => "kernel"
+  <| @PhaseElab => "elab"
+  <| @PhaseErase => "erase"
+  <| @PhaseCodegen => "codegen"
+
+showSpan: Span -> String
+showSpan = s =>
+  if s.startLine == s.endLine && s.startColumn == s.endColumn then
+    show(s.startLine) + ":" + show(s.startColumn)
+  else
+    show(s.startLine)
+      + ":"
+      + show(s.startColumn)
+      + "-"
+      + show(s.endLine)
+      + ":"
+      + show(s.endColumn)
+
+makeDiag: (DiagPhase, String, String, Maybe(Span), Maybe(String)) -> Diagnostic
+makeDiag = (phase, code, message, span, path) => {
+  phase = phase,
+  code = code,
+  message = message,
+  span = span,
+  path = path
+}
+
+diagWithPath: (Diagnostic, String) -> Diagnostic
+diagWithPath = (d, path) =>
+  match (d.path) {
+    @Some(_) => d,
+    @None => { ...d, path = Some(path) }
+  }
+
+showDiag: Diagnostic -> String
+showDiag = d =>
+  let loc = match (d.span) {
+    @Some(s) => " at " + showSpan(s),
+    @None => ""
+  } in
+  let file = match (d.path) {
+    @Some(p) => p + ": ",
+    @None => ""
+  } in
+  file + "[" + showPhase(d.phase) + "/" + d.code + "]" + loc + ": " + d.message
+
+impl Eq(SourcePos) = {
+  eq = (a, b) => a.line == b.line && a.column == b.column
+}
+
+impl Show(SourcePos) = {
+  show = p => show(p.line) + ":" + show(p.column)
+}
+
+impl Eq(Span) = {
+  eq = (a, b) =>
+    a.startLine == b.startLine
+      && a.startColumn == b.startColumn
+      && a.endLine == b.endLine
+      && a.endColumn == b.endColumn
+}
+
+impl Show(Span) = {
+  show = showSpan
+}
+
+impl Eq(DiagPhase) = {
+  eq = (a, b) => showPhase(a) == showPhase(b)
+}
+
+impl Show(DiagPhase) = {
+  show = showPhase
+}
+
+impl Show(Diagnostic) = {
+  show = showDiag
+}
+
+export {
+  SourcePos,
+  Span,
+  DiagPhase,
+  Diagnostic,
+  makePos,
+  makeSpan,
+  pointSpan,
+  mergeSpan,
+  showPhase,
+  showSpan,
+  makeDiag,
+  diagWithPath,
+  showDiag
+}

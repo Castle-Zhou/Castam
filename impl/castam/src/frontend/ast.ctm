@@ -1,0 +1,297 @@
+@{ Span } = import("frontend/span")
+
+LitPatVal = choice {
+  PatInt(Int),
+  PatString(String),
+  PatChar(Char)
+}
+
+RangeKind = choice { RangeInt, RangeChar }
+
+RangeBound = { value: LitPatVal, lexeme: String, span: Span }
+
+SurfaceLitVal = choice {
+  LitValInt(lexeme: String),
+  LitValFloat(lexeme: String),
+  LitValString(lexeme: String, value: String),
+  LitValChar(lexeme: String, value: Char)
+}
+
+MultKind = choice {
+  MultAffine,
+  MultLinear,
+  MultErase
+}
+
+WhereKind = choice { WhereBindings, WhereOpen }
+
+ProofClauseKind = choice {
+  ProofEnsures,
+  ProofAcc,
+  ProofDecreases
+}
+
+DoToken = { name: String, span: Span }
+
+mutual {
+  RecordPatEntry = { key: String, pattern: SurfacePattern, span: Span }
+
+  SurfacePattern <- choice {
+    PVar(name: String, span: Span),
+    PWild(span: Span),
+    PLit(value: LitPatVal, lexeme: String, span: Span),
+    PRange(
+      kind: RangeKind,
+      start: Maybe(RangeBound),
+      end: Maybe(RangeBound),
+      span: Span
+    ),
+    POr(alternatives: List(SurfacePattern), span: Span),
+    PList(
+      elements: List(SurfacePattern),
+      tail: Maybe(SurfacePattern),
+      span: Span
+    ),
+    PCtor(
+      name: String,
+      args: List(SurfacePattern),
+      proofArgs: List(SurfacePattern),
+      span: Span
+    ),
+    PNamed(name: String, pattern: SurfacePattern, span: Span),
+    PRecord(entries: List(RecordPatEntry), span: Span),
+    POpen(name: Maybe(String), span: Span)
+  }
+
+  Param = { name: Maybe(String), annotation: SurfaceExpr, span: Span }
+
+  PatParam = {
+    pattern: SurfacePattern,
+    annotation: Maybe(SurfaceExpr),
+    span: Span
+  }
+
+  CtorDecl = {
+    name: String,
+    payloadTypes: List(SurfaceExpr),
+    payloadNames: List(Maybe(String)),
+    payloadNameSpans: List(Maybe(Span)),
+    proofTypes: List(SurfaceExpr),
+    unique: Bool,
+    span: Span
+  }
+
+  ProofClause = {
+    kind: ProofClauseKind,
+    labelSpan: Span,
+    resultName: Maybe(String),
+    resultNameSpan: Maybe(Span),
+    proposition: Maybe(SurfaceExpr),
+    value: Maybe(SurfaceExpr),
+    span: Span
+  }
+
+  SurfaceItem <- choice {
+    ItemBinding(
+      name: String,
+      annotation: Maybe(SurfaceExpr),
+      value: SurfaceExpr,
+      recursive: Bool,
+      span: Span
+    ),
+    ItemSignature(name: String, annotation: SurfaceExpr, span: Span),
+    ItemPatBinding(pattern: SurfacePattern, value: SurfaceExpr, span: Span),
+    ItemInstance(
+      head: SurfaceExpr,
+      implParams: List(PatParam),
+      implConstraints: List(SurfaceExpr),
+      body: SurfaceExpr,
+      span: Span
+    ),
+    ItemMutual(items: List(SurfaceItem), span: Span),
+    ItemImport(path: String, span: Span),
+    ItemImportImpl(path: String, span: Span),
+    ItemOracle(
+      name: String,
+      annotation: Maybe(SurfaceExpr),
+      separated: Bool,
+      span: Span
+    ),
+    ItemExport(value: SurfaceExpr, span: Span),
+    ItemExportImpl(path: String, span: Span),
+    ItemProofBlock(
+      targetName: String,
+      targetSpan: Span,
+      clauses: List(ProofClause),
+      whereItems: Maybe(List(SurfaceItem)),
+      span: Span
+    )
+  }
+
+  SurfaceExpr <- choice {
+    EVar(name: String, span: Span),
+    ELit(value: SurfaceLitVal, span: Span),
+    ECombination(items: List(SurfaceItem), span: Span),
+    ERecordUpdate(base: SurfaceExpr, updates: List(SurfaceItem), span: Span),
+    ECombinationType(keys: List(SurfaceItem), span: Span),
+    ENewtype(inner: SurfaceExpr, span: Span),
+    EProjection(object: SurfaceExpr, key: String, keySpan: Span, span: Span),
+    EMultiplicity(kind: MultKind, inner: SurfaceExpr, span: Span),
+    ETotal(inner: SurfaceExpr, span: Span),
+    EChoice(constructors: List(CtorDecl), span: Span),
+    EFnType(
+      implParams: List(PatParam),
+      implConstraints: List(SurfaceExpr),
+      params: List(Param),
+      result: SurfaceExpr,
+      span: Span
+    ),
+    ELam(
+      implParams: List(PatParam),
+      implConstraints: List(SurfaceExpr),
+      params: List(PatParam),
+      resultAnnotation: Maybe(SurfaceExpr),
+      body: SurfaceExpr,
+      groupedBody: Bool,
+      span: Span
+    ),
+    ESection(body: SurfaceExpr, span: Span),
+    EApp(fn: SurfaceExpr, args: List(SurfaceExpr), span: Span),
+    EImplicitApp(fn: SurfaceExpr, args: List(SurfaceExpr), span: Span),
+    ERewriteBlock(steps: List(SurfaceExpr), finalExpr: SurfaceExpr, span: Span),
+    EPrefix(op: String, opSpan: Span, operand: SurfaceExpr, span: Span),
+    EInfix(
+      op: String,
+      opSpan: Span,
+      left: SurfaceExpr,
+      right: SurfaceExpr,
+      span: Span
+    ),
+    EAs(expr: SurfaceExpr, targetType: SurfaceExpr, span: Span),
+    EIf(
+      cond: SurfaceExpr,
+      thenBranch: SurfaceExpr,
+      elseBranch: SurfaceExpr,
+      span: Span
+    ),
+    ESequence(
+      elements: List(SurfaceExpr),
+      tail: Maybe(SurfaceExpr),
+      span: Span
+    ),
+    EBranches(branches: List(SurfaceExpr), block: Bool, span: Span),
+    EMatch(
+      scrutinees: List(SurfaceExpr),
+      branches: List(SurfaceExpr),
+      span: Span
+    ),
+    EDo(tokens: List(DoToken), body: SurfaceExpr, span: Span),
+    ELet(
+      pattern: SurfacePattern,
+      typeAnnotation: Maybe(SurfaceExpr),
+      value: SurfaceExpr,
+      elseBranch: Maybe(SurfaceExpr),
+      body: SurfaceExpr,
+      threaded: Bool,
+      elseHandler: Bool,
+      span: Span
+    ),
+    EWhere(kind: WhereKind, target: SurfaceExpr, body: SurfaceExpr, span: Span),
+    EHole(name: Maybe(String), span: Span),
+    EImpossible(span: Span),
+    EInterface(
+      params: List(Param),
+      constraints: List(SurfaceExpr),
+      body: SurfaceExpr,
+      span: Span
+    ),
+    EMutual(items: List(SurfaceItem), span: Span),
+    EImport(path: String, span: Span)
+  }
+}
+
+SurfaceProgram = { items: List(SurfaceItem), span: Span }
+
+patSpan: SurfacePattern -> Span
+patSpan =
+  @PVar(_, s) => s
+  <| @PWild(s) => s
+  <| @PLit(_, _, s) => s
+  <| @PRange(_, _, _, s) => s
+  <| @POr(_, s) => s
+  <| @PList(_, _, s) => s
+  <| @PCtor(_, _, _, s) => s
+  <| @PNamed(_, _, s) => s
+  <| @PRecord(_, s) => s
+  <| @POpen(_, s) => s
+
+itemSpan: SurfaceItem -> Span
+itemSpan =
+  @ItemBinding(_, _, _, _, s) => s
+  <| @ItemSignature(_, _, s) => s
+  <| @ItemPatBinding(_, _, s) => s
+  <| @ItemInstance(_, _, _, _, s) => s
+  <| @ItemMutual(_, s) => s
+  <| @ItemImport(_, s) => s
+  <| @ItemImportImpl(_, s) => s
+  <| @ItemOracle(_, _, _, s) => s
+  <| @ItemExport(_, s) => s
+  <| @ItemExportImpl(_, s) => s
+  <| @ItemProofBlock(_, _, _, _, s) => s
+
+exprSpan: SurfaceExpr -> Span
+exprSpan =
+  @EVar(_, s) => s
+  <| @ELit(_, s) => s
+  <| @ECombination(_, s) => s
+  <| @ERecordUpdate(_, _, s) => s
+  <| @ECombinationType(_, s) => s
+  <| @ENewtype(_, s) => s
+  <| @EProjection(_, _, _, s) => s
+  <| @EMultiplicity(_, _, s) => s
+  <| @ETotal(_, s) => s
+  <| @EChoice(_, s) => s
+  <| @EFnType(_, _, _, _, s) => s
+  <| @ELam(_, _, _, _, _, _, s) => s
+  <| @ESection(_, s) => s
+  <| @EApp(_, _, s) => s
+  <| @EImplicitApp(_, _, s) => s
+  <| @ERewriteBlock(_, _, s) => s
+  <| @EPrefix(_, _, _, s) => s
+  <| @EInfix(_, _, _, _, s) => s
+  <| @EAs(_, _, s) => s
+  <| @EIf(_, _, _, s) => s
+  <| @ESequence(_, _, s) => s
+  <| @EBranches(_, _, s) => s
+  <| @EMatch(_, _, s) => s
+  <| @EDo(_, _, s) => s
+  <| @ELet(_, _, _, _, _, _, _, s) => s
+  <| @EWhere(_, _, _, s) => s
+  <| @EHole(_, s) => s
+  <| @EImpossible(s) => s
+  <| @EInterface(_, _, _, s) => s
+  <| @EMutual(_, s) => s
+  <| @EImport(_, s) => s
+
+export {
+  LitPatVal,
+  RangeKind,
+  RangeBound,
+  SurfaceLitVal,
+  MultKind,
+  WhereKind,
+  ProofClauseKind,
+  DoToken,
+  RecordPatEntry,
+  SurfacePattern,
+  Param,
+  PatParam,
+  CtorDecl,
+  ProofClause,
+  SurfaceItem,
+  SurfaceExpr,
+  SurfaceProgram,
+  patSpan,
+  itemSpan,
+  exprSpan
+}

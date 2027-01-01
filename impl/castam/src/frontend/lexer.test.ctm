@@ -1,0 +1,244 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectFalse,
+  expectAll,
+  fail
+} = import("std:test")
+Strings = import("std:string")
+@{ Span, makeSpan } = import("frontend/span")
+import impl "frontend/span"
+@{
+  TokenKind,
+  Token,
+  isKeyword,
+  tokenSpan,
+  spanBetween,
+  tokenImmediatelyFollows,
+  tokenize
+} = import("frontend/lexer")
+import impl "frontend/lexer"
+
+tokenSummary: Token -> String
+tokenSummary = tok =>
+  match (tok.kind) {
+    @TokIdent => "ID:" + tok.lexeme,
+    @TokInt => "INT:" + tok.lexeme,
+    @TokFloat => "FLT:" + tok.lexeme,
+    @TokString(v) => "STR:" + v,
+    @TokChar(c) => "CHR:" + Strings.fromChars([c]),
+    @TokPunct => "P:" + tok.lexeme,
+    @TokEof => "EOF"
+  }
+
+expectTokens: (String, List(String)) -> TestResult
+expectTokens = (src, expected) =>
+  match (tokenize(src)) {
+    @Ok(toks) =>
+      expectEq(
+        Strings.join(map(toks, tokenSummary), " "),
+        Strings.join(expected, " ")
+      ),
+    @Err(e) => fail("unexpected lex error: " + show(e))
+  }
+
+expectLexErr: (String, String, Int, Int) -> TestResult
+expectLexErr = (src, expectedCode, line, col) =>
+  match (tokenize(src)) {
+    @Ok(toks) =>
+      fail(
+        "expected lex error "
+          + expectedCode
+          + ", got "
+          + show(length(toks))
+          + " tokens"
+      ),
+    @Err(e) =>
+      let spanCheck = match (e.span) {
+        @Some(s) =>
+          expectAll([
+            expectEq(s.startLine, line),
+            expectEq(s.startColumn, col)
+          ]),
+        @None => fail("missing diagnostic span")
+      } in
+      expectAll([expectEq(e.code, expectedCode), spanCheck])
+  }
+
+tests: List(Test) = [
+  suite(
+    "frontend/lexer",
+    [
+      test(
+        "all 25 keywords recognized",
+        () =>
+          let kws = [
+            "affine",
+            "as",
+            "choice",
+            "decide",
+            "do",
+            "else",
+            "erase",
+            "export",
+            "if",
+            "impl",
+            "import",
+            "impossible",
+            "in",
+            "interface",
+            "let",
+            "linear",
+            "match",
+            "mutual",
+            "newtype",
+            "oracle",
+            "proof",
+            "rewrite",
+            "then",
+            "total",
+            "where"
+          ] in
+          expectAll([
+            expectEq(length(kws), 25),
+            expectTrue(all(kws, isKeyword)),
+            expectFalse(isKeyword("foo")),
+            expectFalse(isKeyword("ensures")),
+            expectFalse(isKeyword("Type"))
+          ])
+      ),
+      test(
+        "numbers vs range punctuators",
+        () =>
+          expectAll([
+            expectTokens("0..9", ["INT:0", "P:..", "INT:9", "EOF"]),
+            expectTokens("0.9", ["FLT:0.9", "EOF"]),
+            expectTokens("12.", ["FLT:12.", "EOF"]),
+            expectTokens("..1", ["P:..", "INT:1", "EOF"]),
+            expectTokens("2..", ["INT:2", "P:..", "EOF"]),
+            expectTokens("...rest", ["P:...", "ID:rest", "EOF"]),
+            expectTokens("a.b", ["ID:a", "P:.", "ID:b", "EOF"])
+          ])
+      ),
+      test(
+        "greedy punctuators",
+        () =>
+          expectTokens(
+            "... .. -> <- => |> <| == != <= >= && || + - * / % = : < > ! & | . , ( ) { } [ ] @ ` ?",
+            [
+              "P:...",
+              "P:..",
+              "P:->",
+              "P:<-",
+              "P:=>",
+              "P:|>",
+              "P:<|",
+              "P:==",
+              "P:!=",
+              "P:<=",
+              "P:>=",
+              "P:&&",
+              "P:||",
+              "P:+",
+              "P:-",
+              "P:*",
+              "P:/",
+              "P:%",
+              "P:=",
+              "P::",
+              "P:<",
+              "P:>",
+              "P:!",
+              "P:&",
+              "P:|",
+              "P:.",
+              "P:,",
+              "P:(",
+              "P:)",
+              "P:{",
+              "P:}",
+              "P:[",
+              "P:]",
+              "P:@",
+              "P:`",
+              "P:?",
+              "EOF"
+            ]
+          )
+      ),
+      test(
+        "string and char escapes plus UTF-8",
+        () =>
+          expectAll([
+            expectTokens(
+              "\"hello\\n\\r\\t\\\"\\\\\\'\\0中文\"",
+              ["STR:hello\n\r\t\"\\'\0中文", "EOF"]
+            ),
+            expectTokens(
+              "'a' '\\n' '\\'' '\\\\' '\\0' '中'",
+              ["CHR:a", "CHR:\n", "CHR:'", "CHR:\\", "CHR:\0", "CHR:中", "EOF"]
+            )
+          ])
+      ),
+      test(
+        "comments and CRLF line tracking",
+        () =>
+          let src = "// 中文注释\r\n/* block\n * comment /* non-nested */ x\n" in
+          match (tokenize(src)) {
+            @Ok(@[t0, t1]) =>
+              expectAll([
+                expectEq(t0.lexeme, "x"),
+                expectEq(t0.line, 3),
+                expectEq(t0.column, 29),
+                expectEq(tokenSpan(t0), makeSpan(3, 29, 3, 30)),
+                expectEq(t1.kind, TokEof),
+                expectEq(t1.line, 4),
+                expectEq(t1.column, 1)
+              ]),
+            @Ok(toks) => fail("expected 2 tokens, got " + show(length(toks))),
+            @Err(e) => fail("unexpected error: " + show(e))
+          }
+      ),
+      test(
+        "token adjacency and spanBetween",
+        () =>
+          match (tokenize("let! let !")) {
+            @Ok(@[t0, t1, t2, t3, _]) =>
+              expectAll([
+                expectTrue(tokenImmediatelyFollows(t0, t1)),
+                expectFalse(tokenImmediatelyFollows(t2, t3)),
+                expectEq(spanBetween(t0, t1), makeSpan(1, 1, 1, 5))
+              ]),
+            @Ok(_) => fail("unexpected token count"),
+            @Err(e) => fail("unexpected error: " + show(e))
+          }
+      ),
+      test(
+        "lex errors and spans",
+        () =>
+          expectAll([
+            expectLexErr(
+              "/* unterminated",
+              "unterminated-block-comment",
+              1,
+              16
+            ),
+            expectLexErr("\"abc", "unterminated-string", 1, 5),
+            expectLexErr("\"abc\n\"", "newline-in-string", 1, 5),
+            expectLexErr("\"\\x\"", "unknown-escape", 1, 3),
+            expectLexErr("\"\\", "unterminated-escape", 1, 3),
+            expectLexErr("''", "empty-char", 1, 2),
+            expectLexErr("'ab'", "multi-char-literal", 1, 3),
+            expectLexErr("'a", "unterminated-char", 1, 3),
+            expectLexErr("#", "unexpected-character", 1, 1)
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

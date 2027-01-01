@@ -1,0 +1,651 @@
+Strings = import("std:string")
+Chars = import("std:char")
+@{
+  Span,
+  DiagPhase,
+  Diagnostic,
+  makeSpan,
+  pointSpan,
+  makeDiag
+} = import("frontend/span")
+
+TokenKind = choice {
+  TokIdent,
+  TokInt,
+  TokFloat,
+  TokString(String),
+  TokChar(Char),
+  TokPunct,
+  TokEof
+}
+
+Token = { kind: TokenKind, lexeme: String, line: Int, column: Int, length: Int }
+
+LexState = { chars: List(Char), line: Int, column: Int }
+
+isKeyword: String -> Bool
+isKeyword = name =>
+  match (name) {
+    "affine" | "as" | "choice" | "decide" | "do" | "else" | "erase" | "export" | "if" | "impl" | "import" | "impossible" | "in" | "interface" | "let" | "linear" | "match" | "mutual" | "newtype" | "oracle" | "proof" | "rewrite" | "then" | "total" | "where" =>
+      True,
+    _ => False
+  }
+
+tokenSpan: Token -> Span
+tokenSpan = tok =>
+  makeSpan(tok.line, tok.column, tok.line, tok.column + tok.length)
+
+spanBetween: (Token, Token) -> Span
+spanBetween = (startTok, endTok) =>
+  makeSpan(
+    startTok.line,
+    startTok.column,
+    endTok.line,
+    endTok.column + endTok.length
+  )
+
+tokenImmediatelyFollows: (Token, Token) -> Bool
+tokenImmediatelyFollows = (left, right) =>
+  left.line == right.line && right.column == left.column + left.length
+
+lexErr: (String, String, Int, Int) -> Diagnostic
+lexErr = (code, message, line, column) =>
+  makeDiag(PhaseLex, code, message, Some(pointSpan(line, column)), None)
+
+formatCharLiteral: Char -> String
+formatCharLiteral = ch =>
+  match (ch) {
+    '\'' => "'\\''",
+    '\\' => "'\\\\'",
+    '\n' => "'\\n'",
+    '\r' => "'\\r'",
+    '\t' => "'\\t'",
+    '\0' => "'\\0'",
+    _ => "'" + Strings.fromChars([ch]) + "'"
+  }
+
+isAsciiLetter: Char -> Bool
+isAsciiLetter = ch =>
+  let code = Chars.toInt(ch) in
+  code >= 65 && code <= 90 || code >= 97 && code <= 122
+
+isAsciiDigit: Char -> Bool
+isAsciiDigit = ch =>
+  let code = Chars.toInt(ch) in
+  code >= 48 && code <= 57
+
+isIdentStart: Char -> Bool
+isIdentStart = ch => isAsciiLetter(ch) || ch == '_'
+
+isIdentChar: Char -> Bool
+isIdentChar = ch => isIdentStart(ch) || isAsciiDigit(ch)
+
+isWhitespace: Char -> Bool
+isWhitespace = ch =>
+  ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || Chars.toInt(ch) == 12
+
+advanceChar: (Char, List(Char), Int, Int) -> LexState
+advanceChar = (ch, rest, line, column) =>
+  if ch == '\n' then
+    { chars = rest, line = line + 1, column = 1 }
+  else if ch == '\r' then
+    match (rest) {
+      @['\n', ..._] => { chars = rest, line = line, column = column },
+      _ => { chars = rest, line = line + 1, column = 1 }
+    }
+  else
+    { chars = rest, line = line, column = column + 1 }
+
+advanceState: (LexState, Int) -> LexState
+advanceState <- (st, count) =>
+  if count <= 0 then
+    st
+  else
+    match (st.chars) {
+      @[] => st,
+      @[ch, ...rest] =>
+        advanceState(advanceChar(ch, rest, st.line, st.column), count - 1)
+    }
+
+skipLineComment: LexState -> LexState
+skipLineComment <- st =>
+  match (st.chars) {
+    @[] => st,
+    @['\n', ..._] => st,
+    @['\r', ..._] => st,
+    @[ch, ...rest] => skipLineComment(advanceChar(ch, rest, st.line, st.column))
+  }
+
+skipBlockComment: LexState -> Result(LexState, Diagnostic)
+skipBlockComment <- st =>
+  match (st.chars) {
+    @[] =>
+      Err(
+        lexErr(
+          "unterminated-block-comment",
+          "unterminated block comment",
+          st.line,
+          st.column
+        )
+      ),
+    @['*', '/', ...rest] =>
+      Ok({ chars = rest, line = st.line, column = st.column + 2 }),
+    @[ch, ...rest] =>
+      skipBlockComment(advanceChar(ch, rest, st.line, st.column))
+  }
+
+skipTrivia: LexState -> Result(LexState, Diagnostic)
+skipTrivia <- st =>
+  match (st.chars) {
+    @[] => Ok(st),
+    @['/', '/', ...rest] =>
+      skipTrivia(
+        skipLineComment({
+          chars = rest,
+          line = st.line,
+          column = st.column + 2
+        })
+      ),
+    @['/', '*', ...rest] =>
+      let @Ok(afterComment) = skipBlockComment({
+        chars = rest,
+        line = st.line,
+        column = st.column + 2
+      })
+        else! @Err(e) => Err(e) in
+      skipTrivia(afterComment),
+    @[ch, ...rest] =>
+      if isWhitespace(ch) then
+        skipTrivia(advanceChar(ch, rest, st.line, st.column))
+      else
+        Ok(st)
+  }
+
+ScanOut = { token: Token, state: LexState }
+
+scanIdentLoop: (LexState, List(Char), Int) -> {
+  chars: List(Char),
+  len: Int,
+  state: LexState
+}
+scanIdentLoop <- (st, acc, len) =>
+  match (st.chars) {
+    @[ch, ...rest] =>
+      if isIdentChar(ch) then
+        scanIdentLoop(
+          advanceChar(ch, rest, st.line, st.column),
+          [ch, ...acc],
+          len + 1
+        )
+      else
+        { chars = acc, len = len, state = st },
+    @[] => { chars = acc, len = len, state = st }
+  }
+
+scanIdent: LexState -> ScanOut
+scanIdent = st =>
+  let @{ chars, len, next = state } = scanIdentLoop(st, [], 0) in
+  {
+    token = {
+      kind = TokIdent,
+      lexeme = Strings.fromChars(reverse(chars)),
+      line = st.line,
+      column = st.column,
+      length = len
+    },
+    state = next
+  }
+
+scanDigitsLoop: (LexState, List(Char), Int) -> {
+  chars: List(Char),
+  len: Int,
+  state: LexState
+}
+scanDigitsLoop <- (st, acc, len) =>
+  match (st.chars) {
+    @[ch, ...rest] =>
+      if isAsciiDigit(ch) then
+        scanDigitsLoop(
+          advanceChar(ch, rest, st.line, st.column),
+          [ch, ...acc],
+          len + 1
+        )
+      else
+        { chars = acc, len = len, state = st },
+    @[] => { chars = acc, len = len, state = st }
+  }
+
+scanNumber: LexState -> ScanOut
+scanNumber = st =>
+  let @{ intChars = chars, intLen = len, afterInt = state } = scanDigitsLoop(
+    st,
+    [],
+    0
+  ) in
+  match (afterInt.chars) {
+    @['.', '.', ..._] => {
+      token = {
+        kind = TokInt,
+        lexeme = Strings.fromChars(reverse(intChars)),
+        line = st.line,
+        column = st.column,
+        length = intLen
+      },
+      state = afterInt
+    },
+    @['.', ...rest] =>
+      let afterDot = advanceChar('.', rest, afterInt.line, afterInt.column) in
+      let @{
+        fracChars = chars,
+        fracLen = len,
+        afterFrac = state
+      } = scanDigitsLoop(afterDot, ['.', ...intChars], intLen + 1) in
+      {
+        token = {
+          kind = TokFloat,
+          lexeme = Strings.fromChars(reverse(fracChars)),
+          line = st.line,
+          column = st.column,
+          length = fracLen
+        },
+        state = afterFrac
+      },
+    _ => {
+      token = {
+        kind = TokInt,
+        lexeme = Strings.fromChars(reverse(intChars)),
+        line = st.line,
+        column = st.column,
+        length = intLen
+      },
+      state = afterInt
+    }
+  }
+
+scanEscape: (LexState, String) ->
+  Result({ value: Char, raw: Char, state: LexState }, Diagnostic)
+scanEscape = (st, context) =>
+  match (st.chars) {
+    @[] =>
+      Err(
+        lexErr(
+          "unterminated-escape",
+          "unterminated escape sequence",
+          st.line,
+          st.column
+        )
+      ),
+    @[ch, ...rest] =>
+      if ch == '\n' || ch == '\r' then
+        Err(
+          lexErr(
+            "newline-in-literal",
+            "newline in " + context,
+            st.line,
+            st.column
+          )
+        )
+      else
+        let decoded = match (ch) {
+          '"' => Some('"'),
+          '\\' => Some('\\'),
+          '\'' => Some('\''),
+          'n' => Some('\n'),
+          'r' => Some('\r'),
+          't' => Some('\t'),
+          '0' => Some('\0'),
+          _ => None
+        } in
+        match (decoded) {
+          @Some(val) =>
+            Ok({
+              value = val,
+              raw = ch,
+              state = advanceChar(ch, rest, st.line, st.column)
+            }),
+          @None =>
+            Err(
+              lexErr(
+                "unknown-escape",
+                "unknown escape sequence \\" + Strings.fromChars([ch]),
+                st.line,
+                st.column
+              )
+            )
+        }
+  }
+
+scanStringLoop: (LexState, List(Char), List(Char), Int, Int, Int) ->
+  Result(ScanOut, Diagnostic)
+scanStringLoop <- (st, valAcc, rawAcc, rawLen, startLine, startCol) =>
+  match (st.chars) {
+    @[] =>
+      Err(
+        lexErr(
+          "unterminated-string",
+          "unterminated string literal",
+          st.line,
+          st.column
+        )
+      ),
+    @[ch, ...rest] =>
+      if ch == '\n' || ch == '\r' then
+        Err(
+          lexErr(
+            "newline-in-string",
+            "newline in string literal",
+            st.line,
+            st.column
+          )
+        )
+      else if ch == '"' then
+        let next = advanceChar('"', rest, st.line, st.column) in
+        Ok({
+          token = {
+            kind = TokString(Strings.fromChars(reverse(valAcc))),
+            lexeme = Strings.fromChars(reverse(['"', ...rawAcc])),
+            line = startLine,
+            column = startCol,
+            length = rawLen + 1
+          },
+          state = next
+        })
+      else if ch == '\\' then
+        let afterSlash = advanceChar('\\', rest, st.line, st.column) in
+        let @Ok(@{ value, raw, next = state }) = scanEscape(
+          afterSlash,
+          "string literal"
+        )
+          else! @Err(e) => Err(e) in
+        scanStringLoop(
+          next,
+          [value, ...valAcc],
+          [raw, '\\', ...rawAcc],
+          rawLen + 2,
+          startLine,
+          startCol
+        )
+      else
+        scanStringLoop(
+          advanceChar(ch, rest, st.line, st.column),
+          [ch, ...valAcc],
+          [ch, ...rawAcc],
+          rawLen + 1,
+          startLine,
+          startCol
+        )
+  }
+
+scanString: LexState -> Result(ScanOut, Diagnostic)
+scanString = st =>
+  match (st.chars) {
+    @['"', ...rest] =>
+      scanStringLoop(
+        advanceChar('"', rest, st.line, st.column),
+        [],
+        ['"'],
+        1,
+        st.line,
+        st.column
+      ),
+    _ =>
+      Err(
+        lexErr("expected-string", "expected string literal", st.line, st.column)
+      )
+  }
+
+scanChar: LexState -> Result(ScanOut, Diagnostic)
+scanChar = st =>
+  let startLine = st.line in
+  let startCol = st.column in
+  let @['\'', ...rest0] = st.chars
+    else Err(
+      lexErr("expected-char", "expected character literal", startLine, startCol)
+    ) in
+  let st1 = advanceChar('\'', rest0, startLine, startCol) in
+  let @Ok(@{ val, rawAcc, rawLen, afterVal }) = match (st1.chars) {
+    @[] =>
+      Err(
+        lexErr(
+          "unterminated-char",
+          "unterminated character literal",
+          st1.line,
+          st1.column
+        )
+      ),
+    @[ch, ...rest] =>
+      if ch == '\n' || ch == '\r' then
+        Err(
+          lexErr(
+            "newline-in-char",
+            "newline in character literal",
+            st1.line,
+            st1.column
+          )
+        )
+      else if ch == '\'' then
+        Err(
+          lexErr("empty-char", "empty character literal", st1.line, st1.column)
+        )
+      else if ch == '\\' then
+        let afterSlash = advanceChar('\\', rest, st1.line, st1.column) in
+        let @Ok(@{ value, raw, next = state }) = scanEscape(
+          afterSlash,
+          "character literal"
+        )
+          else! @Err(e) => Err(e) in
+        Ok({
+          val = value,
+          rawAcc = [raw, '\\', '\''],
+          rawLen = 3,
+          afterVal = next
+        })
+      else
+        Ok({
+          val = ch,
+          rawAcc = [ch, '\''],
+          rawLen = 2,
+          afterVal = advanceChar(ch, rest, st1.line, st1.column)
+        })
+  }
+    else! @Err(e) => Err(e) in
+  match (afterVal.chars) {
+    @[] =>
+      Err(
+        lexErr(
+          "unterminated-char",
+          "unterminated character literal",
+          afterVal.line,
+          afterVal.column
+        )
+      ),
+    @[ch, ...rest] =>
+      if ch == '\n' || ch == '\r' then
+        Err(
+          lexErr(
+            "newline-in-char",
+            "newline in character literal",
+            afterVal.line,
+            afterVal.column
+          )
+        )
+      else if ch == '\'' then
+        Ok({
+          token = {
+            kind = TokChar(val),
+            lexeme = Strings.fromChars(reverse(['\'', ...rawAcc])),
+            line = startLine,
+            column = startCol,
+            length = rawLen + 1
+          },
+          state = advanceChar('\'', rest, afterVal.line, afterVal.column)
+        })
+      else
+        Err(
+          lexErr(
+            "multi-char-literal",
+            "character literal must contain exactly one character",
+            afterVal.line,
+            afterVal.column
+          )
+        )
+  }
+
+mkPunct: (String, Int, LexState) -> ScanOut
+mkPunct = (lexeme, len, st) => {
+  token = {
+    kind = TokPunct,
+    lexeme = lexeme,
+    line = st.line,
+    column = st.column,
+    length = len
+  },
+  state = advanceState(st, len)
+}
+
+scanPunctuator: LexState -> Result(ScanOut, Diagnostic)
+scanPunctuator = st =>
+  match (st.chars) {
+    @['.', '.', '.', ..._] => Ok(mkPunct("...", 3, st)),
+    @['.', '.', ..._] => Ok(mkPunct("..", 2, st)),
+    @['-', '>', ..._] => Ok(mkPunct("->", 2, st)),
+    @['<', '-', ..._] => Ok(mkPunct("<-", 2, st)),
+    @['=', '>', ..._] => Ok(mkPunct("=>", 2, st)),
+    @['|', '>', ..._] => Ok(mkPunct("|>", 2, st)),
+    @['<', '|', ..._] => Ok(mkPunct("<|", 2, st)),
+    @['=', '=', ..._] => Ok(mkPunct("==", 2, st)),
+    @['!', '=', ..._] => Ok(mkPunct("!=", 2, st)),
+    @['<', '=', ..._] => Ok(mkPunct("<=", 2, st)),
+    @['>', '=', ..._] => Ok(mkPunct(">=", 2, st)),
+    @['&', '&', ..._] => Ok(mkPunct("&&", 2, st)),
+    @['|', '|', ..._] => Ok(mkPunct("||", 2, st)),
+    @['+', ..._] => Ok(mkPunct("+", 1, st)),
+    @['-', ..._] => Ok(mkPunct("-", 1, st)),
+    @['*', ..._] => Ok(mkPunct("*", 1, st)),
+    @['/', ..._] => Ok(mkPunct("/", 1, st)),
+    @['%', ..._] => Ok(mkPunct("%", 1, st)),
+    @['=', ..._] => Ok(mkPunct("=", 1, st)),
+    @[':', ..._] => Ok(mkPunct(":", 1, st)),
+    @['<', ..._] => Ok(mkPunct("<", 1, st)),
+    @['>', ..._] => Ok(mkPunct(">", 1, st)),
+    @['!', ..._] => Ok(mkPunct("!", 1, st)),
+    @['&', ..._] => Ok(mkPunct("&", 1, st)),
+    @['|', ..._] => Ok(mkPunct("|", 1, st)),
+    @['.', ..._] => Ok(mkPunct(".", 1, st)),
+    @[',', ..._] => Ok(mkPunct(",", 1, st)),
+    @['(', ..._] => Ok(mkPunct("(", 1, st)),
+    @[')', ..._] => Ok(mkPunct(")", 1, st)),
+    @['{', ..._] => Ok(mkPunct("{", 1, st)),
+    @['}', ..._] => Ok(mkPunct("}", 1, st)),
+    @['[', ..._] => Ok(mkPunct("[", 1, st)),
+    @[']', ..._] => Ok(mkPunct("]", 1, st)),
+    @['@', ..._] => Ok(mkPunct("@", 1, st)),
+    @['`', ..._] => Ok(mkPunct("`", 1, st)),
+    @['?', ..._] => Ok(mkPunct("?", 1, st)),
+    @[ch, ..._] =>
+      Err(
+        lexErr(
+          "unexpected-character",
+          "unexpected character " + formatCharLiteral(ch),
+          st.line,
+          st.column
+        )
+      ),
+    @[] =>
+      Err(
+        lexErr("unexpected-eof", "unexpected end of input", st.line, st.column)
+      )
+  }
+
+scanToken: LexState -> Result(ScanOut, Diagnostic)
+scanToken = st =>
+  match (st.chars) {
+    @[] =>
+      Err(
+        lexErr("unexpected-eof", "unexpected end of input", st.line, st.column)
+      ),
+    @[ch, ..._] =>
+      if isIdentStart(ch) then
+        Ok(scanIdent(st))
+      else if isAsciiDigit(ch) then
+        Ok(scanNumber(st))
+      else if ch == '"' then
+        scanString(st)
+      else if ch == '\'' then
+        scanChar(st)
+      else
+        scanPunctuator(st)
+  }
+
+lexLoop: (LexState, List(Token)) -> Result(List(Token), Diagnostic)
+lexLoop <- (st0, acc) =>
+  let @Ok(st) = skipTrivia(st0) else! @Err(e) => Err(e) in
+  match (st.chars) {
+    @[] =>
+      let eof = {
+        kind = TokEof,
+        lexeme = "",
+        line = st.line,
+        column = st.column,
+        length = 0
+      } in
+      Ok(reverse([eof, ...acc])),
+    _ =>
+      let @Ok(@{ token, next = state }) = scanToken(st)
+        else! @Err(e) => Err(e) in
+      lexLoop(next, [token, ...acc])
+  }
+
+tokenize: String -> Result(List(Token), Diagnostic)
+tokenize = source =>
+  lexLoop({ chars = Strings.toChars(source), line = 1, column = 1 }, [])
+
+showTokenKind: TokenKind -> String
+showTokenKind =
+  @TokIdent => "Ident"
+  <| @TokInt => "Int"
+  <| @TokFloat => "Float"
+  <| @TokString(s) => "String(" + show(s) + ")"
+  <| @TokChar(c) => "Char(" + show(c) + ")"
+  <| @TokPunct => "Punct"
+  <| @TokEof => "Eof"
+
+impl Eq(TokenKind) = {
+  eq = (a, b) =>
+    match (a, b) {
+      (@TokIdent, @TokIdent) => True,
+      (@TokInt, @TokInt) => True,
+      (@TokFloat, @TokFloat) => True,
+      (@TokString(x), @TokString(y)) => x == y,
+      (@TokChar(x), @TokChar(y)) => x == y,
+      (@TokPunct, @TokPunct) => True,
+      (@TokEof, @TokEof) => True,
+      (_, _) => False
+    }
+}
+
+impl Show(TokenKind) = {
+  show = showTokenKind
+}
+
+impl Show(Token) = {
+  show = tok =>
+    showTokenKind(tok.kind)
+      + "("
+      + show(tok.lexeme)
+      + ")@"
+      + show(tok.line)
+      + ":"
+      + show(tok.column)
+}
+
+export {
+  TokenKind,
+  Token,
+  isKeyword,
+  tokenSpan,
+  spanBetween,
+  tokenImmediatelyFollows,
+  tokenize,
+  showTokenKind
+}

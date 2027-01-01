@@ -1,0 +1,1522 @@
+Strings = import("std:string")
+Ints = import("std:int")
+Floats = import("std:float")
+M = import("std:map")
+@{ Span, DiagPhase, Diagnostic, makeDiag } = import("frontend/span")
+@{ TokenKind, Token, tokenize } = import("frontend/lexer")
+@{ SurfaceItem, SurfaceExpr, MultKind, itemSpan } = import("frontend/ast")
+@{
+  ParserState,
+  ParseRes,
+  makeParser,
+  peek,
+  peek1,
+  isEof,
+  consume,
+  parseErr,
+  tokIsIdent,
+  isPunct,
+  isKw,
+  expectPunct
+} = import("frontend/parser")
+
+FfiValue <- choice {
+  FfiStr(String),
+  FfiInt(Int),
+  FfiFloat(Float),
+  FfiObj(List(Pair(String, FfiValue))),
+  FfiArr(List(FfiValue))
+}
+
+FfiManifest = {
+  target: String,
+  libraries: Maybe(List(FfiValue)),
+  oracles: List(Pair(String, FfiValue))
+}
+
+FfiSchema <- choice {
+  SchemaAny,
+  SchemaString,
+  SchemaInt,
+  SchemaNumber,
+  SchemaDescriptor,
+  SchemaArray(FfiSchema),
+  SchemaObject(List(Pair(String, FfiSchema)), Maybe(FfiSchema))
+}
+
+FfiDescriptor = choice { FfiScalarDesc(String), FfiHandleDesc(String) }
+
+FfiFieldLayout = choice { FfiFieldValue, FfiFieldToken(String) }
+
+FfiResultLayout = choice {
+  FfiResultValue,
+  FfiResultToken(String),
+  FfiResultRecord(List(FfiFieldLayout))
+}
+
+FfiOracleBinding = {
+  id: String,
+  library: String,
+  libraryName: String,
+  symbol: String,
+  abi: String,
+  purity: String,
+  args: List(FfiDescriptor),
+  result: FfiDescriptor,
+  failure: String,
+  tokenArgs: List(Pair(Int, String)),
+  resultLayout: Maybe(FfiResultLayout)
+}
+
+schemaLibrary: FfiSchema = SchemaObject(
+  [
+    { first = "id", second = SchemaString },
+    { first = "name", second = SchemaString },
+    { first = "mode", second = SchemaString },
+    { first = "search", second = SchemaArray(SchemaString) }
+  ],
+  Some(SchemaAny)
+)
+
+schemaLibraries: FfiSchema = SchemaArray(schemaLibrary)
+
+schemaHandleDescriptor: FfiSchema = SchemaObject(
+  [{ first = "handle", second = SchemaString }],
+  Some(SchemaAny)
+)
+
+schemaOracle: FfiSchema = SchemaObject(
+  [
+    { first = "library", second = SchemaString },
+    { first = "symbol", second = SchemaString },
+    { first = "abi", second = SchemaString },
+    { first = "purity", second = SchemaString },
+    { first = "args", second = SchemaArray(SchemaDescriptor) },
+    { first = "result", second = SchemaDescriptor },
+    { first = "failure", second = SchemaString },
+    { first = "representation", second = SchemaString },
+    { first = "table", second = SchemaString },
+    { first = "cleanup", second = SchemaString }
+  ],
+  Some(SchemaAny)
+)
+
+schemaDescription: FfiSchema -> String
+schemaDescription =
+  @SchemaString => "a string"
+  <| @SchemaInt => "an integer"
+  <| @SchemaNumber => "a number"
+  <| @SchemaArray(_) => "an array"
+  <| @SchemaObject(_, _) => "an object"
+  <| @SchemaDescriptor => "a descriptor"
+  <| @SchemaAny => "a value"
+
+assocLookup: <V: Type>(List(Pair(String, V)), String) -> Maybe(V)
+assocLookup <- <V: Type>(entries, key) =>
+  match (entries) {
+    @[] => None,
+    @[p, ...rest] =>
+      if p.first == key then Some(p.second) else assocLookup<V>(rest, key)
+  }
+
+schemaField: (Maybe(FfiSchema), String) -> Maybe(FfiSchema)
+schemaField = (schemaOpt, key) =>
+  match (schemaOpt) {
+    @Some(@SchemaObject(fields, additional)) =>
+      match (assocLookup<FfiSchema>(fields, key)) {
+        @Some(s) => Some(s),
+        @None => additional
+      },
+    _ => None
+  }
+
+ffiSchemaError: (ParserState, FfiSchema) -> Diagnostic
+ffiSchemaError = (st, schema) =>
+  parseErr(
+    st,
+    "expected " + schemaDescription(schema) + ", got " + show(peek(st).lexeme)
+  )
+
+ffiObjGet: (FfiValue, String) -> Maybe(FfiValue)
+ffiObjGet = (obj, key) =>
+  match (obj) {
+    @FfiObj(entries) => assocLookup<FfiValue>(entries, key),
+    _ => None
+  }
+
+ffiObjGetStr: (FfiValue, String) -> Maybe(String)
+ffiObjGetStr = (obj, key) =>
+  match (ffiObjGet(obj, key)) {
+    @Some(@FfiStr(s)) => Some(s),
+    _ => None
+  }
+
+ffiObjHas: (FfiValue, String) -> Bool
+ffiObjHas = (obj, key) => isSome(ffiObjGet(obj, key))
+
+ffiSymbolLoop: (ParserState, List(String)) -> {
+  text: String,
+  state: ParserState
+}
+ffiSymbolLoop <- (st, acc) =>
+  if isPunct(st, "-") && tokIsIdent(peek1(st)) then
+    let @{ st1 = state } = consume(st) in
+    let @{ idTok = token, st2 = state } = consume(st1) in
+    ffiSymbolLoop(st2, [idTok.lexeme, "-", ...acc])
+  else
+    { text = Strings.concat(reverse(acc)), state = st }
+
+parseFfiSymbol: ParserState -> ParseRes(String)
+parseFfiSymbol = st =>
+  let tok = peek(st) in
+  if tokIsIdent(tok) then
+    let @{ st1 = state } = consume(st) in
+    let @{ text, next = state } = ffiSymbolLoop(st1, [tok.lexeme]) in
+    Ok({ value = text, state = next })
+  else
+    Err(parseErr(st, "expected an identifier, got " + show(tok.lexeme)))
+
+allowsString: Maybe(FfiSchema) -> Bool
+allowsString =
+  @None => True
+  <| @Some(@SchemaAny) => True
+  <| @Some(@SchemaString) => True
+  <| @Some(@SchemaDescriptor) => True
+  <| _ => False
+
+allowsNumber: Maybe(FfiSchema) -> Bool
+allowsNumber =
+  @None => True
+  <| @Some(@SchemaAny) => True
+  <| @Some(@SchemaInt) => True
+  <| @Some(@SchemaNumber) => True
+  <| _ => False
+
+allowsObject: Maybe(FfiSchema) -> Bool
+allowsObject =
+  @None => True
+  <| @Some(@SchemaAny) => True
+  <| @Some(@SchemaObject(_, _)) => True
+  <| @Some(@SchemaDescriptor) => True
+  <| _ => False
+
+allowsArray: Maybe(FfiSchema) -> Bool
+allowsArray =
+  @None => True
+  <| @Some(@SchemaAny) => True
+  <| @Some(@SchemaArray(_)) => True
+  <| _ => False
+
+mutual {
+  parseFfiObjectLoop: (
+    ParserState,
+    Maybe(FfiSchema),
+    List(Pair(String, FfiValue)),
+    M.Map(String, Bool)
+  ) -> ParseRes(List(Pair(String, FfiValue)))
+  parseFfiObjectLoop <- (st, schema, acc, seen) =>
+    if isPunct(st, "}") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ key = value, st1 = state }) = parseFfiSymbol(st)
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ val = value, st3 = state }) = parseFfiValue(
+        st2,
+        schemaField(schema, key)
+      )
+        else! @Err(e) => Err(e) in
+      if M.member<String, Bool>(seen, key) then
+        Err(parseErr(st3, "duplicate FFI object key " + show(key)))
+      else
+        let st4 = if isPunct(st3, ",") then consume(st3).state else st3 in
+        parseFfiObjectLoop(
+          st4,
+          schema,
+          [{ first = key, second = val }, ...acc],
+          M.insert<String, Bool>(seen, key, True)
+        )
+
+  parseFfiObject: (ParserState, Maybe(FfiSchema)) -> ParseRes(FfiValue)
+  parseFfiObject <- (st, schema) =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "{") else! @Err(e) => Err(e) in
+    let @Ok(@{ entries = value, st2 = state }) = parseFfiObjectLoop(
+      st1,
+      schema,
+      [],
+      M.empty<String, Bool>()
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st3 = state }) = expectPunct(st2, "}") else! @Err(e) => Err(e) in
+    Ok({ value = FfiObj(entries), state = st3 })
+
+  parseFfiArrayLoop: (ParserState, Maybe(FfiSchema), List(FfiValue)) ->
+    ParseRes(List(FfiValue))
+  parseFfiArrayLoop <- (st, elemSchema, acc) =>
+    if isPunct(st, "]") then
+      Ok({ value = reverse(acc), state = st })
+    else
+      let @Ok(@{ item = value, st1 = state }) = parseFfiValue(st, elemSchema)
+        else! @Err(e) => Err(e) in
+      let st2 = if isPunct(st1, ",") then consume(st1).state else st1 in
+      parseFfiArrayLoop(st2, elemSchema, [item, ...acc])
+
+  parseFfiArray: (ParserState, Maybe(FfiSchema)) -> ParseRes(FfiValue)
+  parseFfiArray <- (st, elemSchema) =>
+    let @Ok(@{ st1 = state }) = expectPunct(st, "[") else! @Err(e) => Err(e) in
+    let @Ok(@{ items = value, st2 = state }) = parseFfiArrayLoop(
+      st1,
+      elemSchema,
+      []
+    )
+      else! @Err(e) => Err(e) in
+    let @Ok(@{ st3 = state }) = expectPunct(st2, "]") else! @Err(e) => Err(e) in
+    Ok({ value = FfiArr(items), state = st3 })
+
+  parseFfiValue: (ParserState, Maybe(FfiSchema)) -> ParseRes(FfiValue)
+  parseFfiValue <- (st, schema) =>
+    let tok = peek(st) in
+    match (tok.kind) {
+      @TokString(s) =>
+        if allowsString(schema) then
+          let @{ st1 = state } = consume(st) in
+          Ok({ value = FfiStr(s), state = st1 })
+        else
+          match (schema) {
+            @Some(sc) => Err(ffiSchemaError(st, sc)),
+            @None => Err(parseErr(st, "unexpected string"))
+          },
+      @TokInt =>
+        if allowsNumber(schema) then
+          let @{ st1 = state } = consume(st) in
+          match (Ints.parse(tok.lexeme)) {
+            @Some(n) => Ok({ value = FfiInt(n), state = st1 }),
+            @None => Err(parseErr(st, "invalid integer " + show(tok.lexeme)))
+          }
+        else
+          match (schema) {
+            @Some(sc) => Err(ffiSchemaError(st, sc)),
+            @None => Err(parseErr(st, "unexpected integer"))
+          },
+      @TokFloat =>
+        if allowsNumber(schema) then
+          let @{ st1 = state } = consume(st) in
+          match (Floats.parse(tok.lexeme)) {
+            @Some(f) => Ok({ value = FfiFloat(f), state = st1 }),
+            @None => Err(parseErr(st, "invalid float " + show(tok.lexeme)))
+          }
+        else
+          match (schema) {
+            @Some(sc) => Err(ffiSchemaError(st, sc)),
+            @None => Err(parseErr(st, "unexpected float"))
+          },
+      @TokPunct =>
+        if tok.lexeme == "{" then
+          if allowsObject(schema) then
+            let objSchema = match (schema) {
+              @Some(@SchemaObject(fs, add)) => Some(SchemaObject(fs, add)),
+              @Some(@SchemaDescriptor) => Some(schemaHandleDescriptor),
+              _ => None
+            } in
+            parseFfiObject(st, objSchema)
+          else
+            match (schema) {
+              @Some(sc) => Err(ffiSchemaError(st, sc)),
+              @None => Err(parseErr(st, "unexpected '{'"))
+            }
+        else if tok.lexeme == "[" then
+          if allowsArray(schema) then
+            let elemSchema = match (schema) {
+              @Some(@SchemaArray(el)) => Some(el),
+              _ => None
+            } in
+            parseFfiArray(st, elemSchema)
+          else
+            match (schema) {
+              @Some(sc) => Err(ffiSchemaError(st, sc)),
+              @None => Err(parseErr(st, "unexpected '['"))
+            }
+        else
+          Err(parseErr(st, "expected an FFI value, got " + show(tok.lexeme))),
+      _ => Err(parseErr(st, "expected an FFI value, got " + show(tok.lexeme)))
+    }
+}
+
+ffiFindLibrary: (List(FfiValue), String) -> Maybe(FfiValue)
+ffiFindLibrary <- (libs, libId) =>
+  match (libs) {
+    @[] => None,
+    @[entry, ...rest] =>
+      match (ffiObjGetStr(entry, "id")) {
+        @Some(id) =>
+          if id == libId then Some(entry) else ffiFindLibrary(rest, libId),
+        @None => ffiFindLibrary(rest, libId)
+      }
+  }
+
+validateLibrariesLoop: (
+  List(FfiValue),
+  M.Map(String, Bool),
+  String -> Diagnostic
+) -> Result(Unit, Diagnostic)
+validateLibrariesLoop <- (items, seen, mkErr) =>
+  match (items) {
+    @[] => Ok({}),
+    @[entry, ...rest] =>
+      match (entry) {
+        @FfiObj(_) =>
+          match (ffiObjGetStr(entry, "id")) {
+            @Some(libId) =>
+              if libId == "" then
+                Err(
+                  mkErr(
+                    "each FFI libraries entry requires a non-empty string id"
+                  )
+                )
+              else if M.member<String, Bool>(seen, libId) then
+                Err(mkErr("duplicate FFI library id " + show(libId)))
+              else
+                validateLibrariesLoop(
+                  rest,
+                  M.insert<String, Bool>(seen, libId, True),
+                  mkErr
+                ),
+            @None =>
+              Err(
+                mkErr("each FFI libraries entry requires a non-empty string id")
+              )
+          },
+        _ => Err(mkErr("each FFI libraries entry must be an object"))
+      }
+  }
+
+parseManifestLoop: (
+  ParserState,
+  String,
+  Maybe(List(FfiValue)),
+  List(Pair(String, FfiValue)),
+  M.Map(String, Bool)
+) -> Result(FfiManifest, Diagnostic)
+parseManifestLoop <- (st, target, libs, oracles, seenOracles) =>
+  if isEof(st) then
+    Ok({ target = target, libraries = libs, oracles = reverse(oracles) })
+  else
+    let @Ok(@{ keyword = value, st1 = state }) = parseFfiSymbol(st)
+      else! @Err(e) => Err(e) in
+    if keyword == "target" then
+      let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ val = value, st3 = state }) = parseFfiValue(
+        st2,
+        Some(SchemaString)
+      )
+        else! @Err(e) => Err(e) in
+      match (val) {
+        @FfiStr(s) => parseManifestLoop(st3, s, libs, oracles, seenOracles),
+        _ => Err(parseErr(st3, "target must be a string"))
+      }
+    else if keyword == "libraries" then
+      let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+        else! @Err(e) => Err(e) in
+      let @Ok(@{ val = value, st3 = state }) = parseFfiValue(
+        st2,
+        Some(schemaLibraries)
+      )
+        else! @Err(e) => Err(e) in
+      match (val) {
+        @FfiArr(items) =>
+          let @Ok(_) = validateLibrariesLoop(
+            items,
+            M.empty<String, Bool>(),
+            msg => parseErr(st3, msg)
+          )
+            else! @Err(e) => Err(e) in
+          parseManifestLoop(st3, target, Some(items), oracles, seenOracles),
+        _ =>
+          Err(
+            parseErr(
+              st3,
+              "libraries must be an array of { id, name, mode, search } objects"
+            )
+          )
+      }
+    else if keyword == "oracle" then
+      Err(
+        parseErr(
+          st1,
+          "FFI oracle bindings use 'Name = oracle { ... }', not 'oracle Name = { ... }'"
+        )
+      )
+    else
+      let @Ok(@{ st2 = state }) = expectPunct(st1, "=")
+        else! @Err(e) => Err(e) in
+      if isKw(st2, "oracle") then
+        let @{ st3 = state } = consume(st2) in
+        let @Ok(@{ val = value, st4 = state }) = parseFfiValue(
+          st3,
+          Some(schemaOracle)
+        )
+          else! @Err(e) => Err(e) in
+        match (val) {
+          @FfiObj(_) =>
+            if M.member<String, Bool>(seenOracles, keyword) then
+              Err(parseErr(st4, "duplicate oracle binding " + show(keyword)))
+            else
+              parseManifestLoop(
+                st4,
+                target,
+                libs,
+                [{ first = keyword, second = val }, ...oracles],
+                M.insert<String, Bool>(seenOracles, keyword, True)
+              ),
+          _ => Err(parseErr(st4, "oracle binding must be an object"))
+        }
+      else
+        Err(
+          parseErr(
+            st2,
+            "unknown FFI manifest entry "
+              + show(keyword)
+              + " (expected 'Name = oracle { ... }')"
+          )
+        )
+
+parseFfiManifest: String -> Result(FfiManifest, Diagnostic)
+parseFfiManifest = source =>
+  let @Ok(tokens) = tokenize(source) else! @Err(e) => Err(e) in
+  parseManifestLoop(
+    makeParser(tokens),
+    "native",
+    None,
+    [],
+    M.empty<String, Bool>()
+  )
+
+oracleAnnotationEndsInUniverse: SurfaceExpr -> Bool
+oracleAnnotationEndsInUniverse <- expr =>
+  match (expr) {
+    @EVar(name, _) => name == "Type" || name == "TypeUniverse",
+    @EApp(@EVar(name, _), _, _) => name == "TypeUniverse",
+    @EFnType(_, _, _, result, _) => oracleAnnotationEndsInUniverse(result),
+    @ETotal(inner, _) => oracleAnnotationEndsInUniverse(inner),
+    @EMultiplicity(_, inner, _) => oracleAnnotationEndsInUniverse(inner),
+    _ => False
+  }
+
+isTypeLevelExprSyntax: SurfaceExpr -> Bool
+isTypeLevelExprSyntax <- expr =>
+  match (expr) {
+    @EChoice(
+      _,
+      _
+    ) | @ENewtype(
+      _,
+      _
+    ) | @ECombinationType(
+      _,
+      _
+    ) | @EFnType(
+      _,
+      _,
+      _,
+      _,
+      _
+    ) | @ETotal(
+      _,
+      _
+    ) | @EMultiplicity(
+      _,
+      _,
+      _
+    ) | @EVar(_, _) | @EApp(_, _, _) | @EImplicitApp(_, _, _) =>
+      True,
+    @ELam(_, _, _, _, body, _, _) => isTypeLevelExprSyntax(body),
+    _ => False
+  }
+
+declDiag: (String, String, SurfaceItem, Maybe(String)) -> Diagnostic
+declDiag = (code, msg, item, path) =>
+  makeDiag(PhaseModule, code, msg, Some(itemSpan(item)), path)
+
+mutual {
+  validateDeclItemsLoop: (
+    List(SurfaceItem),
+    Bool,
+    Maybe(String),
+    M.Map(String, Bool),
+    List(SurfaceItem)
+  ) -> Result(List(SurfaceItem), Diagnostic)
+  validateDeclItemsLoop <- (items, allowExports, path, seenOracles, acc) =>
+    match (items) {
+      @[] => Ok(reverse(acc)),
+      @[item, ...rest] =>
+        match (item) {
+          @ItemOracle(name, _, _, _) =>
+            if M.member<String, Bool>(seenOracles, name) then
+              Err(
+                declDiag(
+                  "duplicate-oracle",
+                  "duplicate oracle declaration " + show(name),
+                  item,
+                  path
+                )
+              )
+            else
+              validateDeclItemsLoop(
+                rest,
+                allowExports,
+                path,
+                M.insert<String, Bool>(seenOracles, name, True),
+                [item, ...acc]
+              ),
+          @ItemSignature(_, _, _) | @ItemImport(_, _) | @ItemImportImpl(_, _) =>
+            validateDeclItemsLoop(
+              rest,
+              allowExports,
+              path,
+              seenOracles,
+              [item, ...acc]
+            ),
+          @ItemExport(_, _) | @ItemExportImpl(_, _) =>
+            if allowExports then
+              validateDeclItemsLoop(
+                rest,
+                allowExports,
+                path,
+                seenOracles,
+                [item, ...acc]
+              )
+            else
+              Err(
+                declDiag(
+                  "invalid-declaration",
+                  "export declarations are not allowed in a paired declaration overlay",
+                  item,
+                  path
+                )
+              ),
+          @ItemBinding(name, ann, val, _, _) =>
+            match (val) {
+              @EInterface(_, _, _, _) =>
+                validateDeclItemsLoop(
+                  rest,
+                  allowExports,
+                  path,
+                  seenOracles,
+                  [item, ...acc]
+                ),
+              _ =>
+                let annOk = match (ann) {
+                  @Some(ty) => oracleAnnotationEndsInUniverse(ty),
+                  @None => True
+                } in
+                if !annOk then
+                  Err(
+                    declDiag(
+                      "invalid-declaration",
+                      "declaration binding "
+                        + show(name)
+                        + " must declare a type-level type",
+                      item,
+                      path
+                    )
+                  )
+                else if isTypeLevelExprSyntax(val) then
+                  validateDeclItemsLoop(
+                    rest,
+                    allowExports,
+                    path,
+                    seenOracles,
+                    [item, ...acc]
+                  )
+                else
+                  Err(
+                    declDiag(
+                      "invalid-declaration",
+                      "declaration file does not allow runtime definition "
+                        + show(name),
+                      item,
+                      path
+                    )
+                  )
+            },
+          @ItemInstance(_, _, _, _, _) =>
+            Err(
+              declDiag(
+                "invalid-declaration",
+                "implementation blocks are not allowed in declaration files",
+                item,
+                path
+              )
+            ),
+          @ItemPatBinding(_, _, _) =>
+            Err(
+              declDiag(
+                "invalid-declaration",
+                "pattern bindings are not allowed in declaration files",
+                item,
+                path
+              )
+            ),
+          @ItemProofBlock(_, _, _, _, _) =>
+            Err(
+              declDiag(
+                "invalid-declaration",
+                "proof blocks are not allowed in declaration files",
+                item,
+                path
+              )
+            ),
+          @ItemMutual(children, _) =>
+            let @Ok(_) = validateDeclItemsLoop(
+              children,
+              False,
+              path,
+              M.empty<String, Bool>(),
+              []
+            )
+              else! @Err(e) => Err(e) in
+            validateDeclItemsLoop(
+              rest,
+              allowExports,
+              path,
+              seenOracles,
+              [item, ...acc]
+            )
+        }
+    }
+}
+
+validateDeclarationItems: (List(SurfaceItem), Bool, Maybe(String)) ->
+  Result(List(SurfaceItem), Diagnostic)
+validateDeclarationItems = (items, allowExports, path) =>
+  validateDeclItemsLoop(items, allowExports, path, M.empty<String, Bool>(), [])
+
+recordSigMap: (List(SurfaceItem), M.Map(String, SurfaceExpr)) ->
+  M.Map(String, SurfaceExpr)
+recordSigMap <- (items, sigs) =>
+  match (items) {
+    @[] => sigs,
+    @[@ItemSignature(name, ann, _), ...rest] =>
+      let next = if M.member<String, SurfaceExpr>(sigs, name) then
+        sigs
+      else
+        M.insert<String, SurfaceExpr>(sigs, name, ann) in
+      recordSigMap(rest, next),
+    @[_, ...rest] => recordSigMap(rest, sigs)
+  }
+
+collectOracleDeclsLoop: (
+  List(SurfaceItem),
+  M.Map(String, SurfaceExpr),
+  List(SurfaceItem)
+) -> List(SurfaceItem)
+collectOracleDeclsLoop <- (items, sigs, acc) =>
+  match (items) {
+    @[] => reverse(acc),
+    @[@ItemSignature(name, ann, _), ...rest] =>
+      let next = if M.member<String, SurfaceExpr>(sigs, name) then
+        sigs
+      else
+        M.insert<String, SurfaceExpr>(sigs, name, ann) in
+      collectOracleDeclsLoop(rest, next, acc),
+    @[@ItemOracle(name, ann, sep, sp), ...rest] =>
+      let resolved = match (ann) {
+        @Some(_) => ItemOracle(name, ann, sep, sp),
+        @None =>
+          match (M.lookup<String, SurfaceExpr>(sigs, name)) {
+            @Some(sigAnn) => ItemOracle(name, Some(sigAnn), sep, sp),
+            @None => ItemOracle(name, None, sep, sp)
+          }
+      } in
+      collectOracleDeclsLoop(rest, sigs, [resolved, ...acc]),
+    @[_, ...rest] => collectOracleDeclsLoop(rest, sigs, acc)
+  }
+
+surfaceOracleDeclarations: (List(SurfaceItem), List(SurfaceItem)) ->
+  List(SurfaceItem)
+surfaceOracleDeclarations = (items, ambientItems) =>
+  let sigs = recordSigMap(ambientItems, M.empty<String, SurfaceExpr>()) in
+  collectOracleDeclsLoop(items, sigs, [])
+
+mutual {
+  exprContainsEffectToken: SurfaceExpr -> Bool
+  exprContainsEffectToken <- expr =>
+    match (expr) {
+      @EVar(name, _) => name == "IO" || name == "World",
+      @ECombination(
+        items,
+        _
+      ) | @ECombinationType(items, _) | @EMutual(items, _) =>
+        itemsContainEffectToken(items),
+      @ERecordUpdate(base, updates, _) =>
+        exprContainsEffectToken(base) || itemsContainEffectToken(updates),
+      @ENewtype(
+        inner,
+        _
+      ) | @ETotal(
+        inner,
+        _
+      ) | @EMultiplicity(
+        _,
+        inner,
+        _
+      ) | @ESection(
+        inner,
+        _
+      ) | @EPrefix(_, _, inner, _) | @EProjection(inner, _, _, _) =>
+        exprContainsEffectToken(inner),
+      @EApp(fn, args, _) | @EImplicitApp(fn, args, _) =>
+        exprContainsEffectToken(fn) || exprsContainEffectToken(args),
+      @EInfix(_, _, l, r, _) | @EAs(l, r, _) | @EWhere(_, l, r, _) =>
+        exprContainsEffectToken(l) || exprContainsEffectToken(r),
+      @EFnType(_, cs, ps, res, _) =>
+        exprsContainEffectToken(cs)
+          || paramsContainEffectToken(ps)
+          || exprContainsEffectToken(res),
+      @ELam(_, cs, _, resAnn, body, _, _) =>
+        exprsContainEffectToken(cs)
+          || maybeExprContainsEffectToken(resAnn)
+          || exprContainsEffectToken(body),
+      @EIf(c, t, e, _) =>
+        exprContainsEffectToken(c)
+          || exprContainsEffectToken(t)
+          || exprContainsEffectToken(e),
+      @ESequence(els, tail, _) =>
+        exprsContainEffectToken(els) || maybeExprContainsEffectToken(tail),
+      @EBranches(bs, _, _) => exprsContainEffectToken(bs),
+      @EMatch(sc, bs, _) =>
+        exprsContainEffectToken(sc) || exprsContainEffectToken(bs),
+      @EDo(_, body, _) => exprContainsEffectToken(body),
+      @ELet(_, ann, val, els, body, _, _, _) =>
+        maybeExprContainsEffectToken(ann)
+          || exprContainsEffectToken(val)
+          || maybeExprContainsEffectToken(els)
+          || exprContainsEffectToken(body),
+      @EInterface(ps, cs, body, _) =>
+        paramsContainEffectToken(ps)
+          || exprsContainEffectToken(cs)
+          || exprContainsEffectToken(body),
+      @ERewriteBlock(steps, fin, _) =>
+        exprsContainEffectToken(steps) || exprContainsEffectToken(fin),
+      @EChoice(ctors, _) =>
+        any(
+          ctors,
+          c =>
+            exprsContainEffectToken(c.payloadTypes)
+              || exprsContainEffectToken(c.proofTypes)
+        ),
+      @ELit(_, _) | @EHole(_, _) | @EImpossible(_) | @EImport(_, _) => False
+    }
+
+  maybeExprContainsEffectToken: Maybe(SurfaceExpr) -> Bool
+  maybeExprContainsEffectToken <- opt =>
+    match (opt) {
+      @Some(e) => exprContainsEffectToken(e),
+      @None => False
+    }
+
+  exprsContainEffectToken: List(SurfaceExpr) -> Bool
+  exprsContainEffectToken <- xs =>
+    match (xs) {
+      @[] => False,
+      @[x, ...rest] =>
+        if exprContainsEffectToken(x) then
+          True
+        else
+          exprsContainEffectToken(rest)
+    }
+
+  paramsContainEffectToken: List({
+    name: Maybe(String),
+    annotation: SurfaceExpr,
+    span: Span
+  }) ->
+    Bool
+  paramsContainEffectToken <- ps =>
+    match (ps) {
+      @[] => False,
+      @[p, ...rest] =>
+        if exprContainsEffectToken(p.annotation) then
+          True
+        else
+          paramsContainEffectToken(rest)
+    }
+
+  itemsContainEffectToken: List(SurfaceItem) -> Bool
+  itemsContainEffectToken <- items =>
+    match (items) {
+      @[] => False,
+      @[item, ...rest] =>
+        let found = match (item) {
+          @ItemSignature(_, ann, _) => exprContainsEffectToken(ann),
+          @ItemBinding(_, ann, val, _, _) =>
+            maybeExprContainsEffectToken(ann) || exprContainsEffectToken(val),
+          @ItemOracle(_, ann, _, _) => maybeExprContainsEffectToken(ann),
+          @ItemPatBinding(_, val, _) => exprContainsEffectToken(val),
+          @ItemExport(val, _) => exprContainsEffectToken(val),
+          @ItemMutual(ch, _) => itemsContainEffectToken(ch),
+          _ => False
+        } in
+        if found then True else itemsContainEffectToken(rest)
+    }
+}
+
+isPureScalarDescriptor: String -> Bool
+isPureScalarDescriptor = desc =>
+  match (desc) {
+    "f64" | "f32" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "bool" | "unit" | "utf8-string" | "utf8string" | "string" | "bytes" =>
+      True,
+    _ => False
+  }
+
+isForbiddenRawDescriptor: String -> Bool
+isForbiddenRawDescriptor = desc =>
+  match (desc) {
+    "ptr" | "callback" | "pointer" | "raw-pointer" => True,
+    _ => False
+  }
+
+ffiModErr: (String, String, String) -> Diagnostic
+ffiModErr = (code, msg, path) =>
+  makeDiag(PhaseModule, code, msg, None, Some(path))
+
+validateFfiDescriptor: (FfiValue, M.Map(String, Bool), Bool, Bool, String) ->
+  Result(Unit, Diagnostic)
+validateFfiDescriptor = (desc, opaqueSet, pureP, allowHandleInPure, path) =>
+  match (desc) {
+    @FfiStr(s) =>
+      if isForbiddenRawDescriptor(s) || pureP && !isPureScalarDescriptor(s) then
+        Err(
+          ffiModErr(
+            "invalid-ffi-marshal",
+            "invalid FFI marshalling descriptor " + show(s),
+            path
+          )
+        )
+      else
+        Ok({}),
+    @FfiObj(_) =>
+      match (ffiObjGetStr(desc, "handle")) {
+        @Some(handle) =>
+          if !M.member<String, Bool>(opaqueSet, handle) then
+            Err(
+              ffiModErr(
+                "invalid-ffi-marshal",
+                "FFI handle descriptor must reference a declared opaque oracle type",
+                path
+              )
+            )
+          else if pureP && !allowHandleInPure then
+            Err(
+              ffiModErr(
+                "pure-ffi-handle",
+                "pure FFI cannot use opaque handles",
+                path
+              )
+            )
+          else
+            Ok({}),
+        @None =>
+          Err(
+            ffiModErr(
+              "invalid-ffi-marshal",
+              "FFI handle descriptor must reference a declared opaque oracle type",
+              path
+            )
+          )
+      },
+    _ =>
+      Err(
+        ffiModErr(
+          "invalid-ffi-marshal",
+          "FFI marshalling descriptor must be a descriptor string or handle object",
+          path
+        )
+      )
+  }
+
+validateFfiArgList: (List(FfiValue), M.Map(String, Bool), Bool, String) ->
+  Result(Unit, Diagnostic)
+validateFfiArgList <- (args, opaqueSet, pureP, path) =>
+  match (args) {
+    @[] => Ok({}),
+    @[d, ...rest] =>
+      let @Ok(_) = validateFfiDescriptor(d, opaqueSet, pureP, True, path)
+        else! @Err(e) => Err(e) in
+      validateFfiArgList(rest, opaqueSet, pureP, path)
+  }
+
+OracleDeclEntry = { name: String, annotation: SurfaceExpr }
+
+extractOracleDeclsLoop: (List(SurfaceItem), String, List(OracleDeclEntry)) ->
+  Result(List(OracleDeclEntry), Diagnostic)
+extractOracleDeclsLoop <- (items, path, acc) =>
+  match (items) {
+    @[] => Ok(reverse(acc)),
+    @[@ItemOracle(name, annOpt, _, _), ...rest] =>
+      match (annOpt) {
+        @Some(ann) =>
+          extractOracleDeclsLoop(
+            rest,
+            path,
+            [{ name = name, annotation = ann }, ...acc]
+          ),
+        @None =>
+          Err(
+            ffiModErr(
+              "missing-signature",
+              "oracle declaration " + show(name) + " requires a type signature",
+              path
+            )
+          )
+      },
+    @[_, ...rest] => extractOracleDeclsLoop(rest, path, acc)
+  }
+
+buildDeclSets: (
+  List(OracleDeclEntry),
+  M.Map(String, Bool),
+  M.Map(String, Bool)
+) -> { declSet: M.Map(String, Bool), opaqueSet: M.Map(String, Bool) }
+buildDeclSets <- (decls, declSet, opaqueSet) =>
+  match (decls) {
+    @[] => { declSet = declSet, opaqueSet = opaqueSet },
+    @[d, ...rest] =>
+      let nextDecl = M.insert<String, Bool>(declSet, d.name, True) in
+      let nextOpaque = if oracleAnnotationEndsInUniverse(d.annotation) then
+        M.insert<String, Bool>(opaqueSet, d.name, True)
+      else
+        opaqueSet in
+      buildDeclSets(rest, nextDecl, nextOpaque)
+  }
+
+checkUnknownBindings: (
+  List(Pair(String, FfiValue)),
+  M.Map(String, Bool),
+  String
+) -> Result(Unit, Diagnostic)
+checkUnknownBindings <- (bindings, declSet, path) =>
+  match (bindings) {
+    @[] => Ok({}),
+    @[p, ...rest] =>
+      if M.member<String, Bool>(declSet, p.first) then
+        checkUnknownBindings(rest, declSet, path)
+      else
+        Err(
+          ffiModErr(
+            "unknown-ffi-binding",
+            "FFI binding " + show(p.first) + " has no declaration",
+            path
+          )
+        )
+  }
+
+checkDeclBindingsLoop: (
+  List(OracleDeclEntry),
+  List(Pair(String, FfiValue)),
+  Maybe(List(FfiValue)),
+  M.Map(String, Bool),
+  M.Map(String, Bool),
+  String
+) -> Result(Unit, Diagnostic)
+checkDeclBindingsLoop <- (decls, bindings, libsOpt, declSet, opaqueSet, path) =>
+  match (decls) {
+    @[] => Ok({}),
+    @[d, ...rest] =>
+      match (assocLookup<FfiValue>(bindings, d.name)) {
+        @None =>
+          Err(
+            ffiModErr(
+              "missing-ffi-binding",
+              "oracle declaration " + show(d.name) + " has no FFI binding",
+              path
+            )
+          ),
+        @Some(binding) =>
+          if M.member<String, Bool>(opaqueSet, d.name) then
+            if ffiObjHas(binding, "symbol")
+              || ffiObjHas(binding, "library")
+              || ffiObjHas(binding, "purity") then
+              Err(
+                ffiModErr(
+                  "invalid-ffi-binding",
+                  "opaque oracle type "
+                    + show(d.name)
+                    + " cannot bind a symbol",
+                  path
+                )
+              )
+            else
+              let reprOk = match (ffiObjGetStr(binding, "representation")) {
+                @Some(s) => s != "",
+                @None => False
+              } in
+              let tableOk = isSome(ffiObjGetStr(binding, "table")) in
+              if !reprOk || !tableOk then
+                Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "opaque oracle type "
+                      + show(d.name)
+                      + " requires representation and table",
+                    path
+                  )
+                )
+              else
+                let cleanupOk = match (ffiObjGetStr(binding, "cleanup")) {
+                  @Some(c) =>
+                    if M.member<String, Bool>(declSet, c) then
+                      Ok({})
+                    else
+                      Err(
+                        ffiModErr(
+                          "invalid-ffi-binding",
+                          "cleanup oracle " + show(c) + " is not declared",
+                          path
+                        )
+                      ),
+                  @None => Ok({})
+                } in
+                let @Ok(_) = cleanupOk else! @Err(e) => Err(e) in
+                checkDeclBindingsLoop(
+                  rest,
+                  bindings,
+                  libsOpt,
+                  declSet,
+                  opaqueSet,
+                  path
+                )
+          else
+            let @Some(purity) = ffiObjGetStr(binding, "purity")
+              else Err(
+                ffiModErr(
+                  "invalid-ffi-binding",
+                  "oracle binding "
+                    + show(d.name)
+                    + " requires purity \"pure\" or \"effect\"",
+                  path
+                )
+              ) in
+            if purity != "pure" && purity != "effect" then
+              Err(
+                ffiModErr(
+                  "invalid-ffi-binding",
+                  "oracle binding "
+                    + show(d.name)
+                    + " requires purity \"pure\" or \"effect\"",
+                  path
+                )
+              )
+            else
+              let @Some(libId) = ffiObjGetStr(binding, "library")
+                else Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "oracle binding "
+                      + show(d.name)
+                      + " is missing required fields",
+                    path
+                  )
+                ) in
+              let @Some(_) = ffiObjGetStr(binding, "symbol")
+                else Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "oracle binding "
+                      + show(d.name)
+                      + " is missing required fields",
+                    path
+                  )
+                ) in
+              let @Some(_) = ffiObjGetStr(binding, "abi")
+                else Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "oracle binding "
+                      + show(d.name)
+                      + " is missing required fields",
+                    path
+                  )
+                ) in
+              let @Some(@FfiArr(argItems)) = ffiObjGet(binding, "args")
+                else Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "oracle binding "
+                      + show(d.name)
+                      + " is missing required fields",
+                    path
+                  )
+                ) in
+              let @Some(resVal) = ffiObjGet(binding, "result")
+                else Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "oracle binding "
+                      + show(d.name)
+                      + " is missing required fields",
+                    path
+                  )
+                ) in
+              let @Some(failure) = ffiObjGetStr(binding, "failure")
+                else Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    "oracle binding "
+                      + show(d.name)
+                      + " is missing required fields",
+                    path
+                  )
+                ) in
+              let @Some(libs) = libsOpt
+                else Err(
+                  ffiModErr(
+                    "missing-ffi-library",
+                    "FFI manifest has oracle functions but no libraries array",
+                    path
+                  )
+                ) in
+              let @Some(_) = ffiFindLibrary(libs, libId)
+                else Err(
+                  ffiModErr(
+                    "missing-ffi-library",
+                    "library " + show(libId) + " is not declared in libraries",
+                    path
+                  )
+                ) in
+              let hasEffect = exprContainsEffectToken(d.annotation) in
+              let isPure = purity == "pure" in
+              if isPure && hasEffect then
+                Err(
+                  ffiModErr(
+                    "ffi-purity-mismatch",
+                    "pure FFI "
+                      + show(d.name)
+                      + " has an effect token in its signature",
+                    path
+                  )
+                )
+              else if !isPure && !hasEffect then
+                Err(
+                  ffiModErr(
+                    "ffi-purity-mismatch",
+                    "effect FFI "
+                      + show(d.name)
+                      + " lacks an effect token in its signature",
+                    path
+                  )
+                )
+              else if failure == "" then
+                Err(
+                  ffiModErr(
+                    "invalid-ffi-binding",
+                    purity
+                      + " FFI "
+                      + show(d.name)
+                      + " must declare failure semantics",
+                    path
+                  )
+                )
+              else
+                let @Ok(_) = validateFfiArgList(
+                  argItems,
+                  opaqueSet,
+                  isPure,
+                  path
+                )
+                  else! @Err(e) => Err(e) in
+                let @Ok(_) = validateFfiDescriptor(
+                  resVal,
+                  opaqueSet,
+                  isPure,
+                  !isPure,
+                  path
+                )
+                  else! @Err(e) => Err(e) in
+                checkDeclBindingsLoop(
+                  rest,
+                  bindings,
+                  libsOpt,
+                  declSet,
+                  opaqueSet,
+                  path
+                )
+      }
+  }
+
+validateFfiManifest: (FfiManifest, List(SurfaceItem), String) ->
+  Result(FfiManifest, Diagnostic)
+validateFfiManifest = (manifest, declarations, path) =>
+  let @Ok(decls) = extractOracleDeclsLoop(declarations, path, [])
+    else! @Err(e) => Err(e) in
+  if manifest.target != "native" then
+    Err(
+      ffiModErr(
+        "ffi-target-mismatch",
+        "FFI manifest targets "
+          + show(manifest.target)
+          + ", current target is native",
+        path
+      )
+    )
+  else
+    let @Ok(_) = match (manifest.libraries) {
+      @Some(libs) =>
+        validateLibrariesLoop(
+          libs,
+          M.empty<String, Bool>(),
+          msg => ffiModErr("invalid-ffi-binding", msg, path)
+        ),
+      @None => Ok({})
+    }
+      else! @Err(e) => Err(e) in
+    let @{ declSet, opaqueSet } = buildDeclSets(
+      decls,
+      M.empty<String, Bool>(),
+      M.empty<String, Bool>()
+    ) in
+    let @Ok(_) = checkUnknownBindings(manifest.oracles, declSet, path)
+      else! @Err(e) => Err(e) in
+    let @Ok(_) = checkDeclBindingsLoop(
+      decls,
+      manifest.oracles,
+      manifest.libraries,
+      declSet,
+      opaqueSet,
+      path
+    )
+      else! @Err(e) => Err(e) in
+    Ok(manifest)
+
+unwrapMult: (SurfaceExpr, Bool) -> { expr: SurfaceExpr, erased: Bool }
+unwrapMult <- (expr, erased) =>
+  match (expr) {
+    @EMultiplicity(@MultErase, inner, _) => unwrapMult(inner, True),
+    @EMultiplicity(_, inner, _) => unwrapMult(inner, erased),
+    _ => { expr = expr, erased = erased }
+  }
+
+isErasedAnn: SurfaceExpr -> Bool
+isErasedAnn = expr =>
+  let @{ inner = expr, erased } = unwrapMult(expr, False) in
+  if erased then
+    True
+  else
+    match (inner) {
+      @EVar(name, _) => name == "Type",
+      _ => False
+    }
+
+typeHeadName: SurfaceExpr -> Maybe(String)
+typeHeadName <- expr =>
+  let @{ inner = expr } = unwrapMult(expr, False) in
+  match (inner) {
+    @EApp(fn, _, _) => typeHeadName(fn),
+    @ETotal(t, _) => typeHeadName(t),
+    @EVar(name, _) => Some(name),
+    _ => None
+  }
+
+tokenKindOf: SurfaceExpr -> Maybe(String)
+tokenKindOf = expr =>
+  match (typeHeadName(expr)) {
+    @Some("IO") => Some("IO"),
+    @Some("World") => Some("World"),
+    _ => None
+  }
+
+resultFieldsLayoutLoop: (List(SurfaceItem), List(FfiFieldLayout)) ->
+  List(FfiFieldLayout)
+resultFieldsLayoutLoop <- (items, acc) =>
+  match (items) {
+    @[] => reverse(acc),
+    @[@ItemSignature(_, ann, _), ...rest] =>
+      if isErasedAnn(ann) then
+        resultFieldsLayoutLoop(rest, acc)
+      else
+        let entry = match (tokenKindOf(ann)) {
+          @Some(tk) => FfiFieldToken(tk),
+          @None => FfiFieldValue
+        } in
+        resultFieldsLayoutLoop(rest, [entry, ...acc]),
+    @[_, ...rest] => resultFieldsLayoutLoop(rest, acc)
+  }
+
+surfaceResultLayout: SurfaceExpr -> FfiResultLayout
+surfaceResultLayout = expr =>
+  let @{ inner0 = expr } = unwrapMult(expr, False) in
+  let inner = match (inner0) {
+    @ETotal(t, _) => t,
+    _ => inner0
+  } in
+  match (tokenKindOf(inner)) {
+    @Some(tk) => FfiResultToken(tk),
+    @None =>
+      match (inner) {
+        @ECombinationType(keys, _) =>
+          FfiResultRecord(resultFieldsLayoutLoop(keys, [])),
+        _ => FfiResultValue
+      }
+  }
+
+paramTokensLoop: (
+  List({ name: Maybe(String), annotation: SurfaceExpr, span: Span }),
+  Int,
+  List(Pair(Int, String))
+) -> List(Pair(Int, String))
+paramTokensLoop <- (params, idx, acc) =>
+  match (params) {
+    @[] => reverse(acc),
+    @[p, ...rest] =>
+      if isErasedAnn(p.annotation) then
+        paramTokensLoop(rest, idx, acc)
+      else
+        let nextAcc = match (tokenKindOf(p.annotation)) {
+          @Some(tk) => [{ first = idx, second = tk }, ...acc],
+          @None => acc
+        } in
+        paramTokensLoop(rest, idx + 1, nextAcc)
+  }
+
+toRuntimeDesc: FfiValue -> FfiDescriptor
+toRuntimeDesc =
+  @FfiStr(s) => FfiScalarDesc(s)
+  <| @FfiObj(entries) =>
+    match (assocLookup<FfiValue>(entries, "handle")) {
+      @Some(@FfiStr(h)) => FfiHandleDesc(h),
+      _ => FfiScalarDesc("")
+    }
+  <| _ => FfiScalarDesc("")
+
+moduleOracleBindingsLoop: (
+  String,
+  List(SurfaceItem),
+  FfiManifest,
+  List(FfiOracleBinding)
+) -> List(FfiOracleBinding)
+moduleOracleBindingsLoop <- (modName, decls, manifest, acc) =>
+  match (decls) {
+    @[] => reverse(acc),
+    @[@ItemOracle(name, @Some(ann), _, _), ...rest] =>
+      if oracleAnnotationEndsInUniverse(ann) then
+        moduleOracleBindingsLoop(modName, rest, manifest, acc)
+      else
+        match (assocLookup<FfiValue>(manifest.oracles, name)) {
+          @None => moduleOracleBindingsLoop(modName, rest, manifest, acc),
+          @Some(binding) =>
+            let libId = match (ffiObjGetStr(binding, "library")) {
+              @Some(s) => s,
+              @None => ""
+            } in
+            let libName = match (manifest.libraries) {
+              @Some(libs) =>
+                match (ffiFindLibrary(libs, libId)) {
+                  @Some(entry) =>
+                    match (ffiObjGetStr(entry, "name")) {
+                      @Some(n) => if n != "" then n else libId,
+                      @None => libId
+                    },
+                  @None => libId
+                },
+              @None => libId
+            } in
+            let symbol = match (ffiObjGetStr(binding, "symbol")) {
+              @Some(s) => s,
+              @None => ""
+            } in
+            let abi = match (ffiObjGetStr(binding, "abi")) {
+              @Some(s) => s,
+              @None => ""
+            } in
+            let purity = match (ffiObjGetStr(binding, "purity")) {
+              @Some(s) => s,
+              @None => ""
+            } in
+            let failure = match (ffiObjGetStr(binding, "failure")) {
+              @Some(s) => s,
+              @None => ""
+            } in
+            let args: List(FfiDescriptor) = match (ffiObjGet(binding, "args")) {
+              @Some(@FfiArr(items)) => map(items, toRuntimeDesc),
+              _ => []
+            } in
+            let resDesc = match (ffiObjGet(binding, "result")) {
+              @Some(v) => toRuntimeDesc(v),
+              @None => FfiScalarDesc("")
+            } in
+            let @{ inner0 = expr } = unwrapMult(ann, False) in
+            let inner = match (inner0) {
+              @ETotal(t, _) => t,
+              _ => inner0
+            } in
+            let layoutInfo: {
+              tokenArgs: List(Pair(Int, String)),
+              resLayout: Maybe(FfiResultLayout)
+            } = match (inner) {
+              @EFnType(_, _, ps, res, _) => {
+                tokenArgs = paramTokensLoop(ps, 0, []),
+                resLayout = Some(surfaceResultLayout(res))
+              },
+              _ => { tokenArgs = [], resLayout = None }
+            } in
+            let entry: FfiOracleBinding = {
+              id = modName + ":" + name,
+              library = libId,
+              libraryName = libName,
+              symbol = symbol,
+              abi = abi,
+              purity = purity,
+              args = args,
+              result = resDesc,
+              failure = failure,
+              tokenArgs = layoutInfo.tokenArgs,
+              resultLayout = layoutInfo.resLayout
+            } in
+            moduleOracleBindingsLoop(modName, rest, manifest, [entry, ...acc])
+        },
+    @[_, ...rest] => moduleOracleBindingsLoop(modName, rest, manifest, acc)
+  }
+
+moduleOracleBindings: (String, List(SurfaceItem), FfiManifest) ->
+  List(FfiOracleBinding)
+moduleOracleBindings = (modName, decls, manifest) =>
+  moduleOracleBindingsLoop(modName, decls, manifest, [])
+
+ffiEffectfulNamesLoop: (List(SurfaceItem), FfiManifest, List(String)) ->
+  List(String)
+ffiEffectfulNamesLoop <- (decls, manifest, acc) =>
+  match (decls) {
+    @[] => reverse(acc),
+    @[@ItemOracle(name, _, _, _), ...rest] =>
+      let nextAcc = match (assocLookup<FfiValue>(manifest.oracles, name)) {
+        @Some(binding) =>
+          match (ffiObjGetStr(binding, "purity")) {
+            @Some("effect") => [name, ...acc],
+            _ => acc
+          },
+        @None => acc
+      } in
+      ffiEffectfulNamesLoop(rest, manifest, nextAcc),
+    @[_, ...rest] => ffiEffectfulNamesLoop(rest, manifest, acc)
+  }
+
+ffiEffectfulDeclarationNames: (List(SurfaceItem), FfiManifest) -> List(String)
+ffiEffectfulDeclarationNames = (decls, manifest) =>
+  ffiEffectfulNamesLoop(decls, manifest, [])
+
+export {
+  FfiValue,
+  FfiManifest,
+  FfiDescriptor,
+  FfiFieldLayout,
+  FfiResultLayout,
+  FfiOracleBinding,
+  parseFfiManifest,
+  validateDeclarationItems,
+  surfaceOracleDeclarations,
+  validateFfiManifest,
+  moduleOracleBindings,
+  ffiEffectfulDeclarationNames
+}
