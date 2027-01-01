@@ -16,6 +16,7 @@ import impl "cir/oracle"
 @{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
 @{ emitClProgram } = import("backend/cl")
 @{ emitCProgram } = import("backend/c")
+@{ formatProgramReport } = import("cir/report")
 @{ CirRcProgram } = import("rc/ast")
 import impl "rc/ast"
 @{ lowerToCirRc } = import("rc/lower")
@@ -33,7 +34,7 @@ Cmd = choice {
   Eval(path: String, childArgs: List(String)),
   DumpCir(path: String),
   EmitCl(path: String, out: Maybe(String)),
-  EmitC(path: String, out: Maybe(String)),
+  EmitC(path: String, out: Maybe(String), report: Maybe(String)),
   DumpRc(path: String),
   EvalRc(path: String, stats: Bool, childArgs: List(String))
 }
@@ -60,10 +61,16 @@ emitClParser: Cli.Parser(Cmd) = Cli.map2(
   (path, out) => EmitCl(path, out)
 )
 
-emitCParser: Cli.Parser(Cmd) = Cli.map2(
+emitCParser: Cli.Parser(Cmd) = Cli.map3(
   Cli.arg("path", "Path to .sexp file"),
   Cli.optString("out", Some('o'), "FILE", "Write generated C11 source to file"),
-  (path, out) => EmitC(path, out)
+  Cli.optString(
+    "report",
+    None,
+    "KINDS",
+    "Print layout/alloc report to stderr (layout,alloc)"
+  ),
+  (path, out, report) => EmitC(path, out, report)
 )
 
 dumpRcParser: Cli.Parser(Cmd) = Cli.map(
@@ -227,9 +234,42 @@ runEmitClCmd = (world, path, out, io) =>
       }
   }
 
-runEmitCCmd: (affine OSWorld(Running), String, Maybe(String), affine IO) ->
-  affine OSWorld(Done)
-runEmitCCmd = (world, path, out, io) =>
+maybePrintReport: (String, affine IO) -> affine IO
+maybePrintReport = (repText, io) =>
+  if repText == "" then
+    io
+  else
+    let r = os.printlnErr(repText, io) in
+    r.io
+
+emitCOutput: (
+  affine OSWorld(Running),
+  CirRcProgram,
+  Maybe(String),
+  affine IO
+) -> affine OSWorld(Done)
+emitCOutput = (world, cirRc, out, io) =>
+  let cCode = emitCProgram(cirRc) in
+  match (out) {
+    @Some(outPath) =>
+      let wRes = os.writeFile(outPath, cCode, io) in
+      match (wRes.result) {
+        @Err(ioErr) => failWith(world, "write error: " + show(ioErr), wRes.io),
+        @Ok(_) => os.exit(world, wRes.io)
+      },
+    @None =>
+      let pRes = os.print(cCode, io) in
+      os.exit(world, pRes.io)
+  }
+
+runEmitCCmd: (
+  affine OSWorld(Running),
+  String,
+  Maybe(String),
+  Maybe(String),
+  affine IO
+) -> affine OSWorld(Done)
+runEmitCCmd = (world, path, out, report, io) =>
   let readRes = os.readFile(path, io) in
   match (readRes.result) {
     @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
@@ -237,18 +277,16 @@ runEmitCCmd = (world, path, out, io) =>
       match (compileCirRc(source)) {
         @Err(msg) => failWith(world, msg, readRes.io),
         @Ok(cirRc) =>
-          let cCode = emitCProgram(cirRc) in
-          match (out) {
-            @Some(outPath) =>
-              let wRes = os.writeFile(outPath, cCode, readRes.io) in
-              match (wRes.result) {
-                @Err(ioErr) =>
-                  failWith(world, "write error: " + show(ioErr), wRes.io),
-                @Ok(_) => os.exit(world, wRes.io)
-              },
-            @None =>
-              let pRes = os.print(cCode, readRes.io) in
-              os.exit(world, pRes.io)
+          match (report) {
+            @None => emitCOutput(world, cirRc, out, readRes.io),
+            @Some(kinds) =>
+              match (formatProgramReport(cirRc, kinds)) {
+                @Err(repErr) =>
+                  failWith(world, "report error: " + repErr, readRes.io),
+                @Ok(repText) =>
+                  let io2 = maybePrintReport(repText, readRes.io) in
+                  emitCOutput(world, cirRc, out, io2)
+              }
           }
       }
   }
@@ -318,7 +356,8 @@ main = w =>
     @Parsed(@Eval(path, childArgs)) => runEvalCmd(world, path, childArgs, io),
     @Parsed(@DumpCir(path)) => runDumpCirCmd(world, path, io),
     @Parsed(@EmitCl(path, out)) => runEmitClCmd(world, path, out, io),
-    @Parsed(@EmitC(path, out)) => runEmitCCmd(world, path, out, io),
+    @Parsed(@EmitC(path, out, report)) =>
+      runEmitCCmd(world, path, out, report, io),
     @Parsed(@DumpRc(path)) => runDumpRcCmd(world, path, io),
     @Parsed(@EvalRc(path, stats, childArgs)) =>
       runEvalRcCmd(world, path, stats, childArgs, io),

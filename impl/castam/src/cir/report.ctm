@@ -1,0 +1,466 @@
+Maps = import("std:map")
+Sets = import("std:set")
+Strings = import("std:string")
+@{
+  ChoicePrimKind,
+  FieldLayout,
+  LayoutDef,
+  MultHint,
+  ReprHint
+} = import("erased/ast")
+@{
+  CirRcProgram,
+  RcAlt,
+  RcBlock,
+  RcExpr,
+  RcFn,
+  isPrimitiveCtor
+} = import("rc/ast")
+
+LayoutClass = choice { Unboxed(size: Int, align: Int), Boxed }
+
+FnAllocCounts = {
+  allocs: Int,
+  reuses: Int,
+  resets: Int,
+  incs: Int,
+  decs: Int,
+  calls: Int,
+  tailCalls: Int,
+  loops: Int
+}
+
+ReportKind = choice { KindLayout, KindAlloc }
+
+emptyAllocCounts: FnAllocCounts = {
+  allocs = 0,
+  reuses = 0,
+  resets = 0,
+  incs = 0,
+  decs = 0,
+  calls = 0,
+  tailCalls = 0,
+  loops = 0
+}
+
+alignUp: (Int, Int) -> Int
+alignUp = (offset, align) =>
+  if align <= 1 then
+    offset
+  else
+    let rem = offset % align in
+    if rem == 0 then offset else offset + (align - rem)
+
+maxAlignVal: (Int, Int) -> Int
+maxAlignVal = (a, b) => if a < b then b else a
+
+layoutDefId: LayoutDef -> String
+layoutDefId =
+  @ScalarLayout(id, _, _, _, _) => id
+  <| @ChoiceLayout(id, _, _) => id
+  <| @NewtypeLayout(id, _) => id
+  <| @RecordLayout(id, _) => id
+
+buildLayoutTable: (List(LayoutDef), Maps.Map(String, LayoutDef)) ->
+  Maps.Map(String, LayoutDef)
+buildLayoutTable <- (layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[def, ...rest] =>
+      buildLayoutTable(rest, Maps.insert(acc, layoutDefId(def), def))
+  }
+
+isErasedField: FieldLayout -> Bool
+isErasedField = f =>
+  match (f.mult) {
+    @MultErased => True,
+    _ =>
+      match (f.repr) {
+        @ReprErased => True,
+        _ => False
+      }
+  }
+
+countRuntimeFields: (List(FieldLayout), Int) -> Int
+countRuntimeFields <- (fields, acc) =>
+  match (fields) {
+    @[] => acc,
+    @[f, ...rest] =>
+      let nextAcc = if isErasedField(f) then acc else acc + 1 in
+      countRuntimeFields(rest, nextAcc)
+  }
+
+classifyScalarLayout: (String, Maybe(Int)) -> LayoutClass
+classifyScalarLayout = (kind, bits) =>
+  match (bits) {
+    @Some(8) => Unboxed(1, 1),
+    @Some(16) => Unboxed(2, 2),
+    @Some(32) => Unboxed(4, 4),
+    @Some(64) => Unboxed(8, 8),
+    _ =>
+      if kind == "bool" || kind == ":bool" then
+        Unboxed(1, 1)
+      else if kind == "char" || kind == ":char" then
+        Unboxed(4, 4)
+      else if kind == "unit" || kind == ":unit" then
+        Unboxed(0, 1)
+      else
+        Boxed
+  }
+
+mutual {
+  classifyRepr: (Maps.Map(String, LayoutDef), Sets.Set(String), ReprHint) ->
+    LayoutClass
+  classifyRepr <- (table, visited, repr) =>
+    match (repr) {
+      @ReprInt8 | @ReprUInt8 | @ReprBool => Unboxed(1, 1),
+      @ReprInt16 | @ReprUInt16 => Unboxed(2, 2),
+      @ReprInt32 | @ReprUInt32 | @ReprFloat32 | @ReprChar => Unboxed(4, 4),
+      @ReprInt64 | @ReprUInt64 | @ReprFloat64 | @ReprNat | @ReprFin =>
+        Unboxed(8, 8),
+      @ReprUnit | @ReprErased => Unboxed(0, 1),
+      @ReprRef(id) =>
+        if Sets.member(visited, id) then
+          Boxed
+        else
+          match (Maps.lookup(table, id)) {
+            @None => Boxed,
+            @Some(def) =>
+              classifyLayoutDef(table, Sets.insert(visited, id), def)
+          },
+      _ => Boxed
+    }
+
+  classifyFields: (
+    Maps.Map(String, LayoutDef),
+    Sets.Set(String),
+    List(FieldLayout),
+    Int,
+    Int
+  ) -> LayoutClass
+  classifyFields <- (table, visited, fields, offset, maxAlign) =>
+    match (fields) {
+      @[] => Unboxed(alignUp(offset, maxAlign), maxAlign),
+      @[f, ...rest] =>
+        if isErasedField(f) then
+          classifyFields(table, visited, rest, offset, maxAlign)
+        else
+          match (classifyRepr(table, visited, f.repr)) {
+            @Boxed => Boxed,
+            @Unboxed(fSize, fAlign) =>
+              let aligned = alignUp(offset, fAlign) in
+              classifyFields(
+                table,
+                visited,
+                rest,
+                aligned + fSize,
+                maxAlignVal(maxAlign, fAlign)
+              )
+          }
+    }
+
+  classifyLayoutDef: (
+    Maps.Map(String, LayoutDef),
+    Sets.Set(String),
+    LayoutDef
+  ) -> LayoutClass
+  classifyLayoutDef <- (table, visited, def) =>
+    match (def) {
+      @ScalarLayout(_, kind, bits, _, _) => classifyScalarLayout(kind, bits),
+      @ChoiceLayout(_, primKind, _) =>
+        match (primKind) {
+          @PrimNat | @PrimFin => Unboxed(8, 8),
+          @PrimChoice => Boxed
+        },
+      @NewtypeLayout(_, repr) => classifyRepr(table, visited, repr),
+      @RecordLayout(_, fields) => classifyFields(table, visited, fields, 0, 1)
+    }
+}
+
+formatLayoutLine: (String, LayoutClass, Int) -> String
+formatLayoutLine = (id, cls, fieldCount) =>
+  match (cls) {
+    @Unboxed(size, align) =>
+      "layout "
+        + id
+        + ": unboxed size="
+        + show(size)
+        + " align="
+        + show(align)
+        + " fields="
+        + show(fieldCount),
+    @Boxed => "layout " + id + ": boxed fields=" + show(fieldCount)
+  }
+
+collectLayoutLines: (
+  Maps.Map(String, LayoutDef),
+  List(LayoutDef),
+  List(String)
+) -> List(String)
+collectLayoutLines <- (table, layouts, acc) =>
+  match (layouts) {
+    @[] => reverse(acc),
+    @[def, ...rest] =>
+      match (def) {
+        @RecordLayout(id, fields) =>
+          let cls = classifyFields(
+            table,
+            Sets.insert(Sets.empty(), id),
+            fields,
+            0,
+            1
+          ) in
+          let line = formatLayoutLine(id, cls, countRuntimeFields(fields, 0)) in
+          collectLayoutLines(table, rest, [line, ...acc]),
+        @NewtypeLayout(id, repr) =>
+          let cls = classifyRepr(table, Sets.insert(Sets.empty(), id), repr) in
+          let fieldCount = match (repr) {
+            @ReprErased => 0,
+            _ => 1
+          } in
+          let line = formatLayoutLine(id, cls, fieldCount) in
+          collectLayoutLines(table, rest, [line, ...acc]),
+        _ => collectLayoutLines(table, rest, acc)
+      }
+  }
+
+formatLayoutReport: CirRcProgram -> String
+formatLayoutReport = prog =>
+  let table = buildLayoutTable(prog.layouts, Maps.empty()) in
+  Strings.join(collectLayoutLines(table, prog.layouts, []), "\n")
+
+countExpr: (RcExpr, FnAllocCounts) -> FnAllocCounts
+countExpr = (expr, c) =>
+  match (expr) {
+    @RMakeCtor(tag, _, uniqueId, _) =>
+      if isPrimitiveCtor(tag, uniqueId) then
+        c
+      else
+        {
+          allocs = c.allocs + 1,
+          reuses = c.reuses,
+          resets = c.resets,
+          incs = c.incs,
+          decs = c.decs,
+          calls = c.calls,
+          tailCalls = c.tailCalls,
+          loops = c.loops
+        },
+    @RMakeRecord(_) | @RMakeClosure(_, _) => {
+      allocs = c.allocs + 1,
+      reuses = c.reuses,
+      resets = c.resets,
+      incs = c.incs,
+      decs = c.decs,
+      calls = c.calls,
+      tailCalls = c.tailCalls,
+      loops = c.loops
+    },
+    @RReuse(_, _, _, _, _) | @RReuseRecord(_, _) => {
+      allocs = c.allocs,
+      reuses = c.reuses + 1,
+      resets = c.resets,
+      incs = c.incs,
+      decs = c.decs,
+      calls = c.calls,
+      tailCalls = c.tailCalls,
+      loops = c.loops
+    },
+    @RReset(_, _) | @RResetRecord(_, _) => {
+      allocs = c.allocs,
+      reuses = c.reuses,
+      resets = c.resets + 1,
+      incs = c.incs,
+      decs = c.decs,
+      calls = c.calls,
+      tailCalls = c.tailCalls,
+      loops = c.loops
+    },
+    @RCallDirect(_, _) | @RCallIndirect(_, _) => {
+      allocs = c.allocs,
+      reuses = c.reuses,
+      resets = c.resets,
+      incs = c.incs,
+      decs = c.decs,
+      calls = c.calls + 1,
+      tailCalls = c.tailCalls,
+      loops = c.loops
+    },
+    _ => c
+  }
+
+mutual {
+  countAlts: (List(RcAlt), FnAllocCounts) -> FnAllocCounts
+  countAlts <- (alts, c) =>
+    match (alts) {
+      @[] => c,
+      @[alt, ...rest] => countAlts(rest, countBlock(alt.body, c))
+    }
+
+  countBlock: (RcBlock, FnAllocCounts) -> FnAllocCounts
+  countBlock <- (block, c) =>
+    match (block) {
+      @RLet(_, expr, next) => countBlock(next, countExpr(expr, c)),
+      @RInc(_, _, next) =>
+        countBlock(
+          next,
+          {
+            allocs = c.allocs,
+            reuses = c.reuses,
+            resets = c.resets,
+            incs = c.incs + 1,
+            decs = c.decs,
+            calls = c.calls,
+            tailCalls = c.tailCalls,
+            loops = c.loops
+          }
+        ),
+      @RDec(_, next) =>
+        countBlock(
+          next,
+          {
+            allocs = c.allocs,
+            reuses = c.reuses,
+            resets = c.resets,
+            incs = c.incs,
+            decs = c.decs + 1,
+            calls = c.calls,
+            tailCalls = c.tailCalls,
+            loops = c.loops
+          }
+        ),
+      @RMarkShared(_, next) | @RRelease(_, next) => countBlock(next, c),
+      @RJoinDecl(_, isLoop, _, jpBody, next) =>
+        let c1 = if isLoop then
+          {
+            allocs = c.allocs,
+            reuses = c.reuses,
+            resets = c.resets,
+            incs = c.incs,
+            decs = c.decs,
+            calls = c.calls,
+            tailCalls = c.tailCalls,
+            loops = c.loops + 1
+          }
+        else
+          c in
+        let c2 = countBlock(jpBody, c1) in
+        countBlock(next, c2),
+      @RCase(_, alts, default) =>
+        let c1 = countAlts(alts, c) in
+        match (default) {
+          @None => c1,
+          @Some(defBlock) => countBlock(defBlock, c1)
+        },
+      @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) => {
+        allocs = c.allocs,
+        reuses = c.reuses,
+        resets = c.resets,
+        incs = c.incs,
+        decs = c.decs,
+        calls = c.calls,
+        tailCalls = c.tailCalls + 1,
+        loops = c.loops
+      },
+      @RJump(_, _) | @RReturn(_) => c
+    }
+}
+
+formatFnAllocLine: RcFn -> String
+formatFnAllocLine = fn =>
+  let c = countBlock(fn.body, emptyAllocCounts) in
+  "alloc "
+    + fn.id
+    + ": allocs="
+    + show(c.allocs)
+    + " reuses="
+    + show(c.reuses)
+    + " resets="
+    + show(c.resets)
+    + " incs="
+    + show(c.incs)
+    + " decs="
+    + show(c.decs)
+    + " calls="
+    + show(c.calls)
+    + " tail_calls="
+    + show(c.tailCalls)
+    + " loops="
+    + show(c.loops)
+
+formatAllocReport: CirRcProgram -> String
+formatAllocReport = prog => Strings.join(map(prog.fns, formatFnAllocLine), "\n")
+
+kindEquals: (ReportKind, ReportKind) -> Bool
+kindEquals = (a, b) =>
+  match (a) {
+    @KindLayout =>
+      match (b) {
+        @KindLayout => True,
+        @KindAlloc => False
+      },
+    @KindAlloc =>
+      match (b) {
+        @KindAlloc => True,
+        @KindLayout => False
+      }
+  }
+
+hasReportKind: (List(ReportKind), ReportKind) -> Bool
+hasReportKind <- (kinds, target) =>
+  match (kinds) {
+    @[] => False,
+    @[k, ...rest] =>
+      if kindEquals(k, target) then True else hasReportKind(rest, target)
+  }
+
+parseReportKindsLoop: (List(String), List(ReportKind)) ->
+  Result(List(ReportKind), String)
+parseReportKindsLoop <- (parts, acc) =>
+  match (parts) {
+    @[] => Ok(reverse(acc)),
+    @[raw, ...rest] =>
+      let trimmed = Strings.trim(raw) in
+      if trimmed == "layout" then
+        let nextAcc = if hasReportKind(acc, KindLayout) then
+          acc
+        else
+          [KindLayout, ...acc] in
+        parseReportKindsLoop(rest, nextAcc)
+      else if trimmed == "alloc" then
+        let nextAcc = if hasReportKind(acc, KindAlloc) then
+          acc
+        else
+          [KindAlloc, ...acc] in
+        parseReportKindsLoop(rest, nextAcc)
+      else
+        Err("unknown report kind: " + trimmed)
+  }
+
+parseReportKinds: String -> Result(List(ReportKind), String)
+parseReportKinds = spec =>
+  if Strings.trim(spec) == "" then
+    Err("unknown report kind: ")
+  else
+    parseReportKindsLoop(Strings.split(spec, ","), [])
+
+renderReportSections: (CirRcProgram, List(ReportKind), List(String)) ->
+  List(String)
+renderReportSections <- (prog, kinds, acc) =>
+  match (kinds) {
+    @[] => reverse(acc),
+    @[k, ...rest] =>
+      let section = match (k) {
+        @KindLayout => formatLayoutReport(prog),
+        @KindAlloc => formatAllocReport(prog)
+      } in
+      let nextAcc = if section == "" then acc else [section, ...acc] in
+      renderReportSections(prog, rest, nextAcc)
+  }
+
+formatProgramReport: (CirRcProgram, String) -> Result(String, String)
+formatProgramReport = (prog, kindsSpec) =>
+  let @Ok(kinds) = parseReportKinds(kindsSpec) else! @Err(e) => Err(e) in
+  Ok(Strings.join(renderReportSections(prog, kinds, []), "\n"))
+
+export { formatLayoutReport, formatAllocReport, formatProgramReport }

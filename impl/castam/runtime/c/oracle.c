@@ -567,7 +567,7 @@ ctm_val_t ctm_op_mutArrayDispose(ctm_val_t arr_val) {
   return CTM_UNIT;
 }
 
-ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr_val, ctm_val_t idx_val) {
+ctm_val_t ctm_op_mutArrayGet_slow(ctm_val_t arr_val, ctm_val_t idx_val) {
   ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArrayGet");
   (void)ctm_mut_array_is_unique(arr);
   uint64_t idx = 0ULL;
@@ -580,7 +580,7 @@ ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr_val, ctm_val_t idx_val) {
   return ctm_alloc_record(2, slots);
 }
 
-ctm_val_t ctm_op_mutArraySet(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) {
+ctm_val_t ctm_op_mutArraySet_slow(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) {
   ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArraySet");
   bool unique = ctm_mut_array_is_unique(arr);
   uint64_t idx = 0ULL;
@@ -609,7 +609,7 @@ ctm_val_t ctm_op_mutArraySet(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new
   return ctm_from_ptr(out);
 }
 
-ctm_val_t ctm_op_mutArraySwap(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) {
+ctm_val_t ctm_op_mutArraySwap_slow(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) {
   ctm_array_t* arr = ctm_as_mut_array(arr_val, "std:mutArraySwap");
   bool unique = ctm_mut_array_is_unique(arr);
   uint64_t idx = 0ULL;
@@ -657,7 +657,7 @@ ctm_val_t ctm_op_mutArrayCopyFromSlice(ctm_val_t dst, ctm_val_t dst_off,
       dst, dst_off, src, src_off, len, "std:mutArrayCopyFromSlice");
 }
 
-ctm_val_t ctm_op_readSliceAt(ctm_val_t slice_val, ctm_val_t idx_val) {
+ctm_val_t ctm_op_readSliceAt_slow(ctm_val_t slice_val, ctm_val_t idx_val) {
   const ctm_array_t* backing = ctm_as_read_slice_backing(slice_val, "std:readSliceAt");
   uint64_t idx = 0ULL;
   if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)backing->hdr.size) {

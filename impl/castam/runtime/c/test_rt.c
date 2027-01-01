@@ -1364,6 +1364,190 @@ static void test_io_and_release(void) {
   (void)rmdir(dir);
 }
 
+static void test_inline_hot_path_parity(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* SmallInt fast-path vs slow-path parity including overflow boundaries. */
+  ctm_val_t max_si = ctm_make_small_int(CTM_SMALL_INT_MAX);
+  ctm_val_t min_si = ctm_make_small_int(CTM_SMALL_INT_MIN);
+  ctm_val_t two = ctm_make_small_int(2);
+  ctm_val_t neg_one = ctm_make_small_int(-1);
+
+  ctm_val_t add_fast = ctm_op_addInt(ctm_make_small_int(100), ctm_make_small_int(-58));
+  ctm_val_t add_fast_slow = ctm_op_addInt_slow(ctm_make_small_int(100), ctm_make_small_int(-58));
+  assert(add_fast == add_fast_slow && ctm_small_int_val(add_fast) == 42);
+
+  ctm_val_t add_hi = ctm_op_addInt(max_si, max_si);
+  ctm_val_t add_hi_slow = ctm_op_addInt_slow(max_si, max_si);
+  assert(ctm_is_ptr(add_hi) && ctm_bool_val(ctm_op_eqInt(add_hi, add_hi_slow)));
+  assert(ctm_bool_val(ctm_op_eqInt_slow(add_hi, add_hi_slow)));
+  assert(ctm_bool_val(ctm_op_ltInt(max_si, add_hi)));
+  assert(ctm_bool_val(ctm_op_ltInt_slow(max_si, add_hi)));
+  ctm_dec(add_hi);
+  ctm_dec(add_hi_slow);
+
+  ctm_val_t add_lo = ctm_op_addInt(min_si, min_si);
+  ctm_val_t add_lo_slow = ctm_op_addInt_slow(min_si, min_si);
+  assert(ctm_is_ptr(add_lo) && ctm_bool_val(ctm_op_eqInt(add_lo, add_lo_slow)));
+  ctm_dec(add_lo);
+  ctm_dec(add_lo_slow);
+
+  ctm_val_t mul_small = ctm_op_mulInt(ctm_make_small_int(1LL << 30), ctm_make_small_int(1LL << 30));
+  assert(ctm_is_small_int(mul_small) && ctm_small_int_val(mul_small) == (INT64_C(1) << 60));
+
+  ctm_val_t mul_over1 = ctm_op_mulInt(max_si, two);
+  ctm_val_t mul_over1_slow = ctm_op_mulInt_slow(max_si, two);
+  assert(ctm_is_ptr(mul_over1) && ctm_bool_val(ctm_op_eqInt(mul_over1, mul_over1_slow)));
+  ctm_dec(mul_over1);
+  ctm_dec(mul_over1_slow);
+
+  ctm_val_t mul_over2 = ctm_op_mulInt(min_si, neg_one);
+  ctm_val_t mul_over2_slow = ctm_op_mulInt_slow(min_si, neg_one);
+  assert(ctm_is_ptr(mul_over2) && ctm_bool_val(ctm_op_eqInt(mul_over2, mul_over2_slow)));
+  ctm_dec(mul_over2);
+  ctm_dec(mul_over2_slow);
+
+  ctm_val_t mul_sq = ctm_op_mulInt(min_si, min_si);
+  ctm_val_t mul_sq_slow = ctm_op_mulInt_slow(min_si, min_si);
+  assert(ctm_is_ptr(mul_sq) && ctm_bool_val(ctm_op_eqInt(mul_sq, mul_sq_slow)));
+  ctm_dec(mul_sq);
+  ctm_dec(mul_sq_slow);
+
+  assert(ctm_small_int_val(ctm_op_negInt(max_si)) == -CTM_SMALL_INT_MAX);
+  ctm_val_t neg_min = ctm_op_negInt(min_si);
+  ctm_val_t neg_min_slow = ctm_op_negInt_slow(min_si);
+  assert(ctm_is_ptr(neg_min) && ctm_bool_val(ctm_op_eqInt(neg_min, neg_min_slow)));
+  ctm_dec(neg_min);
+  ctm_dec(neg_min_slow);
+
+  /* SmallNat fast-path vs slow-path parity including 2^62 overflow. */
+  ctm_val_t max_nat = ctm_make_small_nat(CTM_SMALL_NAT_MAX);
+  assert(ctm_op_plus(max_nat, ctm_make_small_nat(0)) == max_nat);
+  ctm_val_t nat_over = ctm_op_plus(max_nat, ctm_make_small_nat(1));
+  ctm_val_t nat_over_slow = ctm_op_plus_slow(max_nat, ctm_make_small_nat(1));
+  assert(ctm_is_ptr(nat_over) && ctm_bool_val(ctm_op_eqNat(nat_over, nat_over_slow)));
+  assert(ctm_bool_val(ctm_op_eqNat_slow(nat_over, nat_over_slow)));
+  assert(ctm_bool_val(ctm_op_lessNat(max_nat, nat_over)));
+  assert(ctm_bool_val(ctm_op_lessNat_slow(max_nat, nat_over)));
+  assert(ctm_small_nat_val(ctm_op_natSub(ctm_make_small_nat(5), ctm_make_small_nat(9))) == 0ULL);
+  assert(ctm_small_nat_val(ctm_op_natSub(nat_over, max_nat)) == 1ULL);
+  assert(ctm_small_nat_val(ctm_op_natSub_slow(nat_over, max_nat)) == 1ULL);
+  ctm_dec(nat_over);
+  ctm_dec(nat_over_slow);
+
+  /* UInt32 & UInt64 inline bitops parity with _slow (including boxed UInt64). */
+  ctm_val_t u32_a = ctm_make_small_int(0xF0F01234LL);
+  ctm_val_t u32_b = ctm_make_small_int(0x0FF0ABCDLL);
+  assert(ctm_op_bitAndUInt32(u32_a, u32_b) == ctm_op_bitAndUInt32_slow(u32_a, u32_b));
+  assert(ctm_op_bitOrUInt32(u32_a, u32_b) == ctm_op_bitOrUInt32_slow(u32_a, u32_b));
+  assert(ctm_op_bitXorUInt32(u32_a, u32_b) == ctm_op_bitXorUInt32_slow(u32_a, u32_b));
+  assert(ctm_op_bitNotUInt32(u32_a) == ctm_op_bitNotUInt32_slow(u32_a));
+  assert(ctm_op_shlUInt32(u32_a, ctm_make_small_int(5)) == ctm_op_shlUInt32_slow(u32_a, ctm_make_small_int(5)));
+  assert(ctm_op_shlUInt32(u32_a, ctm_make_small_int(32)) == ctm_op_shlUInt32_slow(u32_a, ctm_make_small_int(32)));
+  assert(ctm_op_shrUInt32(u32_a, ctm_make_small_int(5)) == ctm_op_shrUInt32_slow(u32_a, ctm_make_small_int(5)));
+  assert(ctm_op_shrUInt32(u32_a, ctm_make_small_int(32)) == ctm_op_shrUInt32_slow(u32_a, ctm_make_small_int(32)));
+  assert(ctm_op_rotlUInt32(u32_a, ctm_make_small_int(7)) == ctm_op_rotlUInt32_slow(u32_a, ctm_make_small_int(7)));
+  assert(ctm_op_rotrUInt32(u32_a, ctm_make_small_int(7)) == ctm_op_rotrUInt32_slow(u32_a, ctm_make_small_int(7)));
+  assert(ctm_op_popcountUInt32(u32_a) == ctm_op_popcountUInt32_slow(u32_a));
+  assert(ctm_op_clzUInt32(u32_a) == ctm_op_clzUInt32_slow(u32_a));
+  assert(ctm_op_ctzUInt32(u32_a) == ctm_op_ctzUInt32_slow(u32_a));
+  assert(ctm_op_clzUInt32(ctm_make_small_int(0)) == ctm_make_small_int(32));
+  assert(ctm_op_ctzUInt32(ctm_make_small_int(0)) == ctm_make_small_int(32));
+
+  ctm_val_t u64_hi = ctm_int_from_u64(UINT64_C(0xF000000012345678));
+  ctm_val_t u64_lo = ctm_make_small_int(0x00FF00FF11223344LL);
+  ctm_val_t u64_and = ctm_op_bitAndUInt64(u64_hi, u64_lo);
+  ctm_val_t u64_and_s = ctm_op_bitAndUInt64_slow(u64_hi, u64_lo);
+  assert(ctm_bool_val(ctm_op_eqInt(u64_and, u64_and_s)));
+  ctm_val_t u64_or = ctm_op_bitOrUInt64(u64_hi, u64_lo);
+  ctm_val_t u64_or_s = ctm_op_bitOrUInt64_slow(u64_hi, u64_lo);
+  assert(ctm_bool_val(ctm_op_eqInt(u64_or, u64_or_s)));
+  ctm_val_t u64_xor = ctm_op_bitXorUInt64(u64_hi, u64_lo);
+  ctm_val_t u64_xor_s = ctm_op_bitXorUInt64_slow(u64_hi, u64_lo);
+  assert(ctm_bool_val(ctm_op_eqInt(u64_xor, u64_xor_s)));
+  ctm_val_t u64_shl = ctm_op_shlUInt64(u64_lo, ctm_make_small_int(16));
+  ctm_val_t u64_shl_s = ctm_op_shlUInt64_slow(u64_lo, ctm_make_small_int(16));
+  assert(ctm_bool_val(ctm_op_eqInt(u64_shl, u64_shl_s)));
+  ctm_val_t u64_shr = ctm_op_shrUInt64(u64_hi, ctm_make_small_int(12));
+  ctm_val_t u64_shr_s = ctm_op_shrUInt64_slow(u64_hi, ctm_make_small_int(12));
+  assert(ctm_bool_val(ctm_op_eqInt(u64_shr, u64_shr_s)));
+  assert(ctm_op_popcountUInt64(u64_hi) == ctm_op_popcountUInt64_slow(u64_hi));
+  assert(ctm_op_clzUInt64(u64_hi) == ctm_op_clzUInt64_slow(u64_hi));
+  assert(ctm_op_ctzUInt64(u64_hi) == ctm_op_ctzUInt64_slow(u64_hi));
+  ctm_dec(u64_shr_s);
+  ctm_dec(u64_shr);
+  ctm_dec(u64_shl_s);
+  ctm_dec(u64_shl);
+  ctm_dec(u64_xor_s);
+  ctm_dec(u64_xor);
+  ctm_dec(u64_or_s);
+  ctm_dec(u64_or);
+  ctm_dec(u64_and_s);
+  ctm_dec(u64_and);
+  ctm_dec(u64_hi);
+
+  /* uint64ToFin / natToFin: immediate < 2^58 vs boxed >= 2^58 vs OOB. */
+  ctm_val_t big_bound = ctm_make_small_nat(CTM_SMALL_FIN_MAX + 10ULL);
+  ctm_val_t u2f_imm = ctm_op_uint64ToFin(ctm_make_small_int((int64_t)CTM_SMALL_FIN_MAX), big_bound);
+  assert(ctm_is_small_fin(ctm_ctor_slot(u2f_imm, 0)));
+  assert(ctm_small_fin_val(ctm_ctor_slot(u2f_imm, 0)) == CTM_SMALL_FIN_MAX);
+  ctm_val_t u2f_box = ctm_op_uint64ToFin(ctm_make_small_int((int64_t)(CTM_SMALL_FIN_MAX + 1ULL)), big_bound);
+  assert(ctm_is_ptr(ctm_ctor_slot(u2f_box, 0)));
+  assert(ctm_as_ptr(ctm_ctor_slot(u2f_box, 0))->subkind == CTM_BIGNAT_FIN);
+  ctm_val_t u2f_neg = ctm_op_uint64ToFin(ctm_make_small_int(-1), big_bound);
+  assert(ctm_ctor_matches(u2f_neg, CTM_TAG_KIND_INT, 0, NULL, "None", NULL));
+  ctm_val_t n2f_imm = ctm_op_natToFin(ctm_make_small_nat(CTM_SMALL_FIN_MAX), big_bound);
+  assert(ctm_is_small_fin(ctm_ctor_slot(n2f_imm, 0)));
+  ctm_val_t n2f_box = ctm_op_natToFin(ctm_make_small_nat(CTM_SMALL_FIN_MAX + 1ULL), big_bound);
+  assert(ctm_is_ptr(ctm_ctor_slot(n2f_box, 0)));
+  ctm_dec(n2f_box);
+  ctm_dec(n2f_imm);
+  ctm_dec(u2f_neg);
+  ctm_dec(u2f_box);
+  ctm_dec(u2f_imm);
+
+  /* MutArray unique fast path vs shared COW slow path vs SHARED-flag recovery. */
+  ctm_val_t base = ctm_string_from_cstr("zero");
+  ctm_val_t ma = ctm_op_mutArrayNew(ctm_make_small_nat(2), base);
+  ctm_dec(base);
+
+  /* Shared COW set (rc == 2 -> slow path allocates copy, leaves original intact). */
+  ctm_inc(ma, 1);
+  ctm_val_t s_one = ctm_string_from_cstr("one");
+  ctm_val_t ma_copy = ctm_op_mutArraySet(ma, ctm_make_small_fin(0), s_one);
+  assert(ma_copy != ma);
+  ctm_val_t g_orig = ctm_op_mutArrayGet(ma, ctm_make_small_fin(0));
+  assert_str_eq(ctm_proj(g_orig, 0), "zero");
+  ctm_val_t ma_orig_back = ctm_proj(g_orig, 1);
+  ctm_inc(ma_orig_back, 1);
+  ctm_dec(g_orig);
+
+  /* Shared COW swap (rc == 2 -> slow path allocates copy). */
+  ctm_inc(ma_copy, 1);
+  ctm_val_t s_two = ctm_string_from_cstr("two");
+  ctm_val_t sw_cow = ctm_op_mutArraySwap(ma_copy, ctm_make_small_fin(0), s_two);
+  assert_str_eq(ctm_proj(sw_cow, 0), "one");
+  ctm_val_t ma_swapped = ctm_proj(sw_cow, 1);
+  assert(ma_swapped != ma_copy);
+  ctm_inc(ma_swapped, 1);
+  ctm_dec(sw_cow);
+
+  /* rc == 1 with CTM_FLAG_SHARED set -> slow path recovers uniqueness and mutates in place. */
+  ctm_mark_shared(ma_swapped);
+  ctm_val_t s_three = ctm_string_from_cstr("three");
+  ctm_val_t ma_rec = ctm_op_mutArraySet(ma_swapped, ctm_make_small_fin(1), s_three);
+  assert(ma_rec == ma_swapped);
+  uint64_t rf_rec = atomic_load_explicit(&ctm_as_ptr(ma_rec)->rc_flags, memory_order_relaxed);
+  assert(rf_rec == 1ULL);
+
+  assert(ctm_op_mutArrayDispose(ma_rec) == CTM_UNIT);
+  assert(ctm_op_mutArrayDispose(ma_copy) == CTM_UNIT);
+  assert(ctm_op_mutArrayDispose(ma_orig_back) == CTM_UNIT);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -1378,6 +1562,7 @@ int main(void) {
   test_mut_arrays();
   test_simd();
   test_io_and_release();
+  test_inline_hot_path_parity();
 
   int64_t live = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
   assert(live == 0);

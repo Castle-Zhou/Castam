@@ -1,0 +1,347 @@
+@{ Test, suite, test, expectEq, expectAll } = import("std:test")
+@{
+  ChoicePrimKind,
+  CtorTag,
+  FieldLayout,
+  LayoutDef,
+  MultHint,
+  ReprHint
+} = import("erased/ast")
+@{ CirAtom, CirLit, CirType, Mult, VarId } = import("cir/ast")
+@{
+  CirRcProgram,
+  RcBlock,
+  RcExpr,
+  RcFn,
+  RcOwnership,
+  RcParam
+} = import("rc/ast")
+@{
+  formatAllocReport,
+  formatLayoutReport,
+  formatProgramReport
+} = import("cir/report")
+
+mkField: (Int, String, MultHint, ReprHint) -> FieldLayout
+mkField = (slot, name, mult, repr) => {
+  slot = slot,
+  name = name,
+  mult = mult,
+  repr = repr
+}
+
+mkParam: (VarId, String) -> RcParam
+mkParam = (id, name) => {
+  id = id,
+  name = Some(name),
+  ty = TyInt,
+  mult = Unrestricted,
+  ownership = Owned
+}
+
+mkProg: (List(LayoutDef), List(RcFn)) -> CirRcProgram
+mkProg = (layouts, fns) => {
+  layouts = layouts,
+  oracles = Nil,
+  ffi = Nil,
+  globals = Nil,
+  fns = fns,
+  entry = None,
+  entryKind = None
+}
+
+tests: List(Test) = [
+  suite(
+    "cir report",
+    [
+      suite(
+        "layout report",
+        [
+          test(
+            "classifies nested unboxed records, padding, erased fields, and newtypes",
+            () =>
+              let layouts = [
+                ScalarLayout("std:Int", ":integer", None, True, None),
+                ScalarLayout("m:F64", ":float", Some(64), False, Some("f64")),
+                ChoiceLayout("std:Nat", PrimNat, Nil),
+                NewtypeLayout("m:UserId", ReprUInt64),
+                RecordLayout(
+                  "m:Padded",
+                  [
+                    mkField(0, "tag", MultDefault, ReprUInt8),
+                    mkField(1, "val", MultDefault, ReprRef("m:UserId")),
+                    mkField(2, "flag", MultDefault, ReprBool),
+                    mkField(3, "proof", MultErased, ReprString)
+                  ]
+                ),
+                RecordLayout(
+                  "m:Outer",
+                  [
+                    mkField(0, "ch", MultDefault, ReprChar),
+                    mkField(1, "inner", MultDefault, ReprRef("m:Padded")),
+                    mkField(2, "idx", MultDefault, ReprFin),
+                    mkField(3, "unit", MultDefault, ReprUnit),
+                    mkField(4, "cnt", MultDefault, ReprRef("std:Nat")),
+                    mkField(5, "x", MultDefault, ReprRef("m:F64"))
+                  ]
+                )
+              ] in
+              let report = formatLayoutReport(mkProg(layouts, Nil)) in
+              let expected = "layout m:UserId: unboxed size=8 align=8 fields=1\n"
+                + "layout m:Padded: unboxed size=24 align=8 fields=3\n"
+                + "layout m:Outer: unboxed size=56 align=8 fields=6" in
+              expectEq(report, expected)
+          ),
+          test(
+            "classifies boxed records and newtypes with heap, choice, poly, unknown, or arbitrary Int",
+            () =>
+              let layouts = [
+                ChoiceLayout("m:Opt", PrimChoice, Nil),
+                NewtypeLayout("m:Name", ReprString),
+                RecordLayout(
+                  "m:WithInt",
+                  [
+                    mkField(0, "x", MultDefault, ReprInt),
+                    mkField(1, "y", MultDefault, ReprUInt32)
+                  ]
+                ),
+                RecordLayout(
+                  "m:WithChoice",
+                  [
+                    mkField(0, "a", MultDefault, ReprInt32),
+                    mkField(1, "opt", MultDefault, ReprRef("m:Opt"))
+                  ]
+                ),
+                RecordLayout(
+                  "m:WithPoly",
+                  [mkField(0, "v", MultDefault, ReprPoly)]
+                ),
+                RecordLayout(
+                  "m:WithMissing",
+                  [mkField(0, "u", MultDefault, ReprRef("m:DoesNotExist"))]
+                )
+              ] in
+              let report = formatLayoutReport(mkProg(layouts, Nil)) in
+              let expected = "layout m:Name: boxed fields=1\n"
+                + "layout m:WithInt: boxed fields=2\n"
+                + "layout m:WithChoice: boxed fields=2\n"
+                + "layout m:WithPoly: boxed fields=1\n"
+                + "layout m:WithMissing: boxed fields=1" in
+              expectEq(report, expected)
+          ),
+          test(
+            "handles self-referential and mutually cyclic layout references without diverging",
+            () =>
+              let layouts = [
+                NewtypeLayout("m:SelfNewtype", ReprRef("m:SelfNewtype")),
+                RecordLayout(
+                  "m:CycleA",
+                  [
+                    mkField(0, "tag", MultDefault, ReprUInt8),
+                    mkField(1, "b", MultDefault, ReprRef("m:CycleB"))
+                  ]
+                ),
+                RecordLayout(
+                  "m:CycleB",
+                  [mkField(0, "a", MultDefault, ReprRef("m:CycleA"))]
+                )
+              ] in
+              let report = formatLayoutReport(mkProg(layouts, Nil)) in
+              let expected = "layout m:SelfNewtype: boxed fields=1\n"
+                + "layout m:CycleA: boxed fields=2\n"
+                + "layout m:CycleB: boxed fields=1" in
+              expectEq(report, expected)
+          )
+        ]
+      ),
+      suite(
+        "alloc report",
+        [
+          test(
+            "counts allocs, reuses, resets, incs, decs, calls, tail_calls, and loops accurately",
+            () =>
+              let fn1 = {
+                id = "m:worker",
+                name = Some("worker"),
+                params = [mkParam(0, "x")],
+                retType = TyInt,
+                body = RJoinDecl(
+                  1,
+                  True,
+                  [mkParam(1, "acc")],
+                  RJoinDecl(
+                    2,
+                    False,
+                    [mkParam(2, "done")],
+                    RReturn(AVar(2)),
+                    RLet(
+                      mkParam(3, "prim"),
+                      RMakeCtor(
+                        StrTag("std:True"),
+                        Some("True"),
+                        Some("std:True"),
+                        Nil
+                      ),
+                      RLet(
+                        mkParam(4, "ctor"),
+                        RMakeCtor(IntTag(1), Some("Box"), None, [AVar(1)]),
+                        RLet(
+                          mkParam(5, "rec"),
+                          RMakeRecord([AVar(4)]),
+                          RLet(
+                            mkParam(6, "clo"),
+                            RMakeClosure("m:helper", [AVar(1)]),
+                            RLet(
+                              mkParam(7, "slot1"),
+                              RReset(4, 1),
+                              RLet(
+                                mkParam(8, "reused1"),
+                                RReuse(
+                                  7,
+                                  IntTag(1),
+                                  Some("Box"),
+                                  None,
+                                  [AVar(1)]
+                                ),
+                                RLet(
+                                  mkParam(9, "slot2"),
+                                  RResetRecord(5, 1),
+                                  RLet(
+                                    mkParam(10, "reused2"),
+                                    RReuseRecord(9, [AVar(8)]),
+                                    RInc(
+                                      10,
+                                      2,
+                                      RDec(
+                                        6,
+                                        RDec(
+                                          3,
+                                          RLet(
+                                            mkParam(11, "d"),
+                                            RCallDirect("m:helper", [AVar(10)]),
+                                            RLet(
+                                              mkParam(12, "ind"),
+                                              RCallIndirect(
+                                                AVar(6),
+                                                [AVar(11)]
+                                              ),
+                                              RCase(
+                                                AVar(12),
+                                                [
+                                                  {
+                                                    tag = IntTag(0),
+                                                    ctorName = Some("Z"),
+                                                    uniqueId = None,
+                                                    binders = Nil,
+                                                    body = RTailCallDirect(
+                                                      "m:helper",
+                                                      [AVar(12)]
+                                                    )
+                                                  }
+                                                ],
+                                                Some(
+                                                  RTailCallIndirect(
+                                                    AVar(6),
+                                                    [AVar(12)]
+                                                  )
+                                                )
+                                              )
+                                            )
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  ),
+                  RJump(1, [AVar(0)])
+                )
+              } as RcFn in
+              let fn2 = {
+                id = "m:helper",
+                name = Some("helper"),
+                params = [mkParam(0, "y")],
+                retType = TyInt,
+                body = RReturn(AVar(0))
+              } as RcFn in
+              let report = formatAllocReport(mkProg(Nil, [fn1, fn2])) in
+              let expected = "alloc m:worker: allocs=3 reuses=2 resets=2 incs=1 decs=2 calls=2 tail_calls=2 loops=1\n"
+                + "alloc m:helper: allocs=0 reuses=0 resets=0 incs=0 decs=0 calls=0 tail_calls=0 loops=0" in
+              expectEq(report, expected)
+          )
+        ]
+      ),
+      suite(
+        "formatProgramReport dispatch",
+        [
+          test(
+            "parses layout, alloc, combined trimmed/deduplicated kinds, and rejects invalid/empty",
+            () =>
+              let prog = mkProg(
+                [NewtypeLayout("m:Id", ReprInt32)],
+                [
+                  {
+                    id = "m:main",
+                    name = Some("main"),
+                    params = Nil,
+                    retType = TyInt,
+                    body = RReturn(ALit(LitInt(0)))
+                  }
+                ]
+              ) in
+              expectAll([
+                expectEq(
+                  formatProgramReport(prog, "layout"),
+                  Ok("layout m:Id: unboxed size=4 align=4 fields=1")
+                ),
+                expectEq(
+                  formatProgramReport(prog, "alloc"),
+                  Ok(
+                    "alloc m:main: allocs=0 reuses=0 resets=0 incs=0 decs=0 calls=0 tail_calls=0 loops=0"
+                  )
+                ),
+                expectEq(
+                  formatProgramReport(prog, " layout , alloc , layout "),
+                  Ok(
+                    "layout m:Id: unboxed size=4 align=4 fields=1\n"
+                      + "alloc m:main: allocs=0 reuses=0 resets=0 incs=0 decs=0 calls=0 tail_calls=0 loops=0"
+                  )
+                ),
+                expectEq(
+                  formatProgramReport(prog, "alloc,layout"),
+                  Ok(
+                    "alloc m:main: allocs=0 reuses=0 resets=0 incs=0 decs=0 calls=0 tail_calls=0 loops=0\n"
+                      + "layout m:Id: unboxed size=4 align=4 fields=1"
+                  )
+                ),
+                expectEq(
+                  formatProgramReport(prog, ""),
+                  Err("unknown report kind: ")
+                ),
+                expectEq(
+                  formatProgramReport(prog, "   "),
+                  Err("unknown report kind: ")
+                ),
+                expectEq(
+                  formatProgramReport(prog, "layout,"),
+                  Err("unknown report kind: ")
+                ),
+                expectEq(
+                  formatProgramReport(prog, "layout,bogus"),
+                  Err("unknown report kind: bogus")
+                )
+              ])
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }

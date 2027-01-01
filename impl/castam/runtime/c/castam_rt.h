@@ -488,11 +488,69 @@ void ctm_print_value(ctm_val_t v);
 
 /* Pure oracles (356) */
 
-ctm_val_t ctm_op_eqInt(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_ltInt(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_addInt(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_mulInt(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_negInt(ctm_val_t a);
+ctm_val_t ctm_op_eqInt_slow(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_ltInt_slow(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_addInt_slow(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_mulInt_slow(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_negInt_slow(ctm_val_t a);
+
+static inline ctm_val_t ctm_op_eqInt(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    return ctm_make_bool(a == b);
+  }
+  return ctm_op_eqInt_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_ltInt(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    return ctm_make_bool(ctm_small_int_val(a) < ctm_small_int_val(b));
+  }
+  return ctm_op_ltInt_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_addInt(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    int64_t sum = ctm_small_int_val(a) + ctm_small_int_val(b);
+    if (sum >= CTM_SMALL_INT_MIN && sum <= CTM_SMALL_INT_MAX) {
+      return ctm_make_small_int(sum);
+    }
+  }
+  return ctm_op_addInt_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_mulInt(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    int64_t ia = ctm_small_int_val(a);
+    int64_t ib = ctm_small_int_val(b);
+#if defined(__GNUC__) || defined(__clang__)
+    int64_t prod = 0;
+    if (!__builtin_mul_overflow(ia, ib, &prod) &&
+        prod >= CTM_SMALL_INT_MIN && prod <= CTM_SMALL_INT_MAX) {
+      return ctm_make_small_int(prod);
+    }
+#else
+    if (ia >= -0x3FFFFFFFLL && ia <= 0x3FFFFFFFLL &&
+        ib >= -0x3FFFFFFFLL && ib <= 0x3FFFFFFFLL) {
+      int64_t prod = ia * ib;
+      if (prod >= CTM_SMALL_INT_MIN && prod <= CTM_SMALL_INT_MAX) {
+        return ctm_make_small_int(prod);
+      }
+    }
+#endif
+  }
+  return ctm_op_mulInt_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_negInt(ctm_val_t a) {
+  if (ctm_is_small_int(a)) {
+    int64_t ia = ctm_small_int_val(a);
+    if (ia != CTM_SMALL_INT_MIN) {
+      return ctm_make_small_int(-ia);
+    }
+  }
+  return ctm_op_negInt_slow(a);
+}
+
 ctm_val_t ctm_op_divInt(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_modInt(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_showInt(ctm_val_t a);
@@ -633,18 +691,100 @@ ctm_val_t ctm_op_mutArrayNew(ctm_val_t n, ctm_val_t init);
 ctm_val_t ctm_op_mutArrayThaw(ctm_val_t arr);
 ctm_val_t ctm_op_mutArrayFreeze(ctm_val_t arr);
 ctm_val_t ctm_op_mutArrayDispose(ctm_val_t arr);
-ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr, ctm_val_t idx);
-ctm_val_t ctm_op_mutArraySet(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
-ctm_val_t ctm_op_mutArraySwap(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_mutArrayGet_slow(ctm_val_t arr, ctm_val_t idx);
+ctm_val_t ctm_op_mutArraySet_slow(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
+ctm_val_t ctm_op_mutArraySwap_slow(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
 ctm_val_t ctm_op_mutArrayCopyFromArray(ctm_val_t dst, ctm_val_t dst_off,
                                        ctm_val_t src, ctm_val_t src_off,
                                        ctm_val_t len);
 ctm_val_t ctm_op_mutArrayCopyFromSlice(ctm_val_t dst, ctm_val_t dst_off,
                                        ctm_val_t src, ctm_val_t src_off,
                                        ctm_val_t len);
-ctm_val_t ctm_op_readSliceAt(ctm_val_t slice, ctm_val_t idx);
+ctm_val_t ctm_op_readSliceAt_slow(ctm_val_t slice, ctm_val_t idx);
 ctm_val_t ctm_op_mutArrayWithReadView(ctm_val_t arr, ctm_val_t fn);
 ctm_val_t ctm_op_prefetchRead(ctm_val_t slice, ctm_val_t idx);
+
+static inline ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr_val, ctm_val_t idx_val) {
+  if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
+    ctm_obj_t* obj = ctm_as_ptr(arr_val);
+    uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && rf == 1ULL) {
+      uint64_t idx = ctm_small_fin_val(idx_val);
+      if (idx < (uint64_t)obj->size) {
+        ctm_array_t* arr = (ctm_array_t*)obj;
+        const ctm_val_t* restrict elems = arr->elems;
+        ctm_val_t elem = elems[idx];
+        ctm_inc(elem, 1);
+        ctm_val_t slots[2] = { elem, arr_val };
+        return ctm_alloc_record(2, slots);
+      }
+    }
+  }
+  return ctm_op_mutArrayGet_slow(arr_val, idx_val);
+}
+
+static inline ctm_val_t ctm_op_mutArraySet(ctm_val_t arr_val, ctm_val_t idx_val,
+                                           ctm_val_t new_val) {
+  if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
+    ctm_obj_t* obj = ctm_as_ptr(arr_val);
+    uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && rf == 1ULL) {
+      uint64_t idx = ctm_small_fin_val(idx_val);
+      if (idx < (uint64_t)obj->size) {
+        ctm_array_t* arr = (ctm_array_t*)obj;
+        ctm_val_t* restrict elems = arr->elems;
+        ctm_val_t old = elems[idx];
+        elems[idx] = new_val;
+        ctm_dec(old);
+        return arr_val;
+      }
+    }
+  }
+  return ctm_op_mutArraySet_slow(arr_val, idx_val, new_val);
+}
+
+static inline ctm_val_t ctm_op_mutArraySwap(ctm_val_t arr_val, ctm_val_t idx_val,
+                                            ctm_val_t new_val) {
+  if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
+    ctm_obj_t* obj = ctm_as_ptr(arr_val);
+    uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && rf == 1ULL) {
+      uint64_t idx = ctm_small_fin_val(idx_val);
+      if (idx < (uint64_t)obj->size) {
+        ctm_array_t* arr = (ctm_array_t*)obj;
+        ctm_val_t* restrict elems = arr->elems;
+        ctm_val_t old = elems[idx];
+        elems[idx] = new_val;
+        ctm_val_t slots[2] = { old, arr_val };
+        return ctm_alloc_record(2, slots);
+      }
+    }
+  }
+  return ctm_op_mutArraySwap_slow(arr_val, idx_val, new_val);
+}
+
+static inline ctm_val_t ctm_op_readSliceAt(ctm_val_t slice_val, ctm_val_t idx_val) {
+  if (ctm_is_ptr(slice_val) && ctm_is_small_fin(idx_val)) {
+    const ctm_obj_t* sobj = ctm_as_ptr(slice_val);
+    if (sobj->kind == CTM_OBJ_READ_SLICE) {
+      const ctm_read_slice_t* rs = (const ctm_read_slice_t*)sobj;
+      if (ctm_is_ptr(rs->backing)) {
+        const ctm_obj_t* bobj = ctm_as_ptr(rs->backing);
+        if (bobj->kind == CTM_OBJ_MUT_ARRAY) {
+          uint64_t idx = ctm_small_fin_val(idx_val);
+          if (idx < (uint64_t)bobj->size) {
+            const ctm_array_t* backing = (const ctm_array_t*)bobj;
+            const ctm_val_t* restrict elems = backing->elems;
+            ctm_val_t elem = elems[idx];
+            ctm_inc(elem, 1);
+            return elem;
+          }
+        }
+      }
+    }
+  }
+  return ctm_op_readSliceAt_slow(slice_val, idx_val);
+}
 
 ctm_val_t ctm_op_stringLength(ctm_val_t s);
 ctm_val_t ctm_op_stringCharAt(ctm_val_t s, ctm_val_t idx);
@@ -673,46 +813,385 @@ ctm_val_t ctm_op_charFromInt(ctm_val_t code);
 ctm_val_t ctm_op_decPositive(ctm_val_t n);
 ctm_val_t ctm_op_intMeasure(ctm_val_t n);
 ctm_val_t ctm_op_intMeasureStep(ctm_val_t n);
-ctm_val_t ctm_op_plus(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_plus_slow(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_mulNat(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_eqNat(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_lessNat(ctm_val_t a, ctm_val_t b);
-ctm_val_t ctm_op_natSub(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_eqNat_slow(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_lessNat_slow(ctm_val_t a, ctm_val_t b);
+ctm_val_t ctm_op_natSub_slow(ctm_val_t a, ctm_val_t b);
 ctm_val_t ctm_op_natToInt(ctm_val_t n);
 ctm_val_t ctm_op_finToInt(ctm_val_t bound, ctm_val_t fi);
 ctm_val_t ctm_op_integerToFin(ctm_val_t idx, ctm_val_t bound);
-ctm_val_t ctm_op_uint64ToFin(ctm_val_t idx, ctm_val_t bound);
-ctm_val_t ctm_op_natToFin(ctm_val_t idx, ctm_val_t bound);
+ctm_val_t ctm_op_uint64ToFin_slow(ctm_val_t idx, ctm_val_t bound);
+ctm_val_t ctm_op_natToFin_slow(ctm_val_t idx, ctm_val_t bound);
 ctm_val_t ctm_op_half(ctm_val_t n);
 ctm_val_t ctm_op_isOdd(ctm_val_t n);
 ctm_val_t ctm_op_pred(ctm_val_t n);
 
-#define CTM_DECL_BITS_FAMILY(NAME) \
-  ctm_val_t ctm_op_bitAnd##NAME(ctm_val_t a, ctm_val_t b); \
-  ctm_val_t ctm_op_bitOr##NAME(ctm_val_t a, ctm_val_t b); \
-  ctm_val_t ctm_op_bitXor##NAME(ctm_val_t a, ctm_val_t b); \
-  ctm_val_t ctm_op_bitNot##NAME(ctm_val_t a); \
-  ctm_val_t ctm_op_shl##NAME(ctm_val_t a, ctm_val_t k); \
-  ctm_val_t ctm_op_shr##NAME(ctm_val_t a, ctm_val_t k); \
-  ctm_val_t ctm_op_rotl##NAME(ctm_val_t a, ctm_val_t k); \
-  ctm_val_t ctm_op_rotr##NAME(ctm_val_t a, ctm_val_t k); \
-  ctm_val_t ctm_op_popcount##NAME(ctm_val_t a); \
-  ctm_val_t ctm_op_clz##NAME(ctm_val_t a); \
-  ctm_val_t ctm_op_ctz##NAME(ctm_val_t a)
+static inline ctm_val_t ctm_op_plus(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_nat(a) && ctm_is_small_nat(b)) {
+    uint64_t sum = ctm_small_nat_val(a) + ctm_small_nat_val(b);
+    if (sum <= CTM_SMALL_NAT_MAX) {
+      return ctm_make_small_nat(sum);
+    }
+  }
+  return ctm_op_plus_slow(a, b);
+}
 
-CTM_DECL_BITS_FAMILY(Int8);
+static inline ctm_val_t ctm_op_eqNat(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_nat(a) && ctm_is_small_nat(b)) {
+    return ctm_make_bool(a == b);
+  }
+  return ctm_op_eqNat_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_lessNat(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_nat(a) && ctm_is_small_nat(b)) {
+    return ctm_make_bool(ctm_small_nat_val(a) < ctm_small_nat_val(b));
+  }
+  return ctm_op_lessNat_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_natSub(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_nat(a) && ctm_is_small_nat(b)) {
+    uint64_t ua = ctm_small_nat_val(a);
+    uint64_t ub = ctm_small_nat_val(b);
+    return ctm_make_small_nat((ua > ub) ? (ua - ub) : 0ULL);
+  }
+  return ctm_op_natSub_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_uint64ToFin(ctm_val_t idx, ctm_val_t bound) {
+  if (ctm_is_small_int(idx) && ctm_is_small_nat(bound)) {
+    uint64_t u = (uint64_t)ctm_small_int_val(idx);
+    uint64_t nb = ctm_small_nat_val(bound);
+    if (u >= nb) {
+      return ctm_make_none();
+    }
+    if (u <= CTM_SMALL_FIN_MAX) {
+      return ctm_make_some(ctm_make_small_fin(u));
+    }
+  }
+  return ctm_op_uint64ToFin_slow(idx, bound);
+}
+
+static inline ctm_val_t ctm_op_natToFin(ctm_val_t idx, ctm_val_t bound) {
+  if (ctm_is_small_nat(idx) && ctm_is_small_nat(bound)) {
+    uint64_t ni = ctm_small_nat_val(idx);
+    uint64_t nb = ctm_small_nat_val(bound);
+    if (ni >= nb) {
+      return ctm_make_none();
+    }
+    if (ni <= CTM_SMALL_FIN_MAX) {
+      return ctm_make_some(ctm_make_small_fin(ni));
+    }
+  }
+  return ctm_op_natToFin_slow(idx, bound);
+}
+
+/* Shared inline bitwise helpers */
+
+static inline uint32_t ctm_popcount_u64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_popcountll(x);
+#else
+  uint32_t c = 0;
+  while (x != 0ULL) {
+    x &= (x - 1ULL);
+    c++;
+  }
+  return c;
+#endif
+}
+
+static inline uint32_t ctm_clz_u64(uint64_t x, uint32_t width) {
+  if (x == 0ULL) {
+    return width;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_clzll(x) - (64U - width);
+#else
+  uint32_t n = 0;
+  uint64_t bit = UINT64_C(1) << (width - 1U);
+  while ((x & bit) == 0ULL) {
+    bit >>= 1;
+    n++;
+  }
+  return n;
+#endif
+}
+
+static inline uint32_t ctm_ctz_u64(uint64_t x, uint32_t width) {
+  if (x == 0ULL) {
+    return width;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  return (uint32_t)__builtin_ctzll(x);
+#else
+  uint32_t n = 0;
+  while ((x & 1ULL) == 0ULL) {
+    x >>= 1;
+    n++;
+  }
+  return n;
+#endif
+}
+
+static inline bool ctm_try_u64_inline(ctm_val_t v, uint64_t* out) {
+  if (ctm_is_small_int(v)) {
+    *out = (uint64_t)ctm_small_int_val(v);
+    return true;
+  }
+  if (ctm_is_ptr(v)) {
+    const ctm_obj_t* obj = ctm_as_ptr(v);
+    if (obj->kind == CTM_OBJ_BIGINT) {
+      const ctm_bigint_t* b = (const ctm_bigint_t*)obj;
+      uint64_t lo = (obj->size >= 1U) ? (uint64_t)b->limbs[0] : 0ULL;
+      if (obj->size >= 2U) {
+        lo |= ((uint64_t)b->limbs[1] << 32);
+      }
+      *out = (obj->subkind != 0U) ? (0ULL - lo) : lo;
+      return true;
+    }
+  }
+  return false;
+}
+
+static inline ctm_val_t ctm_u64_result_inline(uint64_t r) {
+  if (r <= (uint64_t)CTM_SMALL_INT_MAX) {
+    return ctm_make_small_int((int64_t)r);
+  }
+  return ctm_int_from_u64(r);
+}
+
+#define CTM_DECL_BITS_FAMILY(NAME, SUFFIX) \
+  ctm_val_t ctm_op_bitAnd##NAME##SUFFIX(ctm_val_t a, ctm_val_t b); \
+  ctm_val_t ctm_op_bitOr##NAME##SUFFIX(ctm_val_t a, ctm_val_t b); \
+  ctm_val_t ctm_op_bitXor##NAME##SUFFIX(ctm_val_t a, ctm_val_t b); \
+  ctm_val_t ctm_op_bitNot##NAME##SUFFIX(ctm_val_t a); \
+  ctm_val_t ctm_op_shl##NAME##SUFFIX(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_shr##NAME##SUFFIX(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_rotl##NAME##SUFFIX(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_rotr##NAME##SUFFIX(ctm_val_t a, ctm_val_t k); \
+  ctm_val_t ctm_op_popcount##NAME##SUFFIX(ctm_val_t a); \
+  ctm_val_t ctm_op_clz##NAME##SUFFIX(ctm_val_t a); \
+  ctm_val_t ctm_op_ctz##NAME##SUFFIX(ctm_val_t a)
+
+CTM_DECL_BITS_FAMILY(Int8, );
 ctm_val_t ctm_op_sarInt8(ctm_val_t a, ctm_val_t k);
-CTM_DECL_BITS_FAMILY(Int16);
+CTM_DECL_BITS_FAMILY(Int16, );
 ctm_val_t ctm_op_sarInt16(ctm_val_t a, ctm_val_t k);
-CTM_DECL_BITS_FAMILY(Int32);
+CTM_DECL_BITS_FAMILY(Int32, );
 ctm_val_t ctm_op_sarInt32(ctm_val_t a, ctm_val_t k);
-CTM_DECL_BITS_FAMILY(Int64);
+CTM_DECL_BITS_FAMILY(Int64, );
 ctm_val_t ctm_op_sarInt64(ctm_val_t a, ctm_val_t k);
-CTM_DECL_BITS_FAMILY(UInt8);
-CTM_DECL_BITS_FAMILY(UInt16);
-CTM_DECL_BITS_FAMILY(UInt32);
-CTM_DECL_BITS_FAMILY(UInt64);
+CTM_DECL_BITS_FAMILY(UInt8, );
+CTM_DECL_BITS_FAMILY(UInt16, );
+CTM_DECL_BITS_FAMILY(UInt32, _slow);
+CTM_DECL_BITS_FAMILY(UInt64, _slow);
 #undef CTM_DECL_BITS_FAMILY
+
+static inline ctm_val_t ctm_op_bitAndUInt32(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    uint32_t ub = (uint32_t)(uint64_t)ctm_small_int_val(b);
+    return ctm_make_small_int((int64_t)(uint64_t)(ua & ub));
+  }
+  return ctm_op_bitAndUInt32_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_bitOrUInt32(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    uint32_t ub = (uint32_t)(uint64_t)ctm_small_int_val(b);
+    return ctm_make_small_int((int64_t)(uint64_t)(ua | ub));
+  }
+  return ctm_op_bitOrUInt32_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_bitXorUInt32(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    uint32_t ub = (uint32_t)(uint64_t)ctm_small_int_val(b);
+    return ctm_make_small_int((int64_t)(uint64_t)(ua ^ ub));
+  }
+  return ctm_op_bitXorUInt32_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_bitNotUInt32(ctm_val_t a) {
+  if (ctm_is_small_int(a)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    return ctm_make_small_int((int64_t)(uint64_t)(uint32_t)(~ua));
+  }
+  return ctm_op_bitNotUInt32_slow(a);
+}
+
+static inline ctm_val_t ctm_op_shlUInt32(ctm_val_t a, ctm_val_t shift) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(shift)) {
+    uint32_t k = (uint32_t)(uint64_t)ctm_small_int_val(shift);
+    if (k >= 32U) {
+      return ctm_make_small_int(0);
+    }
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    return ctm_make_small_int((int64_t)(uint64_t)(uint32_t)(ua << k));
+  }
+  return ctm_op_shlUInt32_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_shrUInt32(ctm_val_t a, ctm_val_t shift) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(shift)) {
+    uint32_t k = (uint32_t)(uint64_t)ctm_small_int_val(shift);
+    if (k >= 32U) {
+      return ctm_make_small_int(0);
+    }
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    return ctm_make_small_int((int64_t)(uint64_t)(ua >> k));
+  }
+  return ctm_op_shrUInt32_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_rotlUInt32(ctm_val_t a, ctm_val_t shift) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(shift)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    uint32_t rot = (uint32_t)(uint64_t)ctm_small_int_val(shift) & 31U;
+    uint32_t r = (rot == 0U) ? ua : ((ua << rot) | (ua >> (32U - rot)));
+    return ctm_make_small_int((int64_t)(uint64_t)r);
+  }
+  return ctm_op_rotlUInt32_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_rotrUInt32(ctm_val_t a, ctm_val_t shift) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(shift)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    uint32_t rot = (uint32_t)(uint64_t)ctm_small_int_val(shift) & 31U;
+    uint32_t r = (rot == 0U) ? ua : ((ua >> rot) | (ua << (32U - rot)));
+    return ctm_make_small_int((int64_t)(uint64_t)r);
+  }
+  return ctm_op_rotrUInt32_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_popcountUInt32(ctm_val_t a) {
+  if (ctm_is_small_int(a)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    return ctm_make_small_int((int64_t)ctm_popcount_u64((uint64_t)ua));
+  }
+  return ctm_op_popcountUInt32_slow(a);
+}
+
+static inline ctm_val_t ctm_op_clzUInt32(ctm_val_t a) {
+  if (ctm_is_small_int(a)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    return ctm_make_small_int((int64_t)ctm_clz_u64((uint64_t)ua, 32U));
+  }
+  return ctm_op_clzUInt32_slow(a);
+}
+
+static inline ctm_val_t ctm_op_ctzUInt32(ctm_val_t a) {
+  if (ctm_is_small_int(a)) {
+    uint32_t ua = (uint32_t)(uint64_t)ctm_small_int_val(a);
+    return ctm_make_small_int((int64_t)ctm_ctz_u64((uint64_t)ua, 32U));
+  }
+  return ctm_op_ctzUInt32_slow(a);
+}
+
+static inline ctm_val_t ctm_op_bitAndUInt64(ctm_val_t a, ctm_val_t b) {
+  uint64_t ua = 0ULL, ub = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_try_u64_inline(b, &ub)) {
+    return ctm_u64_result_inline(ua & ub);
+  }
+  return ctm_op_bitAndUInt64_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_bitOrUInt64(ctm_val_t a, ctm_val_t b) {
+  uint64_t ua = 0ULL, ub = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_try_u64_inline(b, &ub)) {
+    return ctm_u64_result_inline(ua | ub);
+  }
+  return ctm_op_bitOrUInt64_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_bitXorUInt64(ctm_val_t a, ctm_val_t b) {
+  uint64_t ua = 0ULL, ub = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_try_u64_inline(b, &ub)) {
+    return ctm_u64_result_inline(ua ^ ub);
+  }
+  return ctm_op_bitXorUInt64_slow(a, b);
+}
+
+static inline ctm_val_t ctm_op_bitNotUInt64(ctm_val_t a) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua)) {
+    return ctm_u64_result_inline(~ua);
+  }
+  return ctm_op_bitNotUInt64_slow(a);
+}
+
+static inline ctm_val_t ctm_op_shlUInt64(ctm_val_t a, ctm_val_t shift) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_is_small_int(shift)) {
+    uint32_t k = (uint32_t)(uint64_t)ctm_small_int_val(shift);
+    if (k >= 64U) {
+      return ctm_make_small_int(0);
+    }
+    return ctm_u64_result_inline(ua << k);
+  }
+  return ctm_op_shlUInt64_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_shrUInt64(ctm_val_t a, ctm_val_t shift) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_is_small_int(shift)) {
+    uint32_t k = (uint32_t)(uint64_t)ctm_small_int_val(shift);
+    if (k >= 64U) {
+      return ctm_make_small_int(0);
+    }
+    return ctm_u64_result_inline(ua >> k);
+  }
+  return ctm_op_shrUInt64_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_rotlUInt64(ctm_val_t a, ctm_val_t shift) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_is_small_int(shift)) {
+    uint32_t rot = (uint32_t)(uint64_t)ctm_small_int_val(shift) & 63U;
+    uint64_t r = (rot == 0U) ? ua : ((ua << rot) | (ua >> (64U - rot)));
+    return ctm_u64_result_inline(r);
+  }
+  return ctm_op_rotlUInt64_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_rotrUInt64(ctm_val_t a, ctm_val_t shift) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua) && ctm_is_small_int(shift)) {
+    uint32_t rot = (uint32_t)(uint64_t)ctm_small_int_val(shift) & 63U;
+    uint64_t r = (rot == 0U) ? ua : ((ua >> rot) | (ua << (64U - rot)));
+    return ctm_u64_result_inline(r);
+  }
+  return ctm_op_rotrUInt64_slow(a, shift);
+}
+
+static inline ctm_val_t ctm_op_popcountUInt64(ctm_val_t a) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua)) {
+    return ctm_make_small_int((int64_t)ctm_popcount_u64(ua));
+  }
+  return ctm_op_popcountUInt64_slow(a);
+}
+
+static inline ctm_val_t ctm_op_clzUInt64(ctm_val_t a) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua)) {
+    return ctm_make_small_int((int64_t)ctm_clz_u64(ua, 64U));
+  }
+  return ctm_op_clzUInt64_slow(a);
+}
+
+static inline ctm_val_t ctm_op_ctzUInt64(ctm_val_t a) {
+  uint64_t ua = 0ULL;
+  if (ctm_try_u64_inline(a, &ua)) {
+    return ctm_make_small_int((int64_t)ctm_ctz_u64(ua, 64U));
+  }
+  return ctm_op_ctzUInt64_slow(a);
+}
 
 /* 128-bit portable SIMD oracles (:simd-v1, 86) */
 
