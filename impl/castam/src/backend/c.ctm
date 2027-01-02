@@ -3474,15 +3474,23 @@ mutual {
           |> `pushChunks(_, ["ctm_dec(", varName(varId), ");\n"])`
           |> `emitBlock(_, ctx, indent, next)`,
       @RMarkShared(varId, next) =>
-        buf
-          |> `pushLinePrefix(_, indent)`
-          |> `pushChunks(_, ["ctm_mark_shared(", varName(varId), ");\n"])`
-          |> `emitBlock(_, ctx, indent, next)`,
+        let varTy = atomTypeOf(ctx.varTypes, AVar(varId)) in
+        let nextBuf = if isKnownUnboxed(ctx.structs, varTy) then
+          buf
+        else
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(_, ["ctm_mark_shared(", varName(varId), ");\n"])` in
+        emitBlock(nextBuf, ctx, indent, next),
       @RRelease(varId, next) =>
-        buf
-          |> `pushLinePrefix(_, indent)`
-          |> `pushChunks(_, ["ctm_release(", varName(varId), ");\n"])`
-          |> `emitBlock(_, ctx, indent, next)`,
+        let varTy = atomTypeOf(ctx.varTypes, AVar(varId)) in
+        let nextBuf = if isKnownUnboxed(ctx.structs, varTy) then
+          buf
+        else
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(_, ["ctm_release(", varName(varId), ");\n"])` in
+        emitBlock(nextBuf, ctx, indent, next),
       @RJoinDecl(jpId, isLoop, _, jpBody, next) =>
         if !isLoop && !Sets.member(ctx.usedJps, jpId) then
           emitBlock(buf, ctx, indent, next)

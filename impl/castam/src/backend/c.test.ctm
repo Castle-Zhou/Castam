@@ -1484,6 +1484,71 @@ tests = [
               ]),
             @Err(msg) => expectEq(msg, "ok")
           }
+      ),
+      test(
+        "elides ctm_release and ctm_mark_shared for unboxed scalar, SIMD, and struct vars while keeping them for boxed vars",
+        () =>
+          let pairLayout = RecordLayout(
+            "rec:PairF64",
+            [
+              { slot = 0, name = "a", mult = MultDefault, repr = ReprFloat64 },
+              { slot = 1, name = "b", mult = MultDefault, repr = ReprInt64 }
+            ]
+          ) in
+          let fn: RcFn = {
+            id = "releaseTest",
+            name = Some("releaseTest"),
+            params = [
+              mkParam(0, Some("boxed"), TyInt, Affine, Owned),
+              mkParam(1, Some("scal"), TyScalar(SFloat64), Affine, Owned),
+              mkParam(2, Some("vec"), TySimd(Simd4f32), Affine, Owned),
+              mkParam(
+                3,
+                Some("st"),
+                TyUnboxedStruct("rec:PairF64"),
+                Affine,
+                Owned
+              )
+            ],
+            retType = TyInt,
+            body = RMarkShared(
+              0,
+              RMarkShared(
+                1,
+                RMarkShared(
+                  2,
+                  RMarkShared(
+                    3,
+                    RRelease(
+                      1,
+                      RRelease(2, RRelease(3, RRelease(0, RReturn(AVar(0)))))
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let prog: CirRcProgram = {
+            layouts = [pairLayout],
+            oracles = Nil,
+            ffi = Nil,
+            globals = Nil,
+            fns = [fn],
+            entry = None,
+            entryKind = None
+          } in
+          let out = emitCProgram(prog) in
+          expectAll([
+            expectContains(out, "ctm_mark_shared(v_0);"),
+            expectContains(out, "ctm_release(v_0);"),
+            expectNotContains(out, "ctm_mark_shared(v_1);"),
+            expectNotContains(out, "ctm_mark_shared(v_2);"),
+            expectNotContains(out, "ctm_mark_shared(v_3);"),
+            expectNotContains(out, "ctm_release(v_1);"),
+            expectNotContains(out, "ctm_release(v_2);"),
+            expectNotContains(out, "ctm_release(v_3);"),
+            expectTrue(isPureAsciiOutput(out))
+          ])
       )
     ]
   )
