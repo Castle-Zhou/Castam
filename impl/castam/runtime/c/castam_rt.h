@@ -1,12 +1,14 @@
 #ifndef CASTAM_RT_H
 #define CASTAM_RT_H
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdnoreturn.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +26,36 @@ extern "C" {
 typedef uint64_t ctm_val_t;
 
 typedef ctm_val_t (*ctm_apply_fn_t)(const ctm_val_t* argv);
+
+/* Portable 128-bit SIMD value types (GCC/Clang vector_size with C11 struct fallback) */
+
+#ifndef CTM_SIMD_VECTOR_EXT
+#  if defined(__clang__) || defined(__GNUC__)
+#    define CTM_SIMD_VECTOR_EXT 1
+#  else
+#    define CTM_SIMD_VECTOR_EXT 0
+#  endif
+#endif
+
+#if CTM_SIMD_VECTOR_EXT
+typedef uint8_t  ctm_v16u8_t __attribute__((vector_size(16)));
+typedef float    ctm_v4f32_t __attribute__((vector_size(16)));
+typedef double   ctm_v2f64_t __attribute__((vector_size(16)));
+typedef int32_t  ctm_v4i32_t __attribute__((vector_size(16)));
+typedef uint32_t ctm_v4u32_t __attribute__((vector_size(16)));
+#else
+typedef struct { _Alignas(16) uint8_t  lanes[16]; } ctm_v16u8_t;
+typedef struct { _Alignas(16) float    lanes[4];  } ctm_v4f32_t;
+typedef struct { _Alignas(16) double   lanes[2];  } ctm_v2f64_t;
+typedef struct { _Alignas(16) int32_t  lanes[4];  } ctm_v4i32_t;
+typedef struct { _Alignas(16) uint32_t lanes[4];  } ctm_v4u32_t;
+#endif
+
+_Static_assert(sizeof(ctm_v16u8_t) == 16, "ctm_v16u8_t must be 16 bytes");
+_Static_assert(sizeof(ctm_v4f32_t) == 16, "ctm_v4f32_t must be 16 bytes");
+_Static_assert(sizeof(ctm_v2f64_t) == 16, "ctm_v2f64_t must be 16 bytes");
+_Static_assert(sizeof(ctm_v4i32_t) == 16, "ctm_v4i32_t must be 16 bytes");
+_Static_assert(sizeof(ctm_v4u32_t) == 16, "ctm_v4u32_t must be 16 bytes");
 
 #define CTM_TAG_MASK       3ULL
 #define CTM_TAG_PTR        0ULL
@@ -1395,6 +1427,1228 @@ ctm_val_t ctm_op_atomicU64FetchAdd(ctm_val_t atomic, ctm_val_t delta, ctm_val_t 
 ctm_val_t ctm_op_atomicU64FetchSub(ctm_val_t atomic, ctm_val_t delta, ctm_val_t order, ctm_val_t io);
 ctm_val_t ctm_op_atomicU64CompareExchange(ctm_val_t atomic, ctm_val_t expected, ctm_val_t desired,
                                           ctm_val_t order, ctm_val_t io);
+
+/* Unboxed C11 ABI helpers: bit-exact float literals, box/unbox, inline scalar & SIMD ops */
+
+static inline double ctm_f64_from_bits(uint64_t bits) {
+  double x = 0.0;
+  memcpy(&x, &bits, sizeof(x));
+  return x;
+}
+
+static inline float ctm_f32_from_bits(uint32_t bits) {
+  float x = 0.0f;
+  memcpy(&x, &bits, sizeof(x));
+  return x;
+}
+
+static inline const ctm_record_t* ctm_as_record_checked(ctm_val_t v, uint32_t expected_slots) {
+  if (!ctm_is_ptr(v)) {
+    ctm_trap("unbox record on non-record value");
+  }
+  const ctm_obj_t* obj = ctm_as_ptr(v);
+  if (obj->kind == CTM_OBJ_SLOT_TOKEN) {
+    ctm_trap("unbox record on reset slot token");
+  }
+  if (obj->kind != CTM_OBJ_RECORD || obj->size != expected_slots) {
+    ctm_trap("unbox record kind or arity mismatch");
+  }
+  return (const ctm_record_t*)obj;
+}
+
+/* Box/unbox helpers (unbox borrows its argument; box returns an owned ctm_val_t) */
+
+static inline ctm_val_t ctm_box_bool(bool b) { return ctm_make_bool(b); }
+static inline bool ctm_unbox_bool(ctm_val_t v) { return ctm_bool_val(v); }
+
+static inline ctm_val_t ctm_box_char(uint32_t cp) { return ctm_make_char(cp); }
+static inline uint32_t ctm_unbox_char(ctm_val_t v) {
+  if (!ctm_is_char(v)) {
+    ctm_trap("expected Char in unbox");
+  }
+  return ctm_char_val(v);
+}
+
+static inline ctm_val_t ctm_box_i8(int8_t x) { return ctm_make_small_int((int64_t)x); }
+static inline int8_t ctm_unbox_i8(ctm_val_t v) {
+  uint8_t u = ctm_is_small_int(v)
+                  ? (uint8_t)(uint64_t)ctm_small_int_val(v)
+                  : (uint8_t)ctm_int_to_u64_mod(v);
+  int8_t out = 0;
+  memcpy(&out, &u, sizeof(out));
+  return out;
+}
+
+static inline ctm_val_t ctm_box_i16(int16_t x) { return ctm_make_small_int((int64_t)x); }
+static inline int16_t ctm_unbox_i16(ctm_val_t v) {
+  uint16_t u = ctm_is_small_int(v)
+                   ? (uint16_t)(uint64_t)ctm_small_int_val(v)
+                   : (uint16_t)ctm_int_to_u64_mod(v);
+  int16_t out = 0;
+  memcpy(&out, &u, sizeof(out));
+  return out;
+}
+
+static inline ctm_val_t ctm_box_i32(int32_t x) { return ctm_make_small_int((int64_t)x); }
+static inline int32_t ctm_unbox_i32(ctm_val_t v) {
+  uint32_t u = ctm_is_small_int(v)
+                   ? (uint32_t)(uint64_t)ctm_small_int_val(v)
+                   : (uint32_t)ctm_int_to_u64_mod(v);
+  int32_t out = 0;
+  memcpy(&out, &u, sizeof(out));
+  return out;
+}
+
+static inline ctm_val_t ctm_box_i64(int64_t x) {
+  if (x >= CTM_SMALL_INT_MIN && x <= CTM_SMALL_INT_MAX) {
+    return ctm_make_small_int(x);
+  }
+  return ctm_int_from_i64(x);
+}
+static inline int64_t ctm_unbox_i64(ctm_val_t v) {
+  if (ctm_is_small_int(v)) {
+    return ctm_small_int_val(v);
+  }
+  uint64_t u = ctm_int_to_u64_mod(v);
+  int64_t out = 0;
+  memcpy(&out, &u, sizeof(out));
+  return out;
+}
+
+static inline ctm_val_t ctm_box_u8(uint8_t x) { return ctm_make_small_int((int64_t)(uint64_t)x); }
+static inline uint8_t ctm_unbox_u8(ctm_val_t v) {
+  return ctm_is_small_int(v)
+             ? (uint8_t)(uint64_t)ctm_small_int_val(v)
+             : (uint8_t)ctm_int_to_u64_mod(v);
+}
+
+static inline ctm_val_t ctm_box_u16(uint16_t x) { return ctm_make_small_int((int64_t)(uint64_t)x); }
+static inline uint16_t ctm_unbox_u16(ctm_val_t v) {
+  return ctm_is_small_int(v)
+             ? (uint16_t)(uint64_t)ctm_small_int_val(v)
+             : (uint16_t)ctm_int_to_u64_mod(v);
+}
+
+static inline ctm_val_t ctm_box_u32(uint32_t x) { return ctm_make_small_int((int64_t)(uint64_t)x); }
+static inline uint32_t ctm_unbox_u32(ctm_val_t v) {
+  return ctm_is_small_int(v)
+             ? (uint32_t)(uint64_t)ctm_small_int_val(v)
+             : (uint32_t)ctm_int_to_u64_mod(v);
+}
+
+static inline ctm_val_t ctm_box_u64(uint64_t x) { return ctm_u64_result_inline(x); }
+static inline uint64_t ctm_unbox_u64(ctm_val_t v) {
+  uint64_t u = 0ULL;
+  if (ctm_try_u64_inline(v, &u)) {
+    return u;
+  }
+  return ctm_int_to_u64_mod(v);
+}
+
+static inline ctm_val_t ctm_box_f32(float x) { return ctm_make_float32(x); }
+static inline float ctm_unbox_f32(ctm_val_t v) { return ctm_float32_val(v); }
+
+static inline ctm_val_t ctm_box_f64(double x) { return ctm_make_float(x); }
+static inline double ctm_unbox_f64(ctm_val_t v) { return ctm_float_val(v); }
+
+ctm_val_t ctm_box_v16u8(ctm_v16u8_t v);
+ctm_v16u8_t ctm_unbox_v16u8(ctm_val_t v);
+ctm_val_t ctm_box_v4f32(ctm_v4f32_t v);
+ctm_v4f32_t ctm_unbox_v4f32(ctm_val_t v);
+ctm_val_t ctm_box_v2f64(ctm_v2f64_t v);
+ctm_v2f64_t ctm_unbox_v2f64(ctm_val_t v);
+ctm_val_t ctm_box_v4i32(ctm_v4i32_t v);
+ctm_v4i32_t ctm_unbox_v4i32(ctm_val_t v);
+ctm_val_t ctm_box_v4u32(ctm_v4u32_t v);
+ctm_v4u32_t ctm_unbox_v4u32(ctm_val_t v);
+
+static inline ctm_val_t ctm_box_mask16(uint16_t m) { return ctm_make_mask(16U, m); }
+static inline uint16_t ctm_unbox_mask16(ctm_val_t v) {
+  if (!ctm_is_mask(v) || ctm_mask_width(v) != 16U) {
+    ctm_trap("expected Mask16 in unbox");
+  }
+  return ctm_mask_bits(v);
+}
+
+static inline ctm_val_t ctm_box_mask4(uint8_t m) {
+  return ctm_make_mask(4U, (uint16_t)(m & 0xFU));
+}
+static inline uint8_t ctm_unbox_mask4(ctm_val_t v) {
+  if (!ctm_is_mask(v) || ctm_mask_width(v) != 4U) {
+    ctm_trap("expected Mask4 in unbox");
+  }
+  return (uint8_t)(ctm_mask_bits(v) & 0xFU);
+}
+
+static inline ctm_val_t ctm_box_mask2(uint8_t m) {
+  return ctm_make_mask(2U, (uint16_t)(m & 0x3U));
+}
+static inline uint8_t ctm_unbox_mask2(ctm_val_t v) {
+  if (!ctm_is_mask(v) || ctm_mask_width(v) != 2U) {
+    ctm_trap("expected Mask2 in unbox");
+  }
+  return (uint8_t)(ctm_mask_bits(v) & 0x3U);
+}
+
+/* Unboxed Int / Nat / String / Char predicates and transforms */
+
+static inline bool ctm_u_eqInt(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    return a == b;
+  }
+  return ctm_bool_val(ctm_op_eqInt_slow(a, b));
+}
+
+static inline bool ctm_u_ltInt(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_int(a) && ctm_is_small_int(b)) {
+    return ctm_small_int_val(a) < ctm_small_int_val(b);
+  }
+  return ctm_bool_val(ctm_op_ltInt_slow(a, b));
+}
+
+static inline bool ctm_u_eqNat(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_nat(a) && ctm_is_small_nat(b)) {
+    return a == b;
+  }
+  return ctm_bool_val(ctm_op_eqNat_slow(a, b));
+}
+
+static inline bool ctm_u_lessNat(ctm_val_t a, ctm_val_t b) {
+  if (ctm_is_small_nat(a) && ctm_is_small_nat(b)) {
+    return ctm_small_nat_val(a) < ctm_small_nat_val(b);
+  }
+  return ctm_bool_val(ctm_op_lessNat_slow(a, b));
+}
+
+static inline bool ctm_u_isOdd(ctm_val_t n) {
+  if (ctm_is_small_nat(n)) {
+    return (ctm_small_nat_val(n) & 1ULL) != 0ULL;
+  }
+  return ctm_bool_val(ctm_op_isOdd(n));
+}
+
+static inline bool ctm_u_eqString(ctm_val_t a, ctm_val_t b) {
+  return ctm_bool_val(ctm_op_eqString(a, b));
+}
+
+static inline bool ctm_u_ltString(ctm_val_t a, ctm_val_t b) {
+  return ctm_bool_val(ctm_op_ltString(a, b));
+}
+
+static inline bool ctm_u_stringStartsWith(ctm_val_t a, ctm_val_t b) {
+  return ctm_bool_val(ctm_op_stringStartsWith(a, b));
+}
+
+static inline bool ctm_u_stringEndsWith(ctm_val_t a, ctm_val_t b) {
+  return ctm_bool_val(ctm_op_stringEndsWith(a, b));
+}
+
+static inline bool ctm_u_stringContains(ctm_val_t a, ctm_val_t b) {
+  return ctm_bool_val(ctm_op_stringContains(a, b));
+}
+
+static inline bool ctm_u_eqChar(uint32_t a, uint32_t b) { return a == b; }
+static inline bool ctm_u_ltChar(uint32_t a, uint32_t b) { return a < b; }
+static inline bool ctm_u_charIsDigit(uint32_t cp) { return cp >= '0' && cp <= '9'; }
+static inline bool ctm_u_charIsAlpha(uint32_t cp) {
+  return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z');
+}
+static inline bool ctm_u_charIsSpace(uint32_t cp) {
+  return cp == 32U || cp == 9U || cp == 10U || cp == 13U;
+}
+static inline uint32_t ctm_u_charToUpper(uint32_t cp) {
+  return (cp >= 'a' && cp <= 'z') ? (cp - 32U) : cp;
+}
+static inline uint32_t ctm_u_charToLower(uint32_t cp) {
+  return (cp >= 'A' && cp <= 'Z') ? (cp + 32U) : cp;
+}
+static inline ctm_val_t ctm_u_charToInt(uint32_t cp) {
+  return ctm_make_small_int((int64_t)cp);
+}
+
+/* Unboxed Float64 and Float32 operations */
+
+static inline bool ctm_u_eqFloat(double a, double b) { return a == b; }
+static inline bool ctm_u_ltFloat(double a, double b) { return a < b; }
+static inline double ctm_u_addFloat(double a, double b) { return a + b; }
+static inline double ctm_u_mulFloat(double a, double b) { return a * b; }
+static inline double ctm_u_divFloat(double a, double b) { return a / b; }
+static inline double ctm_u_negFloat(double a) { return -a; }
+
+static inline bool ctm_u_eqFloat32(float a, float b) { return a == b; }
+static inline bool ctm_u_ltFloat32(float a, float b) { return a < b; }
+static inline float ctm_u_addFloat32(float a, float b) { return a + b; }
+static inline float ctm_u_mulFloat32(float a, float b) { return a * b; }
+static inline float ctm_u_divFloat32(float a, float b) { return a / b; }
+static inline float ctm_u_negFloat32(float a) { return -a; }
+
+static inline double ctm_u_floatFromInt(ctm_val_t a) { return ctm_bigint_to_double(a); }
+static inline float ctm_u_float32FromInt(ctm_val_t a) { return ctm_bigint_to_float32(a); }
+static inline double ctm_u_float32ToFloat(float a) { return (double)a; }
+static inline float ctm_u_floatToFloat32(double a) { return (float)a; }
+static inline ctm_val_t ctm_u_floatFloor(double a) { return ctm_bigint_from_double_exact(a, -1); }
+static inline ctm_val_t ctm_u_floatCeil(double a) { return ctm_bigint_from_double_exact(a, 1); }
+static inline ctm_val_t ctm_u_floatRound(double a) { return ctm_bigint_from_double_exact(a, 0); }
+static inline ctm_val_t ctm_u_floatToBits(double a) {
+  uint64_t bits = 0ULL;
+  memcpy(&bits, &a, sizeof(bits));
+  return ctm_u64_result_inline(bits);
+}
+static inline double ctm_u_bitsToFloat(ctm_val_t bits_val) {
+  uint64_t bits = 0ULL;
+  if (!ctm_int_to_u64_checked(bits_val, &bits)) {
+    ctm_trap("bitsToFloat requires an integer in [0, 2^64 - 1]");
+  }
+  return ctm_f64_from_bits(bits);
+}
+
+/* UB-free inline unboxed signed and unsigned fixed-width integer operations */
+
+#define CTM_DEF_UNBOXED_SIGNED(NAME, LOWER, SHORT, STYPE, UTYPE, MINVAL, WIDTH) \
+  static inline STYPE ctm_bits_to_##SHORT(UTYPE u) { \
+    STYPE out = 0; \
+    memcpy(&out, &u, sizeof(out)); \
+    return out; \
+  } \
+  static inline bool ctm_u_eq##NAME(STYPE a, STYPE b) { return a == b; } \
+  static inline bool ctm_u_lt##NAME(STYPE a, STYPE b) { return a < b; } \
+  static inline STYPE ctm_u_add##NAME(STYPE a, STYPE b) { \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a + (uint64_t)(UTYPE)b)); \
+  } \
+  static inline STYPE ctm_u_mul##NAME(STYPE a, STYPE b) { \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a * (uint64_t)(UTYPE)b)); \
+  } \
+  static inline STYPE ctm_u_neg##NAME(STYPE a) { \
+    return ctm_bits_to_##SHORT((UTYPE)(0ULL - (uint64_t)(UTYPE)a)); \
+  } \
+  static inline STYPE ctm_u_div##NAME(STYPE a, STYPE b) { \
+    if (b == 0) { ctm_trap("integer division by zero"); } \
+    if (a == (MINVAL) && b == -1) { return (MINVAL); } \
+    return (STYPE)(a / b); \
+  } \
+  static inline STYPE ctm_u_mod##NAME(STYPE a, STYPE b) { \
+    if (b == 0) { ctm_trap("integer modulo by zero"); } \
+    if (a == (MINVAL) && b == -1) { return (STYPE)0; } \
+    return (STYPE)(a % b); \
+  } \
+  static inline STYPE ctm_u_bitAnd##NAME(STYPE a, STYPE b) { \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a & (uint64_t)(UTYPE)b)); \
+  } \
+  static inline STYPE ctm_u_bitOr##NAME(STYPE a, STYPE b) { \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a | (uint64_t)(UTYPE)b)); \
+  } \
+  static inline STYPE ctm_u_bitXor##NAME(STYPE a, STYPE b) { \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a ^ (uint64_t)(UTYPE)b)); \
+  } \
+  static inline STYPE ctm_u_bitNot##NAME(STYPE a) { \
+    return ctm_bits_to_##SHORT((UTYPE)(~(uint64_t)(UTYPE)a)); \
+  } \
+  static inline STYPE ctm_u_shl##NAME(STYPE a, uint32_t k) { \
+    if (k >= (WIDTH)) { return (STYPE)0; } \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a << k)); \
+  } \
+  static inline STYPE ctm_u_shr##NAME(STYPE a, uint32_t k) { \
+    if (k >= (WIDTH)) { return (STYPE)0; } \
+    return ctm_bits_to_##SHORT((UTYPE)((uint64_t)(UTYPE)a >> k)); \
+  } \
+  static inline STYPE ctm_u_sar##NAME(STYPE a, uint32_t k) { \
+    if (k >= (WIDTH)) { return (STYPE)(a < 0 ? -1 : 0); } \
+    uint64_t ua = (uint64_t)(UTYPE)a; \
+    if (a >= 0) { \
+      return ctm_bits_to_##SHORT((UTYPE)(ua >> k)); \
+    } \
+    uint64_t inv = (uint64_t)(UTYPE)(~ua); \
+    return ctm_bits_to_##SHORT((UTYPE)(~(inv >> k))); \
+  } \
+  static inline STYPE ctm_u_rotl##NAME(STYPE a, uint32_t k) { \
+    uint32_t rot = k & ((WIDTH) - 1U); \
+    uint64_t ua = (uint64_t)(UTYPE)a; \
+    UTYPE r = (rot == 0U) ? (UTYPE)ua : (UTYPE)((ua << rot) | (ua >> ((WIDTH) - rot))); \
+    return ctm_bits_to_##SHORT(r); \
+  } \
+  static inline STYPE ctm_u_rotr##NAME(STYPE a, uint32_t k) { \
+    uint32_t rot = k & ((WIDTH) - 1U); \
+    uint64_t ua = (uint64_t)(UTYPE)a; \
+    UTYPE r = (rot == 0U) ? (UTYPE)ua : (UTYPE)((ua >> rot) | (ua << ((WIDTH) - rot))); \
+    return ctm_bits_to_##SHORT(r); \
+  } \
+  static inline uint32_t ctm_u_popcount##NAME(STYPE a) { \
+    return ctm_popcount_u64((uint64_t)(UTYPE)a); \
+  } \
+  static inline uint32_t ctm_u_clz##NAME(STYPE a) { \
+    return ctm_clz_u64((uint64_t)(UTYPE)a, (WIDTH)); \
+  } \
+  static inline uint32_t ctm_u_ctz##NAME(STYPE a) { \
+    return ctm_ctz_u64((uint64_t)(UTYPE)a, (WIDTH)); \
+  } \
+  static inline STYPE ctm_u_intTo##NAME(ctm_val_t v) { return ctm_unbox_##SHORT(v); } \
+  static inline ctm_val_t ctm_u_##LOWER##ToInt(STYPE a) { return ctm_box_##SHORT(a); }
+
+#define CTM_DEF_UNBOXED_UNSIGNED(NAME, LOWER, SHORT, UTYPE, WIDTH) \
+  static inline bool ctm_u_eq##NAME(UTYPE a, UTYPE b) { return a == b; } \
+  static inline bool ctm_u_lt##NAME(UTYPE a, UTYPE b) { return a < b; } \
+  static inline UTYPE ctm_u_add##NAME(UTYPE a, UTYPE b) { \
+    return (UTYPE)((uint64_t)a + (uint64_t)b); \
+  } \
+  static inline UTYPE ctm_u_mul##NAME(UTYPE a, UTYPE b) { \
+    return (UTYPE)((uint64_t)a * (uint64_t)b); \
+  } \
+  static inline UTYPE ctm_u_neg##NAME(UTYPE a) { \
+    return (UTYPE)(0ULL - (uint64_t)a); \
+  } \
+  static inline UTYPE ctm_u_div##NAME(UTYPE a, UTYPE b) { \
+    if (b == 0) { ctm_trap("integer division by zero"); } \
+    return (UTYPE)(a / b); \
+  } \
+  static inline UTYPE ctm_u_mod##NAME(UTYPE a, UTYPE b) { \
+    if (b == 0) { ctm_trap("integer modulo by zero"); } \
+    return (UTYPE)(a % b); \
+  } \
+  static inline UTYPE ctm_u_bitAnd##NAME(UTYPE a, UTYPE b) { \
+    return (UTYPE)((uint64_t)a & (uint64_t)b); \
+  } \
+  static inline UTYPE ctm_u_bitOr##NAME(UTYPE a, UTYPE b) { \
+    return (UTYPE)((uint64_t)a | (uint64_t)b); \
+  } \
+  static inline UTYPE ctm_u_bitXor##NAME(UTYPE a, UTYPE b) { \
+    return (UTYPE)((uint64_t)a ^ (uint64_t)b); \
+  } \
+  static inline UTYPE ctm_u_bitNot##NAME(UTYPE a) { \
+    return (UTYPE)(~(uint64_t)a); \
+  } \
+  static inline UTYPE ctm_u_shl##NAME(UTYPE a, uint32_t k) { \
+    if (k >= (WIDTH)) { return (UTYPE)0; } \
+    return (UTYPE)((uint64_t)a << k); \
+  } \
+  static inline UTYPE ctm_u_shr##NAME(UTYPE a, uint32_t k) { \
+    if (k >= (WIDTH)) { return (UTYPE)0; } \
+    return (UTYPE)((uint64_t)a >> k); \
+  } \
+  static inline UTYPE ctm_u_rotl##NAME(UTYPE a, uint32_t k) { \
+    uint32_t rot = k & ((WIDTH) - 1U); \
+    uint64_t ua = (uint64_t)a; \
+    return (rot == 0U) ? a : (UTYPE)((ua << rot) | (ua >> ((WIDTH) - rot))); \
+  } \
+  static inline UTYPE ctm_u_rotr##NAME(UTYPE a, uint32_t k) { \
+    uint32_t rot = k & ((WIDTH) - 1U); \
+    uint64_t ua = (uint64_t)a; \
+    return (rot == 0U) ? a : (UTYPE)((ua >> rot) | (ua << ((WIDTH) - rot))); \
+  } \
+  static inline uint32_t ctm_u_popcount##NAME(UTYPE a) { \
+    return ctm_popcount_u64((uint64_t)a); \
+  } \
+  static inline uint32_t ctm_u_clz##NAME(UTYPE a) { \
+    return ctm_clz_u64((uint64_t)a, (WIDTH)); \
+  } \
+  static inline uint32_t ctm_u_ctz##NAME(UTYPE a) { \
+    return ctm_ctz_u64((uint64_t)a, (WIDTH)); \
+  } \
+  static inline UTYPE ctm_u_intTo##NAME(ctm_val_t v) { return ctm_unbox_##SHORT(v); } \
+  static inline ctm_val_t ctm_u_##LOWER##ToInt(UTYPE a) { return ctm_box_##SHORT(a); }
+
+CTM_DEF_UNBOXED_SIGNED(Int8, int8, i8, int8_t, uint8_t, INT8_MIN, 8U)
+CTM_DEF_UNBOXED_SIGNED(Int16, int16, i16, int16_t, uint16_t, INT16_MIN, 16U)
+CTM_DEF_UNBOXED_SIGNED(Int32, int32, i32, int32_t, uint32_t, INT32_MIN, 32U)
+CTM_DEF_UNBOXED_SIGNED(Int64, int64, i64, int64_t, uint64_t, INT64_MIN, 64U)
+
+CTM_DEF_UNBOXED_UNSIGNED(UInt8, uint8, u8, uint8_t, 8U)
+CTM_DEF_UNBOXED_UNSIGNED(UInt16, uint16, u16, uint16_t, 16U)
+CTM_DEF_UNBOXED_UNSIGNED(UInt32, uint32, u32, uint32_t, 32U)
+CTM_DEF_UNBOXED_UNSIGNED(UInt64, uint64, u64, uint64_t, 64U)
+
+#undef CTM_DEF_UNBOXED_SIGNED
+#undef CTM_DEF_UNBOXED_UNSIGNED
+
+/* Portable UB-free inline unboxed 128-bit SIMD and mask operations */
+
+uint32_t ctm_simd_lane_index_slow(ctm_val_t idx_val, uint32_t width, const char* op);
+ctm_v16u8_t ctm_u_vec16u8FromArray(ctm_val_t arr_val);
+
+static inline uint32_t ctm_simd_lane_index(ctm_val_t idx_val, uint32_t width, const char* op) {
+  if (ctm_is_small_fin(idx_val)) {
+    uint64_t idx = ctm_small_fin_val(idx_val);
+    if (idx < (uint64_t)width) {
+      return (uint32_t)idx;
+    }
+  }
+  return ctm_simd_lane_index_slow(idx_val, width, op);
+}
+
+static inline float ctm_u_f32_min(float a, float b) {
+  if (isnan(a)) { return b; }
+  if (isnan(b)) { return a; }
+  if (a == 0.0f && b == 0.0f) { return (signbit(a) || signbit(b)) ? -0.0f : 0.0f; }
+  return (a < b) ? a : b;
+}
+
+static inline float ctm_u_f32_max(float a, float b) {
+  if (isnan(a)) { return b; }
+  if (isnan(b)) { return a; }
+  if (a == 0.0f && b == 0.0f) { return (signbit(a) && signbit(b)) ? -0.0f : 0.0f; }
+  return (a > b) ? a : b;
+}
+
+static inline double ctm_u_f64_min(double a, double b) {
+  if (isnan(a)) { return b; }
+  if (isnan(b)) { return a; }
+  if (a == 0.0 && b == 0.0) { return (signbit(a) || signbit(b)) ? -0.0 : 0.0; }
+  return (a < b) ? a : b;
+}
+
+static inline double ctm_u_f64_max(double a, double b) {
+  if (isnan(a)) { return b; }
+  if (isnan(b)) { return a; }
+  if (a == 0.0 && b == 0.0) { return (signbit(a) && signbit(b)) ? -0.0 : 0.0; }
+  return (a > b) ? a : b;
+}
+
+#if CTM_SIMD_VECTOR_EXT && defined(__clang__)
+#  if defined(__has_builtin)
+#    if __has_builtin(__builtin_elementwise_fma)
+#      define CTM_HAS_ELEMENTWISE_FMA 1
+#    endif
+#  endif
+#endif
+
+/* Vec16u8 + Mask16 */
+
+static inline ctm_v16u8_t ctm_u_vec16u8Splat(uint8_t x) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v16u8_t){ x, x, x, x, x, x, x, x, x, x, x, x, x, x, x, x };
+#else
+  ctm_v16u8_t out;
+  memset(out.lanes, x, 16);
+  return out;
+#endif
+}
+
+static inline uint8_t ctm_u_vec16u8LaneAt(ctm_v16u8_t v, ctm_val_t idx) {
+  uint32_t lane = ctm_simd_lane_index(idx, 16U, "std:vec16u8LaneAt");
+  uint8_t buf[16];
+  memcpy(buf, &v, 16);
+  return buf[lane];
+}
+
+static inline ctm_v16u8_t ctm_u_vec16u8WithLane(ctm_v16u8_t v, ctm_val_t idx, uint8_t val) {
+  uint32_t lane = ctm_simd_lane_index(idx, 16U, "std:vec16u8WithLane");
+  uint8_t buf[16];
+  memcpy(buf, &v, 16);
+  buf[lane] = val;
+  ctm_v16u8_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline uint16_t ctm_u_vec16u8CmpEq(ctm_v16u8_t a, ctm_v16u8_t b) {
+  uint8_t la[16], lb[16];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint16_t bits = 0U;
+  for (uint32_t i = 0; i < 16U; i++) {
+    if (la[i] == lb[i]) { bits |= (uint16_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline uint16_t ctm_u_vec16u8CmpLt(ctm_v16u8_t a, ctm_v16u8_t b) {
+  uint8_t la[16], lb[16];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint16_t bits = 0U;
+  for (uint32_t i = 0; i < 16U; i++) {
+    if (la[i] < lb[i]) { bits |= (uint16_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline ctm_v16u8_t ctm_u_vec16u8BitAnd(ctm_v16u8_t a, ctm_v16u8_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a & b;
+#else
+  ctm_v16u8_t out;
+  for (uint32_t i = 0; i < 16U; i++) { out.lanes[i] = (uint8_t)(a.lanes[i] & b.lanes[i]); }
+  return out;
+#endif
+}
+
+static inline ctm_v16u8_t ctm_u_vec16u8BitOr(ctm_v16u8_t a, ctm_v16u8_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a | b;
+#else
+  ctm_v16u8_t out;
+  for (uint32_t i = 0; i < 16U; i++) { out.lanes[i] = (uint8_t)(a.lanes[i] | b.lanes[i]); }
+  return out;
+#endif
+}
+
+static inline ctm_v16u8_t ctm_u_vec16u8BitXor(ctm_v16u8_t a, ctm_v16u8_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a ^ b;
+#else
+  ctm_v16u8_t out;
+  for (uint32_t i = 0; i < 16U; i++) { out.lanes[i] = (uint8_t)(a.lanes[i] ^ b.lanes[i]); }
+  return out;
+#endif
+}
+
+static inline ctm_v16u8_t ctm_u_vec16u8Select(uint16_t mask, ctm_v16u8_t a, ctm_v16u8_t b) {
+  uint8_t la[16], lb[16], lo[16];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  for (uint32_t i = 0; i < 16U; i++) {
+    lo[i] = ((mask >> i) & 1U) ? la[i] : lb[i];
+  }
+  ctm_v16u8_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline uint32_t ctm_u_mask16ToBitmask(uint16_t m) { return (uint32_t)m; }
+static inline bool ctm_u_mask16Any(uint16_t m) { return m != 0U; }
+static inline bool ctm_u_mask16All(uint16_t m) { return m == 0xFFFFU; }
+
+/* Vec4f32 + Mask4 */
+
+static inline ctm_v4f32_t ctm_u_vec4f32Splat(float x) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v4f32_t){ x, x, x, x };
+#else
+  ctm_v4f32_t out = { .lanes = { x, x, x, x } };
+  return out;
+#endif
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32From4(float a, float b, float c, float d) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v4f32_t){ a, b, c, d };
+#else
+  ctm_v4f32_t out = { .lanes = { a, b, c, d } };
+  return out;
+#endif
+}
+
+static inline float ctm_u_vec4f32LaneAt(ctm_v4f32_t v, ctm_val_t idx) {
+  uint32_t lane = ctm_simd_lane_index(idx, 4U, "std:vec4f32LaneAt");
+  float buf[4];
+  memcpy(buf, &v, 16);
+  return buf[lane];
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32WithLane(ctm_v4f32_t v, ctm_val_t idx, float val) {
+  uint32_t lane = ctm_simd_lane_index(idx, 4U, "std:vec4f32WithLane");
+  float buf[4];
+  memcpy(buf, &v, 16);
+  buf[lane] = val;
+  ctm_v4f32_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Add(ctm_v4f32_t a, ctm_v4f32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a + b;
+#else
+  ctm_v4f32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] + b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Sub(ctm_v4f32_t a, ctm_v4f32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a - b;
+#else
+  ctm_v4f32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] - b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Mul(ctm_v4f32_t a, ctm_v4f32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a * b;
+#else
+  ctm_v4f32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] * b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Div(ctm_v4f32_t a, ctm_v4f32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a / b;
+#else
+  ctm_v4f32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] / b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Sqrt(ctm_v4f32_t v) {
+  float buf[4];
+  memcpy(buf, &v, 16);
+  for (uint32_t i = 0; i < 4U; i++) { buf[i] = sqrtf(buf[i]); }
+  ctm_v4f32_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Abs(ctm_v4f32_t v) {
+  float buf[4];
+  memcpy(buf, &v, 16);
+  for (uint32_t i = 0; i < 4U; i++) { buf[i] = fabsf(buf[i]); }
+  ctm_v4f32_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Neg(ctm_v4f32_t v) {
+#if CTM_SIMD_VECTOR_EXT
+  return -v;
+#else
+  ctm_v4f32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = -v.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Min(ctm_v4f32_t a, ctm_v4f32_t b) {
+  float la[4], lb[4], lo[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  for (uint32_t i = 0; i < 4U; i++) { lo[i] = ctm_u_f32_min(la[i], lb[i]); }
+  ctm_v4f32_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Max(ctm_v4f32_t a, ctm_v4f32_t b) {
+  float la[4], lb[4], lo[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  for (uint32_t i = 0; i < 4U; i++) { lo[i] = ctm_u_f32_max(la[i], lb[i]); }
+  ctm_v4f32_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Fma(ctm_v4f32_t a, ctm_v4f32_t b, ctm_v4f32_t c) {
+#if defined(CTM_HAS_ELEMENTWISE_FMA)
+  return __builtin_elementwise_fma(a, b, c);
+#else
+  float la[4], lb[4], lc[4], lo[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  memcpy(lc, &c, 16);
+  for (uint32_t i = 0; i < 4U; i++) { lo[i] = fmaf(la[i], lb[i], lc[i]); }
+  ctm_v4f32_t out;
+  memcpy(&out, lo, 16);
+  return out;
+#endif
+}
+
+static inline float ctm_u_vec4f32ReduceAdd(ctm_v4f32_t v) {
+  float buf[4];
+  memcpy(buf, &v, 16);
+  return (buf[0] + buf[1]) + (buf[2] + buf[3]);
+}
+
+static inline uint8_t ctm_u_vec4f32CmpEq(ctm_v4f32_t a, ctm_v4f32_t b) {
+  float la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] == lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline uint8_t ctm_u_vec4f32CmpLt(ctm_v4f32_t a, ctm_v4f32_t b) {
+  float la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] < lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline uint8_t ctm_u_vec4f32CmpLe(ctm_v4f32_t a, ctm_v4f32_t b) {
+  float la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] <= lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline ctm_v4f32_t ctm_u_vec4f32Select(uint8_t mask, ctm_v4f32_t a, ctm_v4f32_t b) {
+  float la[4], lb[4], lo[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  for (uint32_t i = 0; i < 4U; i++) {
+    lo[i] = ((mask >> i) & 1U) ? la[i] : lb[i];
+  }
+  ctm_v4f32_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline uint32_t ctm_u_mask4ToBitmask(uint8_t m) { return (uint32_t)(m & 0xFU); }
+static inline bool ctm_u_mask4Any(uint8_t m) { return (m & 0xFU) != 0U; }
+static inline bool ctm_u_mask4All(uint8_t m) { return (m & 0xFU) == 0xFU; }
+
+/* Vec2f64 + Mask2 */
+
+static inline ctm_v2f64_t ctm_u_vec2f64Splat(double x) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v2f64_t){ x, x };
+#else
+  ctm_v2f64_t out = { .lanes = { x, x } };
+  return out;
+#endif
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64From2(double a, double b) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v2f64_t){ a, b };
+#else
+  ctm_v2f64_t out = { .lanes = { a, b } };
+  return out;
+#endif
+}
+
+static inline double ctm_u_vec2f64LaneAt(ctm_v2f64_t v, ctm_val_t idx) {
+  uint32_t lane = ctm_simd_lane_index(idx, 2U, "std:vec2f64LaneAt");
+  double buf[2];
+  memcpy(buf, &v, 16);
+  return buf[lane];
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64WithLane(ctm_v2f64_t v, ctm_val_t idx, double val) {
+  uint32_t lane = ctm_simd_lane_index(idx, 2U, "std:vec2f64WithLane");
+  double buf[2];
+  memcpy(buf, &v, 16);
+  buf[lane] = val;
+  ctm_v2f64_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Add(ctm_v2f64_t a, ctm_v2f64_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a + b;
+#else
+  ctm_v2f64_t out;
+  for (uint32_t i = 0; i < 2U; i++) { out.lanes[i] = a.lanes[i] + b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Sub(ctm_v2f64_t a, ctm_v2f64_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a - b;
+#else
+  ctm_v2f64_t out;
+  for (uint32_t i = 0; i < 2U; i++) { out.lanes[i] = a.lanes[i] - b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Mul(ctm_v2f64_t a, ctm_v2f64_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a * b;
+#else
+  ctm_v2f64_t out;
+  for (uint32_t i = 0; i < 2U; i++) { out.lanes[i] = a.lanes[i] * b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Div(ctm_v2f64_t a, ctm_v2f64_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a / b;
+#else
+  ctm_v2f64_t out;
+  for (uint32_t i = 0; i < 2U; i++) { out.lanes[i] = a.lanes[i] / b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Sqrt(ctm_v2f64_t v) {
+  double buf[2];
+  memcpy(buf, &v, 16);
+  buf[0] = sqrt(buf[0]);
+  buf[1] = sqrt(buf[1]);
+  ctm_v2f64_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Abs(ctm_v2f64_t v) {
+  double buf[2];
+  memcpy(buf, &v, 16);
+  buf[0] = fabs(buf[0]);
+  buf[1] = fabs(buf[1]);
+  ctm_v2f64_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Neg(ctm_v2f64_t v) {
+#if CTM_SIMD_VECTOR_EXT
+  return -v;
+#else
+  ctm_v2f64_t out;
+  out.lanes[0] = -v.lanes[0];
+  out.lanes[1] = -v.lanes[1];
+  return out;
+#endif
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Min(ctm_v2f64_t a, ctm_v2f64_t b) {
+  double la[2], lb[2], lo[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  lo[0] = ctm_u_f64_min(la[0], lb[0]);
+  lo[1] = ctm_u_f64_min(la[1], lb[1]);
+  ctm_v2f64_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Max(ctm_v2f64_t a, ctm_v2f64_t b) {
+  double la[2], lb[2], lo[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  lo[0] = ctm_u_f64_max(la[0], lb[0]);
+  lo[1] = ctm_u_f64_max(la[1], lb[1]);
+  ctm_v2f64_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Fma(ctm_v2f64_t a, ctm_v2f64_t b, ctm_v2f64_t c) {
+#if defined(CTM_HAS_ELEMENTWISE_FMA)
+  return __builtin_elementwise_fma(a, b, c);
+#else
+  double la[2], lb[2], lc[2], lo[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  memcpy(lc, &c, 16);
+  lo[0] = fma(la[0], lb[0], lc[0]);
+  lo[1] = fma(la[1], lb[1], lc[1]);
+  ctm_v2f64_t out;
+  memcpy(&out, lo, 16);
+  return out;
+#endif
+}
+
+static inline double ctm_u_vec2f64ReduceAdd(ctm_v2f64_t v) {
+  double buf[2];
+  memcpy(buf, &v, 16);
+  return buf[0] + buf[1];
+}
+
+static inline uint8_t ctm_u_vec2f64CmpEq(ctm_v2f64_t a, ctm_v2f64_t b) {
+  double la[2], lb[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  if (la[0] == lb[0]) { bits |= 1U; }
+  if (la[1] == lb[1]) { bits |= 2U; }
+  return bits;
+}
+
+static inline uint8_t ctm_u_vec2f64CmpLt(ctm_v2f64_t a, ctm_v2f64_t b) {
+  double la[2], lb[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  if (la[0] < lb[0]) { bits |= 1U; }
+  if (la[1] < lb[1]) { bits |= 2U; }
+  return bits;
+}
+
+static inline uint8_t ctm_u_vec2f64CmpLe(ctm_v2f64_t a, ctm_v2f64_t b) {
+  double la[2], lb[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  if (la[0] <= lb[0]) { bits |= 1U; }
+  if (la[1] <= lb[1]) { bits |= 2U; }
+  return bits;
+}
+
+static inline ctm_v2f64_t ctm_u_vec2f64Select(uint8_t mask, ctm_v2f64_t a, ctm_v2f64_t b) {
+  double la[2], lb[2], lo[2];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  lo[0] = (mask & 1U) ? la[0] : lb[0];
+  lo[1] = (mask & 2U) ? la[1] : lb[1];
+  ctm_v2f64_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline uint32_t ctm_u_mask2ToBitmask(uint8_t m) { return (uint32_t)(m & 0x3U); }
+static inline bool ctm_u_mask2Any(uint8_t m) { return (m & 0x3U) != 0U; }
+static inline bool ctm_u_mask2All(uint8_t m) { return (m & 0x3U) == 0x3U; }
+
+/* Vec4u32 */
+
+static inline ctm_v4u32_t ctm_u_vec4u32Splat(uint32_t x) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v4u32_t){ x, x, x, x };
+#else
+  ctm_v4u32_t out = { .lanes = { x, x, x, x } };
+  return out;
+#endif
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32From4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v4u32_t){ a, b, c, d };
+#else
+  ctm_v4u32_t out = { .lanes = { a, b, c, d } };
+  return out;
+#endif
+}
+
+static inline uint32_t ctm_u_vec4u32LaneAt(ctm_v4u32_t v, ctm_val_t idx) {
+  uint32_t lane = ctm_simd_lane_index(idx, 4U, "std:vec4u32LaneAt");
+  uint32_t buf[4];
+  memcpy(buf, &v, 16);
+  return buf[lane];
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32WithLane(ctm_v4u32_t v, ctm_val_t idx, uint32_t val) {
+  uint32_t lane = ctm_simd_lane_index(idx, 4U, "std:vec4u32WithLane");
+  uint32_t buf[4];
+  memcpy(buf, &v, 16);
+  buf[lane] = val;
+  ctm_v4u32_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32Add(ctm_v4u32_t a, ctm_v4u32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a + b;
+#else
+  ctm_v4u32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] + b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32Sub(ctm_v4u32_t a, ctm_v4u32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a - b;
+#else
+  ctm_v4u32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] - b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32Mul(ctm_v4u32_t a, ctm_v4u32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a * b;
+#else
+  ctm_v4u32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] * b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32BitAnd(ctm_v4u32_t a, ctm_v4u32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a & b;
+#else
+  ctm_v4u32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] & b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32BitOr(ctm_v4u32_t a, ctm_v4u32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a | b;
+#else
+  ctm_v4u32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] | b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32BitXor(ctm_v4u32_t a, ctm_v4u32_t b) {
+#if CTM_SIMD_VECTOR_EXT
+  return a ^ b;
+#else
+  ctm_v4u32_t out;
+  for (uint32_t i = 0; i < 4U; i++) { out.lanes[i] = a.lanes[i] ^ b.lanes[i]; }
+  return out;
+#endif
+}
+
+static inline uint8_t ctm_u_vec4u32CmpEq(ctm_v4u32_t a, ctm_v4u32_t b) {
+  uint32_t la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] == lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline uint8_t ctm_u_vec4u32CmpLt(ctm_v4u32_t a, ctm_v4u32_t b) {
+  uint32_t la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] < lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline ctm_v4u32_t ctm_u_vec4u32Select(uint8_t mask, ctm_v4u32_t a, ctm_v4u32_t b) {
+  uint32_t la[4], lb[4], lo[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  for (uint32_t i = 0; i < 4U; i++) {
+    lo[i] = ((mask >> i) & 1U) ? la[i] : lb[i];
+  }
+  ctm_v4u32_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline uint32_t ctm_u_vec4u32ReduceAdd(ctm_v4u32_t v) {
+  uint32_t buf[4];
+  memcpy(buf, &v, 16);
+  return (buf[0] + buf[1]) + (buf[2] + buf[3]);
+}
+
+/* Vec4i32 (wrapping 32-bit arithmetic via unsigned bitcast for zero UB) */
+
+static inline ctm_v4u32_t ctm_v4i32_to_u32(ctm_v4i32_t v) {
+  ctm_v4u32_t out;
+  memcpy(&out, &v, 16);
+  return out;
+}
+
+static inline ctm_v4i32_t ctm_v4u32_to_i32(ctm_v4u32_t v) {
+  ctm_v4i32_t out;
+  memcpy(&out, &v, 16);
+  return out;
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32Splat(int32_t x) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v4i32_t){ x, x, x, x };
+#else
+  ctm_v4i32_t out = { .lanes = { x, x, x, x } };
+  return out;
+#endif
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32From4(int32_t a, int32_t b, int32_t c, int32_t d) {
+#if CTM_SIMD_VECTOR_EXT
+  return (ctm_v4i32_t){ a, b, c, d };
+#else
+  ctm_v4i32_t out = { .lanes = { a, b, c, d } };
+  return out;
+#endif
+}
+
+static inline int32_t ctm_u_vec4i32LaneAt(ctm_v4i32_t v, ctm_val_t idx) {
+  uint32_t lane = ctm_simd_lane_index(idx, 4U, "std:vec4i32LaneAt");
+  int32_t buf[4];
+  memcpy(buf, &v, 16);
+  return buf[lane];
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32WithLane(ctm_v4i32_t v, ctm_val_t idx, int32_t val) {
+  uint32_t lane = ctm_simd_lane_index(idx, 4U, "std:vec4i32WithLane");
+  int32_t buf[4];
+  memcpy(buf, &v, 16);
+  buf[lane] = val;
+  ctm_v4i32_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32Add(ctm_v4i32_t a, ctm_v4i32_t b) {
+  return ctm_v4u32_to_i32(ctm_u_vec4u32Add(ctm_v4i32_to_u32(a), ctm_v4i32_to_u32(b)));
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32Sub(ctm_v4i32_t a, ctm_v4i32_t b) {
+  return ctm_v4u32_to_i32(ctm_u_vec4u32Sub(ctm_v4i32_to_u32(a), ctm_v4i32_to_u32(b)));
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32Mul(ctm_v4i32_t a, ctm_v4i32_t b) {
+  return ctm_v4u32_to_i32(ctm_u_vec4u32Mul(ctm_v4i32_to_u32(a), ctm_v4i32_to_u32(b)));
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32BitAnd(ctm_v4i32_t a, ctm_v4i32_t b) {
+  return ctm_v4u32_to_i32(ctm_u_vec4u32BitAnd(ctm_v4i32_to_u32(a), ctm_v4i32_to_u32(b)));
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32BitOr(ctm_v4i32_t a, ctm_v4i32_t b) {
+  return ctm_v4u32_to_i32(ctm_u_vec4u32BitOr(ctm_v4i32_to_u32(a), ctm_v4i32_to_u32(b)));
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32BitXor(ctm_v4i32_t a, ctm_v4i32_t b) {
+  return ctm_v4u32_to_i32(ctm_u_vec4u32BitXor(ctm_v4i32_to_u32(a), ctm_v4i32_to_u32(b)));
+}
+
+static inline uint8_t ctm_u_vec4i32CmpEq(ctm_v4i32_t a, ctm_v4i32_t b) {
+  int32_t la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] == lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline uint8_t ctm_u_vec4i32CmpLt(ctm_v4i32_t a, ctm_v4i32_t b) {
+  int32_t la[4], lb[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  uint8_t bits = 0U;
+  for (uint32_t i = 0; i < 4U; i++) {
+    if (la[i] < lb[i]) { bits |= (uint8_t)(1U << i); }
+  }
+  return bits;
+}
+
+static inline ctm_v4i32_t ctm_u_vec4i32Select(uint8_t mask, ctm_v4i32_t a, ctm_v4i32_t b) {
+  int32_t la[4], lb[4], lo[4];
+  memcpy(la, &a, 16);
+  memcpy(lb, &b, 16);
+  for (uint32_t i = 0; i < 4U; i++) {
+    lo[i] = ((mask >> i) & 1U) ? la[i] : lb[i];
+  }
+  ctm_v4i32_t out;
+  memcpy(&out, lo, 16);
+  return out;
+}
+
+static inline int32_t ctm_u_vec4i32ReduceAdd(ctm_v4i32_t v) {
+  uint32_t s = ctm_u_vec4u32ReduceAdd(ctm_v4i32_to_u32(v));
+  int32_t out = 0;
+  memcpy(&out, &s, sizeof(out));
+  return out;
+}
 
 #ifdef __cplusplus
 }

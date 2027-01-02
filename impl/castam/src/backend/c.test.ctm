@@ -10,7 +10,16 @@
 Strings = import("std:string")
 Chars = import("std:char")
 @{ Sexpr, parseSexpr } = import("utils/sexpr")
-@{ CtorTag, EntryKind } = import("erased/ast")
+@{
+  CtorTag,
+  EntryKind,
+  FieldLayout,
+  LayoutDef,
+  MaskKind,
+  MultHint,
+  ReprHint,
+  SimdKind
+} = import("erased/ast")
 @{ decodeErasedSource } = import("erased/decode")
 import impl "erased/decode"
 @{
@@ -18,6 +27,7 @@ import impl "erased/decode"
   FnId,
   JpId,
   Mult,
+  ScalarKind,
   CirType,
   CirLit,
   CirAtom,
@@ -26,6 +36,8 @@ import impl "erased/decode"
 @{ lowerProgram } = import("cir/lower")
 import impl "cir/lower"
 @{ optimizeTailRec } = import("cir/tro")
+@{ propagateTypes } = import("cir/typeprop")
+@{ unboxProgram } = import("cir/unbox")
 @{ pureOracleIds, effectOracleIds, concurrencyOracleIds } = import("cir/oracle")
 @{
   RcOwnership,
@@ -790,9 +802,10 @@ tests = [
             expectContains(out, "goto jp_1;"),
             expectContains(out, "v_2 = v_4;"),
             expectContains(out, "goto jp_2;"),
-            expectContains(out, "ctm_val_t _ja[2] = { v_5, v_4 };"),
-            expectContains(out, "v_3 = _ja[0];"),
-            expectContains(out, "v_4 = _ja[1];"),
+            expectContains(out, "ctm_val_t _ja_0 = v_5;"),
+            expectContains(out, "ctm_val_t _ja_1 = v_4;"),
+            expectContains(out, "v_3 = _ja_0;"),
+            expectContains(out, "v_4 = _ja_1;"),
             expectContains(out, "goto jp_3;"),
             expectContains(out, "if (ctm_tail_budget > 0)"),
             expectContains(out, "ctm_tail_budget--;"),
@@ -1186,6 +1199,291 @@ tests = [
             ),
             expectTrue(allFilesAscii(filesA))
           ])
+      ),
+      test(
+        "emits unboxed C11 ABI, dependency-ordered struct typedefs in prog.h, typed RJump, apply ctm_dec, unboxed bool case, and inline scalar/SIMD ops",
+        () =>
+          let innerLayout = RecordLayout(
+            "rec:Inner",
+            [
+              { slot = 0, name = "x", mult = MultDefault, repr = ReprFloat64 },
+              { slot = 1, name = "k", mult = MultDefault, repr = ReprUInt64 }
+            ]
+          ) in
+          let outerLayout = RecordLayout(
+            "rec:Outer",
+            [
+              {
+                slot = 0,
+                name = "inner",
+                mult = MultDefault,
+                repr = ReprRef("rec:Inner")
+              },
+              { slot = 1, name = "flag", mult = MultDefault, repr = ReprBool }
+            ]
+          ) in
+          let f64Param: (VarId, String) -> RcParam = (id, name) =>
+            mkParam(id, Some(name), TyScalar(SFloat64), Unrestricted, Owned) in
+          let u64Param: (VarId, String) -> RcParam = (id, name) =>
+            mkParam(id, Some(name), TyScalar(SUInt64), Unrestricted, Owned) in
+          let boolParam: (VarId, String) -> RcParam = (id, name) =>
+            mkParam(id, Some(name), TyBool, Unrestricted, Owned) in
+          let vecParam: (VarId, String) -> RcParam = (id, name) =>
+            mkParam(id, Some(name), TySimd(Simd4f32), Unrestricted, Owned) in
+          let innerParam: (VarId, String) -> RcParam = (id, name) =>
+            mkParam(
+              id,
+              Some(name),
+              TyUnboxedStruct("rec:Inner"),
+              Unrestricted,
+              Owned
+            ) in
+          let outerParam: (VarId, String) -> RcParam = (id, name) =>
+            mkParam(
+              id,
+              Some(name),
+              TyUnboxedStruct("rec:Outer"),
+              Unrestricted,
+              Owned
+            ) in
+          let unboxedLeaf: RcFn = {
+            id = "leaf",
+            name = Some("leaf"),
+            params = [outerParam(0, "o"), vecParam(1, "v"), f64Param(2, "d")],
+            retType = TyUnboxedStruct("rec:Inner"),
+            body = RLet(
+              innerParam(3, "in0"),
+              RProj(AVar(0), 0, Some("inner")),
+              RLet(
+                boolParam(4, "fl"),
+                RProj(AVar(0), 1, Some("flag")),
+                RLet(
+                  f64Param(5, "x"),
+                  RProj(AVar(3), 0, Some("x")),
+                  RLet(
+                    u64Param(6, "k"),
+                    RProj(AVar(3), 1, Some("k")),
+                    RLet(
+                      vecParam(7, "vf"),
+                      ROracleCall(
+                        "std:vec4f32Fma",
+                        [AVar(1), AVar(1), AVar(1)]
+                      ),
+                      RLet(
+                        f64Param(8, "sum"),
+                        ROracleCall(
+                          "std:addFloat",
+                          [AVar(5), ALit(LitFloatBits(4607182418800017408))]
+                        ),
+                        RJoinDecl(
+                          1,
+                          True,
+                          [f64Param(9, "acc"), u64Param(10, "rem")],
+                          RCase(
+                            AVar(4),
+                            [
+                              {
+                                tag = IntTag(1),
+                                ctorName = Some("True"),
+                                uniqueId = Some("std:True"),
+                                binders = [],
+                                body = RLet(
+                                  innerParam(11, "res"),
+                                  RMakeRecord([AVar(9), AVar(10)]),
+                                  RReturn(AVar(11))
+                                )
+                              },
+                              {
+                                tag = IntTag(0),
+                                ctorName = Some("False"),
+                                uniqueId = Some("std:False"),
+                                binders = [],
+                                body = RJump(1, [AVar(2), AVar(10)])
+                              }
+                            ],
+                            None
+                          ),
+                          RJump(1, [AVar(8), AVar(6)])
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let tailTarget: RcFn = {
+            id = "tailBoxed",
+            name = Some("tailBoxed"),
+            params = [f64Param(0, "d"), mkIntParam(1, "x")],
+            retType = TyUnknown,
+            body = RLet(
+              mkIntParam(2, "bd"),
+              RBox(TyScalar(SFloat64), AVar(0)),
+              RReturn(AVar(2))
+            )
+          } in
+          let caller: RcFn = {
+            id = "caller",
+            name = Some("caller"),
+            params = [mkIntParam(0, "boxedOuter"), mkIntParam(1, "boxedVec")],
+            retType = TyUnknown,
+            body = RLet(
+              outerParam(2, "uo"),
+              RUnbox(TyUnboxedStruct("rec:Outer"), AVar(0)),
+              RLet(
+                vecParam(3, "uv"),
+                RUnbox(TySimd(Simd4f32), AVar(1)),
+                RLet(
+                  innerParam(4, "r"),
+                  RCallDirect(
+                    "leaf",
+                    [AVar(2), AVar(3), ALit(LitFloatBits(4611686018427387904))]
+                  ),
+                  RLet(
+                    f64Param(5, "rx"),
+                    RProj(AVar(4), 0, Some("x")),
+                    RTailCallDirect("tailBoxed", [AVar(5), AVar(0)])
+                  )
+                )
+              )
+            )
+          } in
+          let prog: CirRcProgram = {
+            layouts = [outerLayout, innerLayout],
+            oracles = Nil,
+            ffi = Nil,
+            globals = Nil,
+            fns = [unboxedLeaf, tailTarget, caller],
+            entry = None,
+            entryKind = None
+          } in
+          let singleOut = emitCProgram(prog) in
+          let splitFiles = emitCProgramSplit(prog, 2) in
+          let progH = findEmitFile(splitFiles, "prog.h") in
+          expectAll([
+            // Inner struct is emitted before Outer despite reversed layouts order
+            expectContains(
+              singleOut,
+              "typedef struct {\n  double f0;\n  uint64_t f1;\n} ctm_rec_0_t;"
+            ),
+            expectContains(
+              singleOut,
+              "typedef struct {\n  ctm_rec_0_t f0;\n  bool f1;\n} ctm_rec_1_t;"
+            ),
+            expectContains(progH, "} ctm_rec_0_t;"),
+            expectContains(progH, "} ctm_rec_1_t;"),
+            expectContains(progH, "ctm_box_rec_0(ctm_rec_0_t r)"),
+            expectContains(progH, "ctm_unbox_rec_1(ctm_val_t v)"),
+            expectContains(
+              progH,
+              "extern ctm_rec_0_t ctm_fn_0(ctm_rec_1_t v_0, ctm_v4f32_t v_1, double v_2);"
+            ),
+            // No boxed float literal pool entry for unboxed LitFloatBits
+            expectNotContains(singleOut, "ctm_lit_flt_"),
+            expectContains(
+              singleOut,
+              "ctm_f64_from_bits(UINT64_C(0x3ff0000000000000))"
+            ),
+            // Inline unboxed scalar/SIMD ops, struct construction, and projection
+            expectContains(singleOut, "v_3 = v_0.f0;"),
+            expectContains(singleOut, "v_7 = ctm_u_vec4f32Fma(v_1, v_1, v_1);"),
+            expectContains(
+              singleOut,
+              "v_8 = ctm_u_addFloat(v_5, ctm_f64_from_bits("
+            ),
+            expectContains(
+              singleOut,
+              "v_11 = (ctm_rec_0_t){ .f0 = v_9, .f1 = v_10 };"
+            ),
+            // Unboxed TyBool case (no ctm_bool_val)
+            expectContains(singleOut, "if (v_4) {"),
+            expectNotContains(singleOut, "ctm_bool_val(v_4)"),
+            // Typed parallel RJump temps (not ctm_val_t _ja[N])
+            expectContains(singleOut, "double _ja_0 = v_8;"),
+            expectContains(singleOut, "uint64_t _ja_1 = v_6;"),
+            expectContains(singleOut, "v_9 = _ja_0;"),
+            expectContains(singleOut, "v_10 = _ja_1;"),
+            // No ctm_resolve on unboxed-return direct call
+            expectContains(
+              singleOut,
+              "v_4 = ctm_fn_0(v_2, v_3, ctm_f64_from_bits(UINT64_C(0x4000000000000000)));"
+            ),
+            expectNotContains(singleOut, "ctm_resolve(ctm_fn_0("),
+            // Apply shim unboxes, calls ctm_dec on owned boxed args, and boxes return
+            expectContains(
+              singleOut,
+              "ctm_rec_1_t _ua_0 = ctm_unbox_rec_1(argv[0]);\n  ctm_dec(argv[0]);"
+            ),
+            expectContains(
+              singleOut,
+              "ctm_v4f32_t _ua_1 = ctm_unbox_v4f32(argv[1]);\n  ctm_dec(argv[1]);"
+            ),
+            expectContains(
+              singleOut,
+              "double _ua_2 = ctm_unbox_f64(argv[2]);\n  ctm_dec(argv[2]);"
+            ),
+            expectContains(
+              singleOut,
+              "ctm_rec_0_t _ur = ctm_fn_0(_ua_0, _ua_1, _ua_2);\n  return ctm_box_rec_0(_ur);"
+            ),
+            // Tail call bounce path boxes unboxed args for ctm_fn_N_apply
+            expectContains(
+              singleOut,
+              "ctm_val_t _ta[2] = { ctm_box_f64(v_5), v_0 };"
+            ),
+            // Box / unbox emission and single-file unused struct helper refs
+            expectContains(singleOut, "v_2 = ctm_box_f64(v_0);"),
+            expectContains(singleOut, "v_2 = ctm_unbox_rec_1(v_0);"),
+            expectContains(singleOut, "v_3 = ctm_unbox_v4f32(v_1);"),
+            expectContains(singleOut, "(void)ctm_box_rec_0;"),
+            expectContains(singleOut, "(void)ctm_unbox_rec_0;"),
+            expectContains(singleOut, "(void)ctm_box_rec_1;"),
+            expectContains(singleOut, "(void)ctm_unbox_rec_1;"),
+            expectTrue(isPureAsciiOutput(singleOut)),
+            expectTrue(allFilesAscii(splitFiles))
+          ])
+      ),
+      test(
+        "full pipeline with propagateTypes and unboxProgram emits unboxed float loop cleanly",
+        () =>
+          let erasedSrc = wrapErased(
+            "\"main\"",
+            ":zero",
+            "(:oracle \"std:addFloat\" 2 :pure)",
+            "",
+            "(:def \"add2\" (:mult :default) (:sig-hint (:params (:param \"a\" :default :float64) (:param \"b\" :default :float64)) (:result :float64)) (:lam \"add2\" (\"a\" \"b\") nil nil (:app (:global \"std:addFloat\") ((:var 1) (:var 0))))) (:def \"main\" (:mult :default) (:sig-hint (:params) (:result :float64)) (:lam \"main\" () nil nil (:app (:global \"add2\") ((:literal :float (:float-val 4607182418800017408)) (:literal :float (:float-val 4611686018427387904))))))"
+          ) in
+          let res = match (decodeErasedSource(erasedSrc)) {
+            @Err(e) => Err("decode: " + show(e)),
+            @Ok(ep) =>
+              match (lowerProgram(ep)) {
+                @Err(e) => Err("lower: " + show(e)),
+                @Ok(cir) =>
+                  let unboxed = unboxProgram(
+                    propagateTypes(optimizeTailRec(cir))
+                  ) in
+                  let rc = lowerToCirRc(unboxed) in
+                  match (validateCirRc(rc)) {
+                    @Err(errs) => Err("validate: " + show(errs)),
+                    @Ok(_) => Ok(emitCProgram(rc))
+                  }
+              }
+          } in
+          match (res) {
+            @Ok(cSrc) =>
+              expectAll([
+                expectContains(
+                  cSrc,
+                  "static double ctm_fn_0(double v_0, double v_1)"
+                ),
+                expectContains(cSrc, "ctm_u_addFloat(v_0, v_1)"),
+                expectContains(cSrc, "ctm_box_f64("),
+                expectNotContains(cSrc, "ctm_resolve(ctm_fn_0("),
+                expectTrue(isPureAsciiOutput(cSrc))
+              ]),
+            @Err(msg) => expectEq(msg, "ok")
+          }
       )
     ]
   )

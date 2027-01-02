@@ -2463,6 +2463,172 @@ static void test_par_await_wakeup_under_busy_workers(void) {
   assert(live_after == live_before);
 }
 
+static void test_unboxed_scalar_and_simd(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* Bit-exact float literal helpers preserve -0.0, Inf, and NaN payloads */
+  uint64_t neg0_f64_bits = UINT64_C(0x8000000000000000);
+  double neg0_f64 = ctm_f64_from_bits(neg0_f64_bits);
+  assert(neg0_f64 == 0.0 && signbit(neg0_f64));
+  uint64_t nan_f64_bits = UINT64_C(0x7ff8000000001234);
+  double nan_f64 = ctm_f64_from_bits(nan_f64_bits);
+  assert(isnan(nan_f64));
+  uint64_t rt_f64_bits = 0ULL;
+  memcpy(&rt_f64_bits, &nan_f64, sizeof(rt_f64_bits));
+  assert(rt_f64_bits == nan_f64_bits);
+
+  uint32_t neg0_f32_bits = 0x80000000U;
+  float neg0_f32 = ctm_f32_from_bits(neg0_f32_bits);
+  assert(neg0_f32 == 0.0f && signbit(neg0_f32));
+  uint32_t nan_f32_bits = 0x7fc00123U;
+  float nan_f32 = ctm_f32_from_bits(nan_f32_bits);
+  assert(isnan(nan_f32));
+  uint32_t rt_f32_bits = 0U;
+  memcpy(&rt_f32_bits, &nan_f32, sizeof(rt_f32_bits));
+  assert(rt_f32_bits == nan_f32_bits);
+
+  /* Box/unbox round-trips for scalars, bool, char, masks */
+  assert(ctm_unbox_bool(ctm_box_bool(true)) == true);
+  assert(ctm_unbox_bool(ctm_box_bool(false)) == false);
+  assert(ctm_unbox_char(ctm_box_char(0x1F600U)) == 0x1F600U);
+  assert(ctm_unbox_i8(ctm_box_i8(INT8_MIN)) == INT8_MIN);
+  assert(ctm_unbox_i16(ctm_box_i16(INT16_MIN)) == INT16_MIN);
+  assert(ctm_unbox_i32(ctm_box_i32(INT32_MIN)) == INT32_MIN);
+  assert(ctm_unbox_u8(ctm_box_u8(UINT8_MAX)) == UINT8_MAX);
+  assert(ctm_unbox_u16(ctm_box_u16(UINT16_MAX)) == UINT16_MAX);
+  assert(ctm_unbox_u32(ctm_box_u32(UINT32_MAX)) == UINT32_MAX);
+
+  ctm_val_t bi64 = ctm_box_i64(INT64_MIN);
+  assert(ctm_unbox_i64(bi64) == INT64_MIN);
+  ctm_dec(bi64);
+  ctm_val_t bu64 = ctm_box_u64(UINT64_MAX);
+  assert(ctm_unbox_u64(bu64) == UINT64_MAX);
+  ctm_dec(bu64);
+  ctm_val_t bf32 = ctm_box_f32(-3.25f);
+  assert(ctm_unbox_f32(bf32) == -3.25f);
+  ctm_dec(bf32);
+  ctm_val_t bf64 = ctm_box_f64(neg0_f64);
+  double ubf64 = ctm_unbox_f64(bf64);
+  assert(ubf64 == 0.0 && signbit(ubf64));
+  ctm_dec(bf64);
+
+  assert(ctm_unbox_mask16(ctm_box_mask16(0xA55AU)) == 0xA55AU);
+  assert(ctm_unbox_mask4(ctm_box_mask4(0xDU)) == 0xDU);
+  assert(ctm_unbox_mask2(ctm_box_mask2(0x2U)) == 0x2U);
+
+  /* UB-free unboxed fixed-width scalar arithmetic and bit edges */
+  assert(ctm_u_addInt8(127, 1) == -128);
+  assert(ctm_u_negInt8(-128) == -128);
+  assert(ctm_u_divInt8(-128, -1) == -128);
+  assert(ctm_u_modInt8(-128, -1) == 0);
+  assert(ctm_u_mulUInt16(UINT16_MAX, UINT16_MAX) == 1U);
+  assert(ctm_u_mulInt16(INT16_MIN, -1) == INT16_MIN);
+  assert(ctm_u_addInt64(INT64_MAX, 1) == INT64_MIN);
+  assert(ctm_u_negInt64(INT64_MIN) == INT64_MIN);
+  assert(ctm_u_divInt64(INT64_MIN, -1) == INT64_MIN);
+  assert(ctm_u_modInt64(INT64_MIN, -1) == 0);
+  assert(ctm_u_shlInt64(1, 64U) == 0);
+  assert(ctm_u_shrInt64(-1, 64U) == 0);
+  assert(ctm_u_sarInt64(-1, 64U) == -1);
+  assert(ctm_u_sarInt64(123, 64U) == 0);
+  assert(ctm_u_rotlUInt64(UINT64_C(0x8000000000000001), 1U) == UINT64_C(3));
+  assert(ctm_u_rotrUInt64(UINT64_C(0x8000000000000001), 1U) == UINT64_C(0xC000000000000000));
+  assert(ctm_u_popcountUInt64(UINT64_MAX) == 64U);
+  assert(ctm_u_clzUInt64(0ULL) == 64U);
+  assert(ctm_u_ctzUInt64(0ULL) == 64U);
+  assert(ctm_u_charIsDigit('7') && !ctm_u_charIsDigit('a'));
+  assert(ctm_u_charIsAlpha('Z') && ctm_u_charIsSpace('\n'));
+  assert(ctm_u_charToUpper('g') == 'G' && ctm_u_charToLower('G') == 'g');
+
+  /* Float bit round-trip & rounding */
+  ctm_val_t fbits = ctm_u_floatToBits(neg0_f64);
+  double fback = ctm_u_bitsToFloat(fbits);
+  assert(fback == 0.0 && signbit(fback));
+  ctm_dec(fbits);
+  ctm_val_t flr = ctm_u_floatFloor(-1.5);
+  assert(ctm_small_int_val(flr) == -2);
+  ctm_dec(flr);
+
+  /* Unboxed Vec16u8 + Mask16 */
+  ctm_v16u8_t u8a = ctm_u_vec16u8Splat(0x0FU);
+  ctm_v16u8_t u8b = ctm_u_vec16u8WithLane(u8a, ctm_make_small_fin(5), 0xF0U);
+  assert(ctm_u_vec16u8LaneAt(u8b, ctm_make_small_fin(5)) == 0xF0U);
+  assert(ctm_u_vec16u8LaneAt(ctm_u_vec16u8BitXor(u8a, u8b), ctm_make_small_fin(5)) == 0xFFU);
+  uint16_t m16 = ctm_u_vec16u8CmpLt(u8a, u8b);
+  assert(m16 == (uint16_t)(1U << 5));
+  assert(ctm_u_mask16Any(m16) && !ctm_u_mask16All(m16));
+  assert(ctm_u_mask16ToBitmask(m16) == (1U << 5));
+  ctm_v16u8_t u8sel = ctm_u_vec16u8Select(m16, u8b, u8a);
+  assert(ctm_u_vec16u8LaneAt(u8sel, ctm_make_small_fin(5)) == 0xF0U);
+  ctm_val_t bv16 = ctm_box_v16u8(u8sel);
+  ctm_v16u8_t u8rt = ctm_unbox_v16u8(bv16);
+  assert(ctm_u_mask16All(ctm_u_vec16u8CmpEq(u8sel, u8rt)));
+  ctm_dec(bv16);
+
+  /* Unboxed Vec4f32 + Mask4 (including NaN / -0.0 min/max and FMA) */
+  ctm_v4f32_t f32a = ctm_u_vec4f32From4(1.0f, -0.0f, nan_f32, 4.0f);
+  ctm_v4f32_t f32b = ctm_u_vec4f32From4(2.0f, +0.0f, 3.0f, nan_f32);
+  ctm_v4f32_t f32min = ctm_u_vec4f32Min(f32a, f32b);
+  ctm_v4f32_t f32max = ctm_u_vec4f32Max(f32a, f32b);
+  assert(ctm_u_vec4f32LaneAt(f32min, ctm_make_small_fin(0)) == 1.0f);
+  assert(signbit(ctm_u_vec4f32LaneAt(f32min, ctm_make_small_fin(1))));
+  assert(ctm_u_vec4f32LaneAt(f32min, ctm_make_small_fin(2)) == 3.0f);
+  assert(ctm_u_vec4f32LaneAt(f32min, ctm_make_small_fin(3)) == 4.0f);
+  assert(!signbit(ctm_u_vec4f32LaneAt(f32max, ctm_make_small_fin(1))));
+  assert(ctm_u_vec4f32LaneAt(f32max, ctm_make_small_fin(2)) == 3.0f);
+  ctm_v4f32_t f32fma = ctm_u_vec4f32Fma(
+      ctm_u_vec4f32From4(1.0f, 2.0f, 3.0f, 4.0f),
+      ctm_u_vec4f32From4(5.0f, 6.0f, 7.0f, 8.0f),
+      ctm_u_vec4f32Splat(1.0f));
+  assert(ctm_u_vec4f32ReduceAdd(f32fma) == 74.0f);
+  uint8_t m4 = ctm_u_vec4f32CmpLt(ctm_u_vec4f32From4(1.0f, 5.0f, 3.0f, 9.0f),
+                                  ctm_u_vec4f32From4(2.0f, 4.0f, 3.0f, 10.0f));
+  assert(m4 == 0x9U && ctm_u_mask4ToBitmask(m4) == 9U);
+  ctm_val_t bv4f = ctm_box_v4f32(f32fma);
+  assert(ctm_u_vec4f32ReduceAdd(ctm_unbox_v4f32(bv4f)) == 74.0f);
+  ctm_dec(bv4f);
+
+  /* Unboxed Vec2f64 + Mask2 */
+  ctm_v2f64_t f64a = ctm_u_vec2f64From2(-0.0, nan_f64);
+  ctm_v2f64_t f64b = ctm_u_vec2f64From2(+0.0, 9.0);
+  ctm_v2f64_t f64min = ctm_u_vec2f64Min(f64a, f64b);
+  assert(signbit(ctm_u_vec2f64LaneAt(f64min, ctm_make_small_fin(0))));
+  assert(ctm_u_vec2f64LaneAt(f64min, ctm_make_small_fin(1)) == 9.0);
+  ctm_v2f64_t f64fma = ctm_u_vec2f64Fma(
+      ctm_u_vec2f64From2(2.0, 3.0),
+      ctm_u_vec2f64From2(4.0, 5.0),
+      ctm_u_vec2f64From2(1.0, 2.0));
+  assert(ctm_u_vec2f64ReduceAdd(f64fma) == 26.0);
+  ctm_val_t bv2d = ctm_box_v2f64(f64fma);
+  assert(ctm_u_vec2f64ReduceAdd(ctm_unbox_v2f64(bv2d)) == 26.0);
+  ctm_dec(bv2d);
+
+  /* Unboxed Vec4i32 (wrapping UB-free) & Vec4u32 */
+  ctm_v4i32_t i32a = ctm_u_vec4i32From4(INT32_MAX, INT32_MIN, -1, 10);
+  ctm_v4i32_t i32b = ctm_u_vec4i32From4(1, -1, INT32_MIN, 20);
+  ctm_v4i32_t i32sum = ctm_u_vec4i32Add(i32a, i32b);
+  assert(ctm_u_vec4i32LaneAt(i32sum, ctm_make_small_fin(0)) == INT32_MIN);
+  assert(ctm_u_vec4i32LaneAt(i32sum, ctm_make_small_fin(3)) == 30);
+  ctm_v4i32_t i32prod = ctm_u_vec4i32Mul(i32a, i32b);
+  assert(ctm_u_vec4i32LaneAt(i32prod, ctm_make_small_fin(1)) == INT32_MIN);
+  assert(ctm_u_vec4i32ReduceAdd(ctm_u_vec4i32From4(INT32_MAX, 1, 0, 0)) == INT32_MIN);
+  ctm_val_t bv4i = ctm_box_v4i32(i32sum);
+  assert(ctm_u_mask4All(ctm_u_vec4i32CmpEq(i32sum, ctm_unbox_v4i32(bv4i))));
+  ctm_dec(bv4i);
+
+  ctm_v4u32_t u32a = ctm_u_vec4u32From4(UINT32_MAX, 10U, 20U, 30U);
+  ctm_v4u32_t u32b = ctm_u_vec4u32From4(2U, 5U, 10U, 15U);
+  ctm_v4u32_t u32sum = ctm_u_vec4u32Add(u32a, u32b);
+  assert(ctm_u_vec4u32LaneAt(u32sum, ctm_make_small_fin(0)) == 1U);
+  assert(ctm_u_vec4u32ReduceAdd(u32sum) == 91U);
+  ctm_val_t bv4u = ctm_box_v4u32(u32sum);
+  assert(ctm_u_mask4All(ctm_u_vec4u32CmpEq(u32sum, ctm_unbox_v4u32(bv4u))));
+  ctm_dec(bv4u);
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -2476,6 +2642,7 @@ int main(void) {
   test_arrays();
   test_mut_arrays();
   test_simd();
+  test_unboxed_scalar_and_simd();
   test_io_and_release();
   test_inline_hot_path_parity();
   test_concurrency_and_mt_core();

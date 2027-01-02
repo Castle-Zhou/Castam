@@ -939,3 +939,95 @@ ctm_val_t ctm_op_vec4u32ReduceAdd(ctm_val_t v) {
   uint32_t s23 = sv->u.u32[2] + sv->u.u32[3];
   return ctm_make_small_int((int64_t)(uint64_t)(s01 + s23));
 }
+
+/* Unboxed SIMD box/unbox and array load helpers */
+
+uint32_t ctm_simd_lane_index_slow(ctm_val_t idx_val, uint32_t width, const char* op) {
+  return ctm_lane_index(idx_val, width, op);
+}
+
+ctm_val_t ctm_box_v16u8(ctm_v16u8_t v) {
+  ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_16U8);
+  memcpy(out->u.u8, &v, 16);
+  return ctm_from_ptr(out);
+}
+
+ctm_v16u8_t ctm_unbox_v16u8(ctm_val_t v) {
+  const ctm_simd_t* sv = ctm_as_simd(v, CTM_SIMD_16U8, "unbox-vec16u8");
+  ctm_v16u8_t out;
+  memcpy(&out, sv->u.u8, 16);
+  return out;
+}
+
+ctm_val_t ctm_box_v4f32(ctm_v4f32_t v) {
+  ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_4F32);
+  memcpy(out->u.f32, &v, 16);
+  return ctm_from_ptr(out);
+}
+
+ctm_v4f32_t ctm_unbox_v4f32(ctm_val_t v) {
+  const ctm_simd_t* sv = ctm_as_simd(v, CTM_SIMD_4F32, "unbox-vec4f32");
+  ctm_v4f32_t out;
+  memcpy(&out, sv->u.f32, 16);
+  return out;
+}
+
+ctm_val_t ctm_box_v2f64(ctm_v2f64_t v) {
+  ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_2F64);
+  memcpy(out->u.f64, &v, 16);
+  return ctm_from_ptr(out);
+}
+
+ctm_v2f64_t ctm_unbox_v2f64(ctm_val_t v) {
+  const ctm_simd_t* sv = ctm_as_simd(v, CTM_SIMD_2F64, "unbox-vec2f64");
+  ctm_v2f64_t out;
+  memcpy(&out, sv->u.f64, 16);
+  return out;
+}
+
+ctm_val_t ctm_box_v4i32(ctm_v4i32_t v) {
+  ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_4I32);
+  memcpy(out->u.i32, &v, 16);
+  return ctm_from_ptr(out);
+}
+
+ctm_v4i32_t ctm_unbox_v4i32(ctm_val_t v) {
+  const ctm_simd_t* sv = ctm_as_simd(v, CTM_SIMD_4I32, "unbox-vec4i32");
+  ctm_v4i32_t out;
+  memcpy(&out, sv->u.i32, 16);
+  return out;
+}
+
+ctm_val_t ctm_box_v4u32(ctm_v4u32_t v) {
+  ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_4U32);
+  memcpy(out->u.u32, &v, 16);
+  return ctm_from_ptr(out);
+}
+
+ctm_v4u32_t ctm_unbox_v4u32(ctm_val_t v) {
+  const ctm_simd_t* sv = ctm_as_simd(v, CTM_SIMD_4U32, "unbox-vec4u32");
+  ctm_v4u32_t out;
+  memcpy(&out, sv->u.u32, 16);
+  return out;
+}
+
+ctm_v16u8_t ctm_u_vec16u8FromArray(ctm_val_t arr_val) {
+  if (!ctm_is_ptr(arr_val)) {
+    ctm_trap("expected Array in std:vec16u8FromArray");
+  }
+  ctm_obj_t* obj = ctm_as_ptr(arr_val);
+  if (obj->kind != CTM_OBJ_ARRAY) {
+    ctm_trap("expected Array in std:vec16u8FromArray");
+  }
+  if (obj->size != 16U) {
+    ctm_trap("vec16u8FromArray requires Array of length 16");
+  }
+  const ctm_array_t* arr = (const ctm_array_t*)obj;
+  uint8_t buf[16];
+  for (uint32_t i = 0; i < 16U; i++) {
+    buf[i] = ctm_unbox_u8(arr->elems[i]);
+  }
+  ctm_v16u8_t out;
+  memcpy(&out, buf, 16);
+  return out;
+}
