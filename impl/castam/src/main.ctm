@@ -2,7 +2,15 @@ Cli = import("std:cli")
 Strings = import("std:string")
 import("utils/sexpr")
 import impl "utils/sexpr"
-@{ EntryKind } = import("erased/ast")
+@{ showDiag } = import("frontend/span")
+@{ dirOfFile } = import("frontend/module")
+@{
+  initDriverContext,
+  checkTargetWithCtx,
+  compileTargetToErasedWithCtx,
+  exportTargetErasedWithCtx
+} = import("driver")
+@{ EntryKind, ErasedProgram } = import("erased/ast")
 @{ decodeErasedSource } = import("erased/decode")
 import impl "erased/decode"
 @{ CirProgram } = import("cir/ast")
@@ -30,39 +38,77 @@ import impl "rc/validate"
 } = import("rc/eval")
 import impl "rc/eval"
 
+TargetOpts = { moduleOpt: Maybe(String), entryOpt: Maybe(String) }
+
 Cmd = choice {
-  Eval(path: String, childArgs: List(String)),
-  DumpCir(path: String),
-  EmitCl(path: String, out: Maybe(String)),
-  EmitC(path: String, out: Maybe(String), report: Maybe(String)),
-  DumpRc(path: String),
-  EvalRc(path: String, stats: Bool, childArgs: List(String))
+  Check(path: String, moduleOpt: Maybe(String)),
+  ExportErased(path: String, opts: TargetOpts, out: Maybe(String)),
+  Eval(path: String, opts: TargetOpts, childArgs: List(String)),
+  DumpCir(path: String, opts: TargetOpts),
+  EmitCl(path: String, opts: TargetOpts, out: Maybe(String)),
+  EmitC(
+    path: String,
+    opts: TargetOpts,
+    out: Maybe(String),
+    report: Maybe(String)
+  ),
+  DumpRc(path: String, opts: TargetOpts),
+  EvalRc(path: String, opts: TargetOpts, stats: Bool, childArgs: List(String))
 }
 
-evalParser: Cli.Parser(Cmd) = Cli.map2(
-  Cli.arg("path", "Path to erased S-expression file"),
+targetOptsParser: Cli.Parser(TargetOpts) = Cli.map2(
+  Cli.optString("module", None, "NAME", "Module to compile"),
+  Cli.optString("entry", None, "NAME", "Entry definition name"),
+  (moduleOpt, entryOpt) => { moduleOpt = moduleOpt, entryOpt = entryOpt }
+)
+
+checkParser: Cli.Parser(Cmd) = Cli.map2(
+  Cli.withDefault(
+    Cli.optArg("path", "Path to .ctm file or project directory"),
+    "."
+  ),
+  Cli.optString("module", None, "NAME", "Module to check"),
+  (path, moduleOpt) => Check(path, moduleOpt)
+)
+
+exportErasedParser: Cli.Parser(Cmd) = Cli.map3(
+  Cli.withDefault(
+    Cli.optArg("path", "Path to .ctm file or project directory"),
+    "."
+  ),
+  targetOptsParser,
+  Cli.optString("out", Some('o'), "FILE", "Write erased S-expression to file"),
+  (path, opts, out) => ExportErased(path, opts, out)
+)
+
+evalParser: Cli.Parser(Cmd) = Cli.map3(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
   Cli.rest("args", "Arguments forwarded to the program"),
-  (path, childArgs) => Eval(path, childArgs)
+  (path, opts, childArgs) => Eval(path, opts, childArgs)
 )
 
-dumpCirParser: Cli.Parser(Cmd) = Cli.map(
-  Cli.arg("path", "Path to erased S-expression file"),
-  path => DumpCir(path)
+dumpCirParser: Cli.Parser(Cmd) = Cli.map2(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
+  (path, opts) => DumpCir(path, opts)
 )
 
-emitClParser: Cli.Parser(Cmd) = Cli.map2(
-  Cli.arg("path", "Path to .sexp file"),
+emitClParser: Cli.Parser(Cmd) = Cli.map3(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
   Cli.optString(
     "out",
     Some('o'),
     "FILE",
     "Write generated Common Lisp to file"
   ),
-  (path, out) => EmitCl(path, out)
+  (path, opts, out) => EmitCl(path, opts, out)
 )
 
-emitCParser: Cli.Parser(Cmd) = Cli.map3(
-  Cli.arg("path", "Path to .sexp file"),
+emitCParser: Cli.Parser(Cmd) = Cli.map4(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
   Cli.optString("out", Some('o'), "FILE", "Write generated C11 source to file"),
   Cli.optString(
     "report",
@@ -70,33 +116,46 @@ emitCParser: Cli.Parser(Cmd) = Cli.map3(
     "KINDS",
     "Print layout/alloc report to stderr (layout,alloc)"
   ),
-  (path, out, report) => EmitC(path, out, report)
+  (path, opts, out, report) => EmitC(path, opts, out, report)
 )
 
-dumpRcParser: Cli.Parser(Cmd) = Cli.map(
-  Cli.arg("path", "Path to erased S-expression file"),
-  path => DumpRc(path)
+dumpRcParser: Cli.Parser(Cmd) = Cli.map2(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
+  (path, opts) => DumpRc(path, opts)
 )
 
-evalRcParser: Cli.Parser(Cmd) = Cli.map3(
-  Cli.arg("path", "Path to erased S-expression file"),
+evalRcParser: Cli.Parser(Cmd) = Cli.map4(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
   Cli.flag("stats", None, "Print RC statistics to stderr"),
   Cli.rest("args", "Arguments forwarded to the program"),
-  (path, stats, childArgs) => EvalRc(path, stats, childArgs)
+  (path, opts, stats, childArgs) => EvalRc(path, opts, stats, childArgs)
 )
 
 cliApp: Cli.App(Cmd) = Cli.subcommands(
-  "castam-cir",
-  "Castam CIR toolchain",
+  "castam",
+  "Castam compiler and CIR toolchain",
   [
+    Cli.subcommand("check", "Type-check a Castam file or project", checkParser),
+    Cli.subcommand(
+      "export-erased",
+      "Export an erased S-expression program",
+      exportErasedParser
+    ),
+    Cli.subcommand(
+      "run",
+      "Type-check and evaluate a Castam program or erased S-expression",
+      evalParser
+    ),
     Cli.subcommand(
       "eval",
-      "Evaluate an erased S-expression program",
+      "Evaluate a Castam program or erased S-expression",
       evalParser
     ),
     Cli.subcommand(
       "dump-cir",
-      "Lower and print CIR for an erased S-expression program",
+      "Lower and print CIR for a Castam program or erased S-expression",
       dumpCirParser
     ),
     Cli.subcommand(
@@ -111,21 +170,66 @@ cliApp: Cli.App(Cmd) = Cli.subcommands(
     ),
     Cli.subcommand(
       "dump-rc",
-      "Lower and print CIR-RC for an erased S-expression program",
+      "Lower and print CIR-RC for a Castam program or erased S-expression",
       dumpRcParser
     ),
     Cli.subcommand(
       "eval-rc",
-      "Evaluate an erased S-expression program with RC verification",
+      "Evaluate a Castam program or erased S-expression with RC verification",
       evalRcParser
     )
   ]
 )
 
-compileCir: String -> Result(CirProgram, String)
-compileCir = source =>
-  let @Ok(erased) = decodeErasedSource(source)
-    else! @Err(e) => Err("decode error: " + show(e)) in
+startDirForTarget: String -> String
+startDirForTarget = targetPath =>
+  if Strings.endsWith(targetPath, ".ctm") then
+    dirOfFile(targetPath)
+  else
+    targetPath
+
+loadErasedProgramFromInput: (String, TargetOpts, Bool, affine IO) -> {
+  result: Result(ErasedProgram, String),
+  io: affine IO
+}
+loadErasedProgramFromInput = (path, opts, requireRunnable, io) =>
+  if Strings.endsWith(path, ".sexp") then
+    let readRes = os.readFile(path, io) in
+    match (readRes.result) {
+      @Err(ioErr) => {
+        result = Err("read error: " + show(ioErr)),
+        io = readRes.io
+      },
+      @Ok(source) =>
+        match (decodeErasedSource(source)) {
+          @Err(e) => {
+            result = Err("decode error: " + show(e)),
+            io = readRes.io
+          },
+          @Ok(erased) => { result = Ok(erased), io = readRes.io }
+        }
+    }
+  else
+    let ctxRes = initDriverContext(startDirForTarget(path), io) in
+    match (ctxRes.result) {
+      @Err(diag) => { result = Err(showDiag(diag)), io = ctxRes.io },
+      @Ok(driverCtx) =>
+        let compRes = compileTargetToErasedWithCtx(
+          driverCtx,
+          path,
+          opts.moduleOpt,
+          opts.entryOpt,
+          requireRunnable,
+          ctxRes.io
+        ) in
+        match (compRes.result) {
+          @Err(diag) => { result = Err(showDiag(diag)), io = compRes.io },
+          @Ok(erased) => { result = Ok(erased), io = compRes.io }
+        }
+    }
+
+compileCirFromErased: ErasedProgram -> Result(CirProgram, String)
+compileCirFromErased = erased =>
   let @Ok(cir0) = lowerProgram(erased)
     else! @Err(e) => Err("lower error: " + show(e)) in
   let cir = optimizeTailRec(cir0) in
@@ -134,9 +238,9 @@ compileCir = source =>
       Err("validate error: " + Strings.join(map(errs, show), "; ")) in
   Ok(cir)
 
-compileCirRc: String -> Result(CirRcProgram, String)
-compileCirRc = source =>
-  let @Ok(cir) = compileCir(source) else! @Err(msg) => Err(msg) in
+compileCirRcFromErased: ErasedProgram -> Result(CirRcProgram, String)
+compileCirRcFromErased = erased =>
+  let @Ok(cir) = compileCirFromErased(erased) else! @Err(msg) => Err(msg) in
   let cirRc = lowerToCirRc(cir) in
   let @Ok(_) = validateCirRc(cirRc)
     else! @Err(errs) =>
@@ -156,20 +260,91 @@ maybePrintStats = (showStats, stats, io) =>
   else
     io
 
-runEvalCmd: (affine OSWorld(Running), String, List(String), affine IO) ->
+writeOrPrintOutput: (
+  affine OSWorld(Running),
+  String,
+  Maybe(String),
+  affine IO
+) -> affine OSWorld(Done)
+writeOrPrintOutput = (world, text, out, io) =>
+  match (out) {
+    @Some(outPath) =>
+      let wRes = os.writeFile(outPath, text, io) in
+      match (wRes.result) {
+        @Err(ioErr) => failWith(world, "write error: " + show(ioErr), wRes.io),
+        @Ok(_) => os.exit(world, wRes.io)
+      },
+    @None =>
+      let pRes = os.print(text, io) in
+      os.exit(world, pRes.io)
+  }
+
+runCheckCmd: (affine OSWorld(Running), String, Maybe(String), affine IO) ->
   affine OSWorld(Done)
-runEvalCmd = (world, path, childArgs, io) =>
-  let readRes = os.readFile(path, io) in
-  match (readRes.result) {
-    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
-    @Ok(source) =>
-      match (compileCir(source)) {
-        @Err(msg) => failWith(world, msg, readRes.io),
+runCheckCmd = (world, path, moduleOpt, io) =>
+  let ctxRes = initDriverContext(startDirForTarget(path), io) in
+  match (ctxRes.result) {
+    @Err(diag) => failWith(world, showDiag(diag), ctxRes.io),
+    @Ok(driverCtx) =>
+      let chkRes = checkTargetWithCtx(
+        driverCtx,
+        path,
+        moduleOpt,
+        None,
+        ctxRes.io
+      ) in
+      match (chkRes.result) {
+        @Err(diag) => failWith(world, showDiag(diag), chkRes.io),
+        @Ok(_) =>
+          let r = os.println("ok", chkRes.io) in
+          os.exit(world, r.io)
+      }
+  }
+
+runExportErasedCmd: (
+  affine OSWorld(Running),
+  String,
+  TargetOpts,
+  Maybe(String),
+  affine IO
+) -> affine OSWorld(Done)
+runExportErasedCmd = (world, path, opts, out, io) =>
+  let ctxRes = initDriverContext(startDirForTarget(path), io) in
+  match (ctxRes.result) {
+    @Err(diag) => failWith(world, showDiag(diag), ctxRes.io),
+    @Ok(driverCtx) =>
+      let expRes = exportTargetErasedWithCtx(
+        driverCtx,
+        path,
+        opts.moduleOpt,
+        opts.entryOpt,
+        ctxRes.io
+      ) in
+      match (expRes.result) {
+        @Err(diag) => failWith(world, showDiag(diag), expRes.io),
+        @Ok(sexpText) => writeOrPrintOutput(world, sexpText, out, expRes.io)
+      }
+  }
+
+runEvalCmd: (
+  affine OSWorld(Running),
+  String,
+  TargetOpts,
+  List(String),
+  affine IO
+) -> affine OSWorld(Done)
+runEvalCmd = (world, path, opts, childArgs, io) =>
+  let loadRes = loadErasedProgramFromInput(path, opts, True, io) in
+  match (loadRes.result) {
+    @Err(msg) => failWith(world, msg, loadRes.io),
+    @Ok(erased) =>
+      match (compileCirFromErased(erased)) {
+        @Err(msg) => failWith(world, msg, loadRes.io),
         @Ok(cir) =>
           let @MkRealEvalResult(outcome, exitCode, io2) = evalProgramReal(
             cir,
             childArgs,
-            readRes.io
+            loadRes.io
           ) in
           match (outcome) {
             @Err(evalErr) =>
@@ -193,44 +368,38 @@ runEvalCmd = (world, path, childArgs, io) =>
       }
   }
 
-runDumpCirCmd: (affine OSWorld(Running), String, affine IO) ->
+runDumpCirCmd: (affine OSWorld(Running), String, TargetOpts, affine IO) ->
   affine OSWorld(Done)
-runDumpCirCmd = (world, path, io) =>
-  let readRes = os.readFile(path, io) in
-  match (readRes.result) {
-    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
-    @Ok(source) =>
-      match (compileCir(source)) {
-        @Err(msg) => failWith(world, msg, readRes.io),
+runDumpCirCmd = (world, path, opts, io) =>
+  let loadRes = loadErasedProgramFromInput(path, opts, False, io) in
+  match (loadRes.result) {
+    @Err(msg) => failWith(world, msg, loadRes.io),
+    @Ok(erased) =>
+      match (compileCirFromErased(erased)) {
+        @Err(msg) => failWith(world, msg, loadRes.io),
         @Ok(cir) =>
-          let r = os.println(show(toSexpr(cir)), readRes.io) in
+          let r = os.println(show(toSexpr(cir)), loadRes.io) in
           os.exit(world, r.io)
       }
   }
 
-runEmitClCmd: (affine OSWorld(Running), String, Maybe(String), affine IO) ->
-  affine OSWorld(Done)
-runEmitClCmd = (world, path, out, io) =>
-  let readRes = os.readFile(path, io) in
-  match (readRes.result) {
-    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
-    @Ok(source) =>
-      match (compileCir(source)) {
-        @Err(msg) => failWith(world, msg, readRes.io),
+runEmitClCmd: (
+  affine OSWorld(Running),
+  String,
+  TargetOpts,
+  Maybe(String),
+  affine IO
+) -> affine OSWorld(Done)
+runEmitClCmd = (world, path, opts, out, io) =>
+  let loadRes = loadErasedProgramFromInput(path, opts, True, io) in
+  match (loadRes.result) {
+    @Err(msg) => failWith(world, msg, loadRes.io),
+    @Ok(erased) =>
+      match (compileCirFromErased(erased)) {
+        @Err(msg) => failWith(world, msg, loadRes.io),
         @Ok(cir) =>
           let clCode = emitClProgram(cir) in
-          match (out) {
-            @Some(outPath) =>
-              let wRes = os.writeFile(outPath, clCode, readRes.io) in
-              match (wRes.result) {
-                @Err(ioErr) =>
-                  failWith(world, "write error: " + show(ioErr), wRes.io),
-                @Ok(_) => os.exit(world, wRes.io)
-              },
-            @None =>
-              let pRes = os.print(clCode, readRes.io) in
-              os.exit(world, pRes.io)
-          }
+          writeOrPrintOutput(world, clCode, out, loadRes.io)
       }
   }
 
@@ -250,58 +419,49 @@ emitCOutput: (
 ) -> affine OSWorld(Done)
 emitCOutput = (world, cirRc, out, io) =>
   let cCode = emitCProgram(cirRc) in
-  match (out) {
-    @Some(outPath) =>
-      let wRes = os.writeFile(outPath, cCode, io) in
-      match (wRes.result) {
-        @Err(ioErr) => failWith(world, "write error: " + show(ioErr), wRes.io),
-        @Ok(_) => os.exit(world, wRes.io)
-      },
-    @None =>
-      let pRes = os.print(cCode, io) in
-      os.exit(world, pRes.io)
-  }
+  writeOrPrintOutput(world, cCode, out, io)
 
 runEmitCCmd: (
   affine OSWorld(Running),
   String,
+  TargetOpts,
   Maybe(String),
   Maybe(String),
   affine IO
 ) -> affine OSWorld(Done)
-runEmitCCmd = (world, path, out, report, io) =>
-  let readRes = os.readFile(path, io) in
-  match (readRes.result) {
-    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
-    @Ok(source) =>
-      match (compileCirRc(source)) {
-        @Err(msg) => failWith(world, msg, readRes.io),
+runEmitCCmd = (world, path, opts, out, report, io) =>
+  let loadRes = loadErasedProgramFromInput(path, opts, True, io) in
+  match (loadRes.result) {
+    @Err(msg) => failWith(world, msg, loadRes.io),
+    @Ok(erased) =>
+      match (compileCirRcFromErased(erased)) {
+        @Err(msg) => failWith(world, msg, loadRes.io),
         @Ok(cirRc) =>
           match (report) {
-            @None => emitCOutput(world, cirRc, out, readRes.io),
+            @None => emitCOutput(world, cirRc, out, loadRes.io),
             @Some(kinds) =>
               match (formatProgramReport(cirRc, kinds)) {
                 @Err(repErr) =>
-                  failWith(world, "report error: " + repErr, readRes.io),
+                  failWith(world, "report error: " + repErr, loadRes.io),
                 @Ok(repText) =>
-                  let io2 = maybePrintReport(repText, readRes.io) in
+                  let io2 = maybePrintReport(repText, loadRes.io) in
                   emitCOutput(world, cirRc, out, io2)
               }
           }
       }
   }
 
-runDumpRcCmd: (affine OSWorld(Running), String, affine IO) ->
+runDumpRcCmd: (affine OSWorld(Running), String, TargetOpts, affine IO) ->
   affine OSWorld(Done)
-runDumpRcCmd = (world, path, io) =>
-  let readRes = os.readFile(path, io) in
-  match (readRes.result) {
-    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
-    @Ok(source) =>
-      match (compileCirRc(source)) {
-        @Err(msg) => failWith(world, msg, readRes.io),
+runDumpRcCmd = (world, path, opts, io) =>
+  let loadRes = loadErasedProgramFromInput(path, opts, False, io) in
+  match (loadRes.result) {
+    @Err(msg) => failWith(world, msg, loadRes.io),
+    @Ok(erased) =>
+      match (compileCirRcFromErased(erased)) {
+        @Err(msg) => failWith(world, msg, loadRes.io),
         @Ok(cirRc) =>
-          let r = os.println(show(toSexpr(cirRc)), readRes.io) in
+          let r = os.println(show(toSexpr(cirRc)), loadRes.io) in
           os.exit(world, r.io)
       }
   }
@@ -309,22 +469,23 @@ runDumpRcCmd = (world, path, io) =>
 runEvalRcCmd: (
   affine OSWorld(Running),
   String,
+  TargetOpts,
   Bool,
   List(String),
   affine IO
 ) -> affine OSWorld(Done)
-runEvalRcCmd = (world, path, stats, childArgs, io) =>
-  let readRes = os.readFile(path, io) in
-  match (readRes.result) {
-    @Err(ioErr) => failWith(world, "read error: " + show(ioErr), readRes.io),
-    @Ok(source) =>
-      match (compileCirRc(source)) {
-        @Err(msg) => failWith(world, msg, readRes.io),
+runEvalRcCmd = (world, path, opts, stats, childArgs, io) =>
+  let loadRes = loadErasedProgramFromInput(path, opts, True, io) in
+  match (loadRes.result) {
+    @Err(msg) => failWith(world, msg, loadRes.io),
+    @Ok(erased) =>
+      match (compileCirRcFromErased(erased)) {
+        @Err(msg) => failWith(world, msg, loadRes.io),
         @Ok(cirRc) =>
           let @MkRealRcEvalResult(outcome, exitCode, io2) = evalProgramRcReal(
             cirRc,
             childArgs,
-            readRes.io
+            loadRes.io
           ) in
           match (outcome) {
             @Err(rcErr) => failWith(world, "rc error: " + show(rcErr), io2),
@@ -353,14 +514,19 @@ main: affine OSWorld(Ready) -> affine OSWorld(Done)
 main = w =>
   let @{ io, world, args } = os.start(w) in
   match (Cli.parse(cliApp, args)) {
-    @Parsed(@Eval(path, childArgs)) => runEvalCmd(world, path, childArgs, io),
-    @Parsed(@DumpCir(path)) => runDumpCirCmd(world, path, io),
-    @Parsed(@EmitCl(path, out)) => runEmitClCmd(world, path, out, io),
-    @Parsed(@EmitC(path, out, report)) =>
-      runEmitCCmd(world, path, out, report, io),
-    @Parsed(@DumpRc(path)) => runDumpRcCmd(world, path, io),
-    @Parsed(@EvalRc(path, stats, childArgs)) =>
-      runEvalRcCmd(world, path, stats, childArgs, io),
+    @Parsed(@Check(path, moduleOpt)) => runCheckCmd(world, path, moduleOpt, io),
+    @Parsed(@ExportErased(path, opts, out)) =>
+      runExportErasedCmd(world, path, opts, out, io),
+    @Parsed(@Eval(path, opts, childArgs)) =>
+      runEvalCmd(world, path, opts, childArgs, io),
+    @Parsed(@DumpCir(path, opts)) => runDumpCirCmd(world, path, opts, io),
+    @Parsed(@EmitCl(path, opts, out)) =>
+      runEmitClCmd(world, path, opts, out, io),
+    @Parsed(@EmitC(path, opts, out, report)) =>
+      runEmitCCmd(world, path, opts, out, report, io),
+    @Parsed(@DumpRc(path, opts)) => runDumpRcCmd(world, path, opts, io),
+    @Parsed(@EvalRc(path, opts, stats, childArgs)) =>
+      runEvalRcCmd(world, path, opts, stats, childArgs, io),
     @ShowHelp(text) =>
       let r = os.println(text, io) in
       os.exit(world, r.io),
