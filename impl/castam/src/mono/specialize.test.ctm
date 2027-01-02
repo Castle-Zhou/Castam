@@ -1399,6 +1399,297 @@ testNeverPromotesNonLambdaPolyToGlobalInit = () =>
     )
   ])
 
+testParamDictBuilderPurityAndArityGuard: () -> TestResult
+testParamDictBuilderPurityAndArityGuard = () =>
+  let cmpIntSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    boolTy
+  ) in
+  let ioEffectDef: CoreDef = {
+    ...mkDef(
+      "mod:ioEffect",
+      DefOracle,
+      mkPi([mkBinder("n", intTy, Default)], intTy),
+      None
+    ),
+    pureP = False
+  } in
+  // Pure parameterized dictionary builder: 2 params, pure LamGroup entry
+  let pureBuilder = mkDef(
+    "mod:$instancePureBox",
+    DefFunction,
+    mkPi(
+      [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+      AppGroup(Global("std:Eq", None), [Var(1, None)], None)
+    ),
+    Some(
+      LamGroup(
+        [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+        RecordValue(
+          [
+            mkEntry(
+              "eq",
+              LamGroup(
+                [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+                AppGroup(
+                  Projection(Var(2, None), "eq", None),
+                  [Var(1, None), Var(0, None)],
+                  None
+                ),
+                None
+              )
+            )
+          ],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  // Impure parameterized dictionary builder with pureP=True/totalP=True hardcoded
+  // (mirroring elaborate/interface.ctm): has an effectful tag field in RecordValue
+  let impureBuilder = mkDef(
+    "mod:$instanceImpureBox",
+    DefFunction,
+    mkPi(
+      [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+      RecordType(
+        [
+          makeKey("tag", intTy, Default, None),
+          makeKey("eq", cmpIntSig, Default, None)
+        ],
+        None
+      )
+    ),
+    Some(
+      LamGroup(
+        [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+        RecordValue(
+          [
+            mkEntry(
+              "tag",
+              AppGroup(Global("mod:ioEffect", None), [mkIntLit(1)], None)
+            ),
+            mkEntry(
+              "eq",
+              LamGroup(
+                [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+                AppGroup(
+                  Projection(Var(2, None), "eq", None),
+                  [Var(1, None), Var(0, None)],
+                  None
+                ),
+                None
+              )
+            )
+          ],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  // Consumer uses dictionary twice so substituting an impure builder would duplicate effects
+  let useTwiceSig = mkPi(
+    [mkTypeBinder("K"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    mkPi([mkBinder("x", Var(1, None), Default)], boolTy)
+  ) in
+  let useTwiceBody = LamGroup(
+    [mkTypeBinder("K"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    LamGroup(
+      [mkBinder("x", Var(1, None), Default)],
+      Let(
+        mkBinder("_b", boolTy, Default),
+        AppGroup(
+          Projection(Var(1, None), "eq", None),
+          [Var(0, None), Var(0, None)],
+          None
+        ),
+        AppGroup(
+          Projection(Var(2, None), "eq", None),
+          [Var(1, None), Var(1, None)],
+          None
+        ),
+        None
+      ),
+      None
+    ),
+    None
+  ) in
+  let usePureDef = mkDef(
+    "mod:usePure",
+    DefFunction,
+    useTwiceSig,
+    Some(useTwiceBody)
+  ) in
+  let useImpureDef = mkDef(
+    "mod:useImpure",
+    DefFunction,
+    useTwiceSig,
+    Some(useTwiceBody)
+  ) in
+  let useBadArityDef = mkDef(
+    "mod:useBadArity",
+    DefFunction,
+    useTwiceSig,
+    Some(useTwiceBody)
+  ) in
+  let pureDictArg = AppGroup(
+    Global("mod:$instancePureBox", None),
+    [intTy, Global("std:$instanceEqInt", None)],
+    None
+  ) in
+  let impureDictArg = AppGroup(
+    Global("mod:$instanceImpureBox", None),
+    [intTy, Global("std:$instanceEqInt", None)],
+    None
+  ) in
+  // Arity mismatch: passes 1 arg to 2-param builder
+  let badArityDictArg = AppGroup(
+    Global("mod:$instancePureBox", None),
+    [intTy],
+    None
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], boolTy),
+    Some(
+      LamGroup(
+        [],
+        Let(
+          mkBinder("_a", boolTy, Default),
+          AppGroup(
+            AppGroup(Global("mod:usePure", None), [intTy, pureDictArg], None),
+            [mkIntLit(1)],
+            None
+          ),
+          Let(
+            mkBinder("_b", boolTy, Default),
+            AppGroup(
+              AppGroup(
+                Global("mod:useImpure", None),
+                [intTy, impureDictArg],
+                None
+              ),
+              [mkIntLit(2)],
+              None
+            ),
+            AppGroup(
+              AppGroup(
+                Global("mod:useBadArity", None),
+                [intTy, badArityDictArg],
+                None
+              ),
+              [mkIntLit(3)],
+              None
+            ),
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let prog1 = specializeProgram(
+    devirtProgram(
+      mkCheckedProgram([
+        ioEffectDef,
+        pureBuilder,
+        impureBuilder,
+        usePureDef,
+        useImpureDef,
+        useBadArityDef,
+        mainDef
+      ])
+    ),
+    Some("mod:main")
+  ) in
+  let pureSpecOpt = findDefById(
+    prog1.runtimeDefinitions,
+    "mod:usePure$mono$1"
+  ) in
+  let impureSpecOpt = findDefById(
+    prog1.runtimeDefinitions,
+    "mod:useImpure$mono$1"
+  ) in
+  let badAritySpecOpt = findDefById(
+    prog1.runtimeDefinitions,
+    "mod:useBadArity$mono$1"
+  ) in
+  let piBinderCount: CoreTerm -> Int = term =>
+    match (term) {
+      @PiGroup(bs, _, _, _, _, _) => listLenInt<Binder>(bs),
+      _ => -1
+    } in
+  expectAll([
+    match (pureSpecOpt) {
+      @None => fail("missing mod:usePure$mono$1"),
+      @Some(pd) =>
+        expectAll([
+          assertEqInt(
+            piBinderCount(pd.signature),
+            1,
+            "pure param dict builder is specialized and stripped (1 runtime param remains)"
+          ),
+          match (pd.body) {
+            @None => fail("missing usePure$mono$1 body"),
+            @Some(b) =>
+              assertEqInt(
+                countGlobalRefs(b, "std:eqInt"),
+                2,
+                "pure param dict builder devirtualizes directly to std:eqInt"
+              )
+          }
+        ])
+    },
+    match (impureSpecOpt) {
+      @None => fail("missing mod:useImpure$mono$1"),
+      @Some(id) =>
+        expectAll([
+          assertEqInt(
+            piBinderCount(id.signature),
+            2,
+            "impure param dict builder stays SlotDynamic ($dEq + x remain)"
+          ),
+          match (id.body) {
+            @None => fail("missing useImpure$mono$1 body"),
+            @Some(b) =>
+              assertEqInt(
+                countGlobalRefs(b, "mod:$instanceImpureBox"),
+                0,
+                "impure param dict builder is never substituted into specialized body"
+              )
+          }
+        ])
+    },
+    match (badAritySpecOpt) {
+      @None => fail("missing mod:useBadArity$mono$1"),
+      @Some(bd) =>
+        expectAll([
+          assertEqInt(
+            piBinderCount(bd.signature),
+            2,
+            "arity-mismatched param dict builder stays SlotDynamic ($dEq + x remain)"
+          ),
+          match (bd.body) {
+            @None => fail("missing useBadArity$mono$1 body"),
+            @Some(b) =>
+              assertEqInt(
+                countGlobalRefs(b, "mod:$instancePureBox"),
+                0,
+                "arity-mismatched builder call is never substituted into specialized body"
+              )
+          }
+        ])
+    },
+    assertTrue(
+      hasDefId(prog1.runtimeDefinitions, "mod:$instanceImpureBox"),
+      "impure param dict builder definition is kept reachable for call-site evaluation"
+    )
+  ])
+
 tests: List(Test) = [
   suite(
     "mono/specialize",
@@ -1438,6 +1729,10 @@ tests: List(Test) = [
       test(
         "never promotes non-lambda polymorphic value to startup global",
         testNeverPromotesNonLambdaPolyToGlobalInit
+      ),
+      test(
+        "parameterized dict builder enforces entry purity and arity",
+        testParamDictBuilderPurityAndArityGuard
       )
     ]
   )

@@ -19,6 +19,7 @@ Strings = import("std:string")
   globalEnvMember,
   setGlobalDef,
   coreWalk,
+  coreVisit,
   coreTermHasMeta
 } = import("core/ast")
 import impl "core/ast"
@@ -43,6 +44,8 @@ maxErasedStaticArgSize: Int = 256
 maxKeyChars: Int = 1024
 
 maxTotalClones: Int = 4096
+
+maxDictBuilderCheckDepth: Int = 8
 
 SpecSlot = choice { SlotStatic(term: CoreTerm), SlotDynamic }
 
@@ -180,21 +183,161 @@ isDictPair = (lamB, piB) =>
     && lamB.multiplicity == Default
     && piB.multiplicity == Default
 
-isPureParamDictBuilder: (M.Map(String, CoreDef), String) -> Bool
-isPureParamDictBuilder = (defMap, id) =>
-  match (M.lookup<String, CoreDef>(defMap, id)) {
-    @None => False,
-    @Some(def) =>
-      isRuntimeValueDef(def)
-        && def.pureP
-        && def.totalP
-        && match (def.body) {
-          @Some(@LamGroup(_, @RecordValue(_, _), _)) => True,
-          _ => False
-        }
+paramsMultStackLoop: (List(Binder), List(Multiplicity)) -> List(Multiplicity)
+paramsMultStackLoop <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[b, ...rest] => paramsMultStackLoop(rest, [b.multiplicity, ...acc])
   }
 
+allBindersDefaultOrErased: List(Binder) -> Bool
+allBindersDefaultOrErased <- binders =>
+  match (binders) {
+    @[] => True,
+    @[b, ...rest] =>
+      if b.multiplicity == Default || b.multiplicity == Erased then
+        allBindersDefaultOrErased(rest)
+      else
+        False
+  }
+
+binderMultAtStrict: (List(Multiplicity), Int) -> Multiplicity
+binderMultAtStrict = (mults, idx) =>
+  match (listGetInt<Multiplicity>(mults, idx)) {
+    @Some(m) => m,
+    @None => Affine
+  }
+
+termHasNonDefaultFreeVar: (List(Multiplicity), CoreTerm) -> Bool
+termHasNonDefaultFreeVar = (outMults, term) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    True,
+    (found, node, depth) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Var(idx, _) =>
+            if idx < depth then
+              False
+            else
+              let m = binderMultAtStrict(outMults, idx - depth) in
+              m != Default && m != Erased,
+          _ => False
+        }
+  )
+
 mutual {
+  allPureDictBuilderEntryArgs: (
+    M.Map(String, CoreDef),
+    List(Multiplicity),
+    Int,
+    List(CoreTerm)
+  ) -> Bool
+  allPureDictBuilderEntryArgs <- (defMap, outMults, fuel, args) =>
+    match (args) {
+      @[] => True,
+      @[a, ...rest] =>
+        if isPureDictBuilderEntry(defMap, outMults, fuel, a) then
+          allPureDictBuilderEntryArgs(defMap, outMults, fuel, rest)
+        else
+          False
+    }
+
+  allPureDictBuilderEntries: (
+    M.Map(String, CoreDef),
+    List(Multiplicity),
+    Int,
+    List(RecordEntry)
+  ) -> Bool
+  allPureDictBuilderEntries <- (defMap, outMults, fuel, entries) =>
+    match (entries) {
+      @[] => True,
+      @[e, ...rest] =>
+        if isPureDictBuilderEntry(defMap, outMults, fuel, e.value) then
+          allPureDictBuilderEntries(defMap, outMults, fuel, rest)
+        else
+          False
+    }
+
+  isPureDictBuilderEntry: (
+    M.Map(String, CoreDef),
+    List(Multiplicity),
+    Int,
+    CoreTerm
+  ) -> Bool
+  isPureDictBuilderEntry <- (defMap, outMults, fuel, term) =>
+    if isSyntacticTypeOrProofTerm(term) then
+      True
+    else
+      match (term) {
+        @Global(_, _) | @Literal(_, _) => True,
+        @Var(idx, _) =>
+          let m = binderMultAtStrict(outMults, idx) in
+          m == Default || m == Erased,
+        @LamGroup(_, _, _) => !termHasNonDefaultFreeVar(outMults, term),
+        @RecordValue(entries, _) =>
+          allPureDictBuilderEntries(defMap, outMults, fuel, entries),
+        @Projection(inner, _, _) =>
+          isPureDictBuilderEntry(defMap, outMults, fuel, inner),
+        @AppGroup(@Global(subId, _), subArgs, _) =>
+          if fuel <= 0 then
+            False
+          else if !allPureDictBuilderEntryArgs(
+            defMap,
+            outMults,
+            fuel - 1,
+            subArgs
+          ) then
+            False
+          else
+            match (M.lookup<String, CoreDef>(defMap, subId)) {
+              @None => False,
+              @Some(subDef) =>
+                if subDef.kind == DefInductive
+                  || subDef.kind == DefTypeFamily
+                  || subDef.kind == DefNominal
+                  || isTypeSignature(subDef.signature) then
+                  True
+                else
+                  isPureParamDictBuilder(
+                    defMap,
+                    fuel - 1,
+                    subId,
+                    listLenInt<CoreTerm>(subArgs)
+                  )
+            },
+        _ => False
+      }
+
+  isPureParamDictBuilder: (M.Map(String, CoreDef), Int, String, Int) -> Bool
+  isPureParamDictBuilder <- (defMap, fuel, id, argLen) =>
+    if fuel <= 0 then
+      False
+    else
+      match (M.lookup<String, CoreDef>(defMap, id)) {
+        @None => False,
+        @Some(def) =>
+          isRuntimeValueDef(def)
+            && def.pureP
+            && def.totalP
+            && match (def.body) {
+              @Some(@LamGroup(params, @RecordValue(entries, _), _)) =>
+                listLenInt<Binder>(params) == argLen
+                  && allBindersDefaultOrErased(params)
+                  && allPureDictBuilderEntries(
+                    defMap,
+                    paramsMultStackLoop(params, []),
+                    fuel - 1,
+                    entries
+                  ),
+              _ => False
+            }
+      }
+
   allStaticDictArgs: (M.Map(String, CoreDef), List(CoreTerm)) -> Bool
   allStaticDictArgs <- (defMap, args) =>
     match (args) {
@@ -226,7 +369,12 @@ mutual {
       @Global(_, _) => True,
       @Projection(inner, _, _) => isStaticPureDictArg(defMap, inner),
       @AppGroup(@Global(instId, _), instArgs, _) =>
-        isPureParamDictBuilder(defMap, instId)
+        isPureParamDictBuilder(
+          defMap,
+          maxDictBuilderCheckDepth,
+          instId,
+          listLenInt<CoreTerm>(instArgs)
+        )
           && allStaticDictArgs(defMap, instArgs),
       @RecordValue(entries, _) => allStaticPureRecordEntries(defMap, entries),
       _ => False
