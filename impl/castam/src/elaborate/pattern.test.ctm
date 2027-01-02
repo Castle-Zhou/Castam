@@ -209,7 +209,7 @@ tests: List(Test) = [
                 expectReject(
                   snap,
                   "invalid_impossible_reachable",
-                  "",
+                  "invalid-impossible",
                   "bad: Bool -> Int = b =>\n"
                     + "  match (b) {\n"
                     + "    @True => 1,\n"

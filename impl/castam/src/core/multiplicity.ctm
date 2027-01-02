@@ -430,7 +430,7 @@ mutual {
                   ) in
                   let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
                   let tag = match (span) {
-                    @Some(_) => mcSpanKey(span),
+                    @Some(_) => mcSpanKey(span) + "#" + hashCoreTerm(term),
                     @None => hashCoreTerm(term)
                   } in
                   {
@@ -456,7 +456,7 @@ mutual {
                 ) in
                 let envRes = mcTypeKeyList(ctx1, env, depth + 1) in
                 let tag = match (span) {
-                  @Some(_) => mcSpanKey(span),
+                  @Some(_) => mcSpanKey(span) + "#" + hashCoreTerm(term),
                   @None => hashCoreTerm(term)
                 } in
                 {

@@ -1365,7 +1365,7 @@ checkFileTargetWithCtx = (driverCtx, filePath, entryOpt, io) =>
         let gRes = discoverGlobalLibRoots(exRes.io) in
         let evalManifest = makeManifestEvaluator(driverCtx) in
         let fileDir = dirOfFile(filePath) in
-        let ancRes = findAncestorProjectDirLoop(fileDir, 5, gRes.io) in
+        let ancRes = findAncestorProjectDirLoop(fileDir, 64, gRes.io) in
         let resolvedRes: {
           result: Result(
             {

@@ -1396,13 +1396,15 @@ mutual {
     Maybe(Span)
   ) -> EraseOut(ErasedTerm)
   eraseConstructorInfer <- (ctx, ec, ownerTerm, name, uid, args, span) =>
-    let @Ok(@{ ownerTy = value, ctx0 = ctx }) = kernelEvaluateType(
+    let @Ok(@{ ownerTy0 = value, ctx0 = ctx }) = kernelEvaluateType(
       ctx,
       ec.kernelContext,
       ownerTerm
     )
       else! @Err(e) => Err(e) in
-    let chRes = kernelResolveChoiceValue(ctx0, ownerTy) in
+    let @Ok(@{ ownerTy = value, ctx0b = ctx }) = forceSem(ctx0, ownerTy0)
+      else! @Err(e) => Err(e) in
+    let chRes = kernelResolveChoiceValue(ctx0b, ownerTy) in
     match (chRes.choice) {
       @None =>
         Err(
@@ -2081,13 +2083,18 @@ mutual {
       @None => kernelEvaluateType(ctx, kctx, resTypeTerm)
     }
       else! @Err(e) => Err(e) in
-    let @Ok(@{ scrutineeType = value, ctx1 = ctx }) = kernelEvaluateType(
+    let @Ok(@{ scrutineeType0 = value, ctx1 = ctx }) = kernelEvaluateType(
       ctx0,
       kctx,
       scrTypeTerm
     )
       else! @Err(e) => Err(e) in
-    let chRes = kernelResolveChoiceValue(ctx1, scrutineeType) in
+    let @Ok(@{ scrutineeType = value, ctx1b = ctx }) = forceSem(
+      ctx1,
+      scrutineeType0
+    )
+      else! @Err(e) => Err(e) in
+    let chRes = kernelResolveChoiceValue(ctx1b, scrutineeType) in
     match (chRes.choice) {
       @Some(choiceVal) =>
         let @Ok(@{ eScrut = value, ctx2 = ctx }) = eraseCheck(

@@ -18,7 +18,10 @@ cleanup() {
     rm -rf "$tmp_dir"
   fi
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
 
 if [ "${KEEP_BOOTSTRAP_TMP:-0}" = "1" ]; then
   echo "Keeping bootstrap temp dir: $tmp_dir"

@@ -2694,7 +2694,7 @@ mutual {
       @None =>
         match (accTypeOpt) {
           @Some(_) => { choice = None, ctx = ctx2 },
-          @None => kernelResolveChoiceValue(ctx2, scrTy)
+          @None => kernelResolveChoiceValue(ctx2, forcedScrTy)
         }
     } in
     let famRes: { info: Maybe(FamilyInfo), ctx: EvalCtx } = match (eqTypeOpt) {

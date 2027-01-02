@@ -1164,7 +1164,7 @@ recordFieldDependsOnPrior = (field, fieldIndex) =>
       field.type,
       False,
       0,
-      False,
+      True,
       (found, node, depth) =>
         if found then
           True
@@ -5135,14 +5135,6 @@ mutual {
     match (groups) {
       @[] => [],
       @[g, ...rest] => appendList<SemVal>(g, flattenSemGroupsConv(rest))
-    }
-
-  joinCtorNamesConv: List(ConstructorSpec) -> String
-  joinCtorNamesConv <- specs =>
-    match (specs) {
-      @[] => "",
-      @[s] => s.name,
-      @[s, ...rest] => s.name + "," + joinCtorNamesConv(rest)
     }
 
   choiceTermStructuralKey: CoreTerm -> String
