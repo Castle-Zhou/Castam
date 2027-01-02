@@ -6506,6 +6506,57 @@ f: List(String) -> String = xs => join(xs, \" \")
       (uiop:delete-directory-tree root :validate t
                                   :if-does-not-exist :ignore))))
 
+(test lsp-where-open-and-field-function-semantic-tokens
+  ;; Functions opened via `where Mod` or projected via `Mod.fn` should be highlighted as "function".
+  (let* ((root (cli-temp-directory))
+         (server (castam::make-lsp-server :root-path root))
+         (file (merge-pathnames "main.ctm" root))
+         (uri (castam::lsp-file-uri file))
+         (source "Str = import(\"std:string\")
+f: List(String) -> String = xs => join(xs, \" \") where Str
+g: List(String) -> String = xs => Str.join(xs, \" \")
+"))
+    (unwind-protect
+         (progn
+           (cli-write-file root "main.ctm" source)
+           (multiple-value-bind (code messages error-output)
+               (lsp-test-run-server
+                server
+                (list
+                 (lsp-test-initialize-request root)
+                 (lsp-test-open-message uri source)
+                 (lsp-test-request
+                  1 "textDocument/semanticTokens/full"
+                  (castam::lsp-json-object
+                   "textDocument" (castam::lsp-json-object "uri" uri)))
+                 (lsp-test-request 2 "shutdown")
+                 (lsp-test-notification "exit")))
+             (declare (ignore code))
+             (is (equal "" error-output))
+             (let* ((resp (lsp-test-response-by-id messages 1))
+                    (res (and resp (castam::json-object-get resp "result")))
+                    (data (and (castam::json-object-p res)
+                               (castam::json-array-items
+                                (castam::json-object-get res "data"))))
+                    (decoded (lsp-test-decode-semantic-tokens data))
+                    (fn-idx (castam::lsp-token-type-index "function"))
+                    (where-tok (find-if (lambda (tok)
+                                          (and (= (first tok) 1)
+                                               (= (second tok) 34)))
+                                        decoded))
+                    (proj-tok (find-if (lambda (tok)
+                                         (and (= (first tok) 2)
+                                              (= (second tok) 38)))
+                                       decoded)))
+               (is (not (null where-tok)))
+               (when where-tok
+                 (is (= fn-idx (fourth where-tok))))
+               (is (not (null proj-tok)))
+               (when proj-tok
+                 (is (= fn-idx (fourth proj-tok)))))))
+      (uiop:delete-directory-tree root :validate t
+                                  :if-does-not-exist :ignore))))
+
 (test lsp-record-spread-update-field-completion
   ;; 1. Exact screenshot scenario: half-typed `if ... then { ...lexer, line }`
   ;;    with no `else`, no return type annotation, and annotated lambda param

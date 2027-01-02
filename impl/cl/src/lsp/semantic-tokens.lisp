@@ -21,6 +21,27 @@
         (lsp-token-type-index "function"))
        (otherwise (lsp-token-type-index "variable"))))))
 
+(defun lsp-semantic-type-token-type-index (occurrence default-token-type)
+  (let ((sem-type
+          (and (semantic-occurrence-type occurrence)
+               (handler-case
+                   (let ((v (force-semantic-value
+                             (semantic-occurrence-type occurrence))))
+                     (loop while (sem-multiplicity-type-p v)
+                           do (setf v (force-semantic-value
+                                       (sem-multiplicity-type-type v))))
+                     v)
+                 (error () nil)))))
+    (cond
+      ((sem-universe-p sem-type)
+       (lsp-token-type-index "type"))
+      ((sem-pi-group-p sem-type)
+       (if (core-type-level-result-p
+            (sem-pi-group-term sem-type))
+           (lsp-token-type-index "type")
+           (lsp-token-type-index "function")))
+      (t (lsp-token-type-index default-token-type)))))
+
 (defun lsp-occurrence-semantic-token-type
     (server occurrence &optional local-declaration-kinds)
   (let* ((kind (semantic-occurrence-target-kind occurrence))
@@ -41,8 +62,8 @@
        (lsp-token-type-index "parameter"))
       (t
        (case kind
-         (:local (lsp-token-type-index "variable"))
-         (:field (lsp-token-type-index "property"))
+         (:local (lsp-semantic-type-token-type-index occurrence "variable"))
+         (:field (lsp-semantic-type-token-type-index occurrence "property"))
          (:constructor (lsp-token-type-index "constructor"))
          (:method (lsp-token-type-index "method"))
          (:type (lsp-token-type-index "type"))
@@ -55,21 +76,7 @@
                                 index target-id)))))
             (if entry
                 (lsp-workspace-entry-token-type-index entry)
-                (let ((sem-type
-                        (and (semantic-occurrence-type occurrence)
-                             (handler-case
-                                 (force-semantic-value
-                                  (semantic-occurrence-type occurrence))
-                               (error () nil)))))
-                  (cond
-                    ((sem-universe-p sem-type)
-                     (lsp-token-type-index "type"))
-                    ((sem-pi-group-p sem-type)
-                     (if (core-type-level-result-p
-                          (sem-pi-group-term sem-type))
-                         (lsp-token-type-index "type")
-                         (lsp-token-type-index "function")))
-                    (t (lsp-token-type-index "variable")))))))
+                (lsp-semantic-type-token-type-index occurrence "variable"))))
          (otherwise (lsp-token-type-index "variable")))))))
 
 (defun lsp-definition-token-type-index (definition)
