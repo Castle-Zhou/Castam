@@ -1164,7 +1164,52 @@ mutual {
       ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
         acc
     }
+
+  declaredTopJpAlts: (List(CirAlt), JumpObsMap) -> JumpObsMap
+  declaredTopJpAlts <- (alts, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        declaredTopJpAlts(rest, declaredTopJpBlock(alt.body, acc))
+    }
+
+  declaredTopJpParamsMap: (List(CirParam), Int, Maps.Map(Int, CirType)) ->
+    Maps.Map(Int, CirType)
+  declaredTopJpParamsMap <- (params, idx, acc) =>
+    match (params) {
+      @[] => acc,
+      @[p, ...rest] =>
+        declaredTopJpParamsMap(rest, idx + 1, Maps.insert(acc, idx, p.ty))
+    }
+
+  declaredTopJpBlock: (CirBlock, JumpObsMap) -> JumpObsMap
+  declaredTopJpBlock <- (blk, acc) =>
+    match (blk) {
+      @BLet(_, _, next) | @BRelease(_, next) => declaredTopJpBlock(next, acc),
+      @BJoinDecl(jpId, _, params, jpBody, next) =>
+        let acc1 = Maps.insert(
+          acc,
+          jpId,
+          declaredTopJpParamsMap(params, 0, Maps.empty())
+        ) in
+        let acc2 = declaredTopJpBlock(jpBody, acc1) in
+        declaredTopJpBlock(next, acc2),
+      @BCase(_, alts, defOpt) =>
+        let acc1 = declaredTopJpAlts(alts, acc) in
+        match (defOpt) {
+          @None => acc1,
+          @Some(defBlk) => declaredTopJpBlock(defBlk, acc1)
+        },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        acc
+    }
 }
+
+declaredTopJpMap: CirBlock -> JumpObsMap
+declaredTopJpMap = blk => declaredTopJpBlock(blk, Maps.empty())
 
 mutual {
   analyzeAlts: (
@@ -1805,7 +1850,15 @@ solveFnJoinPoints: (
   JumpObsMap,
   Int
 ) -> { jpTys: JumpObsMap, retObs: Maybe(CirType), retSlots: Maybe(SlotTypeMap) }
-solveFnJoinPoints <- (tables, ip, rootEnv, body, initJp, jpTys, itersLeft) =>
+solveFnJoinPoints <- (
+  tables,
+  ip,
+  rootEnv,
+  body,
+  declaredJp,
+  jpTys,
+  itersLeft
+) =>
   let emptyOut: AnalyzeOut = {
     jumpObs = Maps.empty(),
     retObs = None,
@@ -1825,13 +1878,13 @@ solveFnJoinPoints <- (tables, ip, rootEnv, body, initJp, jpTys, itersLeft) =>
     let fallbackOut = analyzeBlock(
       tables,
       ip,
-      initJp,
+      declaredJp,
       rootEnv,
       body,
       emptyOut
     ) in
     {
-      jpTys = initJp,
+      jpTys = declaredJp,
       retObs = fallbackOut.retObs,
       retSlots = fallbackOut.retSlots
     }
@@ -1841,7 +1894,7 @@ solveFnJoinPoints <- (tables, ip, rootEnv, body, initJp, jpTys, itersLeft) =>
       ip,
       rootEnv,
       body,
-      initJp,
+      declaredJp,
       upd.jpTys,
       itersLeft - 1
     )
@@ -1881,12 +1934,13 @@ analyzeFnInterproc = (tables, ip, origFn, obs) =>
   } in
   let rootEnv = bindParamsToEnv(emptyEnv, effParams) in
   let initJp = initJpTypesBlock(origFn.body, Maps.empty()) in
+  let declaredJp = declaredTopJpMap(origFn.body) in
   let solved = solveFnJoinPoints(
     tables,
     ip,
     rootEnv,
     origFn.body,
-    initJp,
+    declaredJp,
     initJp,
     maxFnPropIters
   ) in
@@ -1909,12 +1963,13 @@ rewriteFnFinal = (tables, ip, origFn) =>
   } in
   let rootEnv = bindParamsToEnv(emptyEnv, effParams) in
   let initJp = initJpTypesBlock(origFn.body, Maps.empty()) in
+  let declaredJp = declaredTopJpMap(origFn.body) in
   let solved = solveFnJoinPoints(
     tables,
     ip,
     rootEnv,
     origFn.body,
-    initJp,
+    declaredJp,
     initJp,
     maxFnPropIters
   ) in
@@ -2090,6 +2145,52 @@ initInterprocState: List(CirFn) -> InterprocState
 initInterprocState = fns =>
   initInterprocStateLoop(fns, Maps.empty(), Maps.empty())
 
+declaredTopInterprocStateLoop: (
+  List(CirFn),
+  Maps.Map(FnId, List(CirType)),
+  Maps.Map(FnId, Maybe(CirType))
+) -> InterprocState
+declaredTopInterprocStateLoop <- (fns, pAcc, rAcc) =>
+  match (fns) {
+    @[] => {
+      fnParamTypes = pAcc,
+      fnRetTypes = rAcc,
+      fnRetSlotTypes = Maps.empty()
+    },
+    @[fn, ...rest] =>
+      declaredTopInterprocStateLoop(
+        rest,
+        Maps.insert(pAcc, fn.id, map(fn.params, p => p.ty)),
+        Maps.insert(rAcc, fn.id, Some(fn.retType))
+      )
+  }
+
+declaredTopInterprocState: List(CirFn) -> InterprocState
+declaredTopInterprocState = fns =>
+  declaredTopInterprocStateLoop(fns, Maps.empty(), Maps.empty())
+
+finalizeRetTypesLoop: (
+  List(CirFn),
+  Maps.Map(FnId, Maybe(CirType)),
+  Maps.Map(FnId, Maybe(CirType))
+) -> Maps.Map(FnId, Maybe(CirType))
+finalizeRetTypesLoop <- (fns, curRets, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] =>
+      let resolved: Maybe(CirType) = match (Maps.lookup(curRets, fn.id)) {
+        @Some(@Some(t)) => Some(t),
+        _ => Some(fn.retType)
+      } in
+      finalizeRetTypesLoop(rest, curRets, Maps.insert(acc, fn.id, resolved))
+  }
+
+finalizeInterprocState: (List(CirFn), InterprocState) -> InterprocState
+finalizeInterprocState = (origFns, ip) => {
+  ...ip,
+  fnRetTypes = finalizeRetTypesLoop(origFns, ip.fnRetTypes, Maps.empty())
+}
+
 runAnalysisPass: (
   ProgTables,
   InterprocState,
@@ -2173,7 +2274,7 @@ solveInterprocFixedPoint: (
   List(CirFn),
   Int
 ) -> InterprocState
-solveInterprocFixedPoint <- (tables, initIp, ip, origFns, itersLeft) =>
+solveInterprocFixedPoint <- (tables, declaredTopIp, ip, origFns, itersLeft) =>
   let pass = runAnalysisPass(
     tables,
     ip,
@@ -2197,19 +2298,26 @@ solveInterprocFixedPoint <- (tables, initIp, ip, origFns, itersLeft) =>
     fnRetSlotTypes = pass.nextSlots
   } in
   if !pass.changed && !paramPass.changed then
-    nextIp
+    finalizeInterprocState(origFns, nextIp)
   else if itersLeft <= 1 then
-    initIp
+    declaredTopIp
   else
-    solveInterprocFixedPoint(tables, initIp, nextIp, origFns, itersLeft - 1)
+    solveInterprocFixedPoint(
+      tables,
+      declaredTopIp,
+      nextIp,
+      origFns,
+      itersLeft - 1
+    )
 
 propagateTypes: CirProgram -> CirProgram
 propagateTypes = prog =>
   let tables = buildProgTables(prog) in
   let initIp = initInterprocState(prog.fns) in
+  let declaredTopIp = declaredTopInterprocState(prog.fns) in
   let finalIp = solveInterprocFixedPoint(
     tables,
-    initIp,
+    declaredTopIp,
     initIp,
     prog.fns,
     maxProgPropIters

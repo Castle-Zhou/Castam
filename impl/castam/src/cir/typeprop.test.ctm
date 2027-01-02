@@ -193,6 +193,57 @@ expectValidAndCheck = (prog, check) =>
     @Ok(_) => check(out)
   }
 
+buildDeepJoinChainLoop: (Int, Int, CirBlock) -> CirBlock
+buildDeepJoinChainLoop <- (i, count, acc) =>
+  if i >= count then
+    acc
+  else
+    let pVar = i + 10 in
+    let jpBody = if i == count - 1 then
+      BCase(
+        AVar(0),
+        [
+          {
+            tag = StrTag("std:True"),
+            ctorName = Some("True"),
+            uniqueId = Some("std:True"),
+            binders = [],
+            body = BReturn(AVar(pVar))
+          }
+        ],
+        Some(BReturn(ALit(LitInt(1))))
+      )
+    else
+      BJump(i + 1, [AVar(pVar)]) in
+    buildDeepJoinChainLoop(
+      i + 1,
+      count,
+      BJoinDecl(
+        i,
+        False,
+        [mkParam(pVar, "j" + show(i), TyUnknown)],
+        jpBody,
+        acc
+      )
+    )
+
+buildChainFnsLoop: (Int, List(CirFn)) -> List(CirFn)
+buildChainFnsLoop <- (i, acc) =>
+  if i < 0 then
+    acc
+  else
+    let fn: CirFn = {
+      id = "m:c" + show(i),
+      name = Some("c" + show(i)),
+      params = [],
+      retType = TyUnknown,
+      body = if i == 10 then
+        BReturn(ALit(LitString("end")))
+      else
+        BTailCallDirect("m:c" + show(i + 1), [])
+    } in
+    buildChainFnsLoop(i - 1, [fn, ...acc])
+
 wrapDummyLets: (Int, CoreTerm) -> CoreTerm
 wrapDummyLets <- (n, body) =>
   if n <= 0 then
@@ -1553,6 +1604,76 @@ tests: List(Test) = [
                     )
                   ])
               )
+          ),
+          test(
+            "iteration-exhaustion fallbacks keep declared TyUnknown as top rather than bottom",
+            () =>
+              let deepJpFn: CirFn = {
+                id = "m:deepJp",
+                name = Some("deepJp"),
+                params = [mkParam(0, "flag", TyBool)],
+                retType = TyUnknown,
+                body = buildDeepJoinChainLoop(
+                  0,
+                  20,
+                  BJump(0, [ALit(LitString("late"))])
+                )
+              } in
+              let joinCaller: CirFn = {
+                id = "m:joinCaller",
+                name = Some("joinCaller"),
+                params = [mkParam(0, "flag", TyBool)],
+                retType = TyUnknown,
+                body = BJoinDecl(
+                  0,
+                  False,
+                  [mkParam(1, "merged", TyUnknown)],
+                  BReturn(AVar(1)),
+                  BCase(
+                    AVar(0),
+                    [
+                      {
+                        tag = StrTag("std:True"),
+                        ctorName = Some("True"),
+                        uniqueId = Some("std:True"),
+                        binders = [],
+                        body = BLet(
+                          mkParam(2, "res", TyUnknown),
+                          ECallDirect("m:c0", []),
+                          BJump(0, [AVar(2)])
+                        )
+                      }
+                    ],
+                    Some(BJump(0, [ALit(LitInt(7))]))
+                  )
+                )
+              } in
+              let jpProg = mkProg([], [], [deepJpFn], Some("m:deepJp")) in
+              let ipProg = mkProg(
+                [],
+                [],
+                [joinCaller, ...buildChainFnsLoop(10, [])],
+                Some("m:joinCaller")
+              ) in
+              expectAll([
+                expectValidAndCheck(
+                  jpProg,
+                  out =>
+                    let @Some(fJp) = findFn(out.fns, "m:deepJp")
+                      else fail("missing m:deepJp") in
+                    expectEq(show(fJp.retType), show(TyUnknown))
+                ),
+                expectValidAndCheck(
+                  ipProg,
+                  out =>
+                    let @Some(fJoin) = findFn(out.fns, "m:joinCaller")
+                      else fail("missing m:joinCaller") in
+                    expectAll([
+                      expectVarTy(fJoin, 1, TyUnknown),
+                      expectEq(show(fJoin.retType), show(TyUnknown))
+                    ])
+                )
+              ])
           )
         ]
       )
