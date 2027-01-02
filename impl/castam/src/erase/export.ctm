@@ -2,6 +2,8 @@ Strings = import("std:string")
 @{
   EntryKind,
   MultHint,
+  SimdKind,
+  MaskKind,
   ReprHint,
   CtorTag,
   ChoicePrimKind,
@@ -49,8 +51,22 @@ multHintToSexpr =
   <| @MultLinear => Sym(":linear")
   <| @MultErased => Sym(":erased")
 
+simdKindToSexpr: SimdKind -> Sexpr
+simdKindToSexpr =
+  @Simd16u8 => Sym(":vec16u8")
+  <| @Simd4f32 => Sym(":vec4f32")
+  <| @Simd2f64 => Sym(":vec2f64")
+  <| @Simd4i32 => Sym(":vec4i32")
+  <| @Simd4u32 => Sym(":vec4u32")
+
+maskKindToSexpr: MaskKind -> Sexpr
+maskKindToSexpr =
+  @SimdMask16 => Sym(":mask16")
+  <| @SimdMask4 => Sym(":mask4")
+  <| @SimdMask2 => Sym(":mask2")
+
 reprHintToSexpr: ReprHint -> Sexpr
-reprHintToSexpr =
+reprHintToSexpr <-
   @ReprInt => Sym(":int")
   <| @ReprInt8 => Sym(":int8")
   <| @ReprInt16 => Sym(":int16")
@@ -63,14 +79,22 @@ reprHintToSexpr =
   <| @ReprFloat32 => Sym(":float32")
   <| @ReprFloat64 => Sym(":float64")
   <| @ReprScalar => Sym(":scalar")
+  <| @ReprSimd(k) => simdKindToSexpr(k)
+  <| @ReprMask(k) => maskKindToSexpr(k)
   <| @ReprBool => Sym(":bool")
   <| @ReprChar => Sym(":char")
   <| @ReprString => Sym(":string")
   <| @ReprUnit => Sym(":unit")
   <| @ReprNat => Sym(":nat")
   <| @ReprFin => Sym(":fin")
-  <| @ReprArray => Sym(":array")
-  <| @ReprMutArray => Sym(":mut-array")
+  <| @ReprArray(@None) => Sym(":array")
+  <| @ReprArray(@Some(elem)) => SList([Sym(":array"), reprHintToSexpr(elem)])
+  <| @ReprMutArray(@None) => Sym(":mut-array")
+  <| @ReprMutArray(@Some(elem)) =>
+    SList([Sym(":mut-array"), reprHintToSexpr(elem)])
+  <| @ReprReadSlice(@None) => Sym(":read-slice")
+  <| @ReprReadSlice(@Some(elem)) =>
+    SList([Sym(":read-slice"), reprHintToSexpr(elem)])
   <| @ReprFn => Sym(":fn")
   <| @ReprRecord => Sym(":record")
   <| @ReprChoice => Sym(":choice")

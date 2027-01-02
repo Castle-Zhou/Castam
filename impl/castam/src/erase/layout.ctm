@@ -1,4 +1,5 @@
 M = import("std:map")
+Sets = import("std:set")
 @{
   FrontFfiDescriptor = FfiDescriptor,
   FfiOracleBinding
@@ -7,6 +8,7 @@ M = import("std:map")
   Multiplicity,
   Binder,
   Key,
+  RecordEntry,
   ConstructorSpec,
   CoreTerm,
   CoreDef,
@@ -16,7 +18,9 @@ M = import("std:map")
   listGetInt,
   isCoreEqualApplication,
   lookupCoreDef,
-  globalEnvToList
+  globalEnvToList,
+  coreSubstMany,
+  coreInstantiateGroup
 } = import("core/ast")
 import impl "core/ast"
 @{
@@ -49,6 +53,8 @@ import impl "core/builtins"
 @{
   EntryKind,
   MultHint,
+  SimdKind,
+  MaskKind,
   ReprHint,
   CtorTag,
   ChoicePrimKind,
@@ -101,6 +107,8 @@ numericDescRepr = desc =>
       }
   }
 
+maxAliasUnfoldDepth: Int = 16
+
 exportErasedGlobalRepr: String -> ReprHint
 exportErasedGlobalRepr = id =>
   match (builtinNumericTypeById(id)) {
@@ -113,22 +121,305 @@ exportErasedGlobalRepr = id =>
         "std:Unit" => ReprUnit,
         "std:Nat" => ReprNat,
         "std:Fin" => ReprFin,
-        "std:Array" => ReprArray,
-        "std:MutArray" => ReprMutArray,
+        "std:Array" => ReprArray(None),
+        "std:MutArray" => ReprMutArray(None),
+        "std:ReadSlice" => ReprReadSlice(None),
+        "std:Vec16u8" => ReprSimd(Simd16u8),
+        "std:Vec4f32" => ReprSimd(Simd4f32),
+        "std:Vec2f64" => ReprSimd(Simd2f64),
+        "std:Vec4i32" => ReprSimd(Simd4i32),
+        "std:Vec4u32" => ReprSimd(Simd4u32),
+        "std:Mask16" => ReprMask(SimdMask16),
+        "std:Mask4" => ReprMask(SimdMask4),
+        "std:Mask2" => ReprMask(SimdMask2),
         _ => ReprRef(id)
       }
   }
+
+isDirectBuiltinReprId: String -> Bool
+isDirectBuiltinReprId = id =>
+  match (exportErasedGlobalRepr(id)) {
+    @ReprRef(_) => False,
+    _ => True
+  }
+
+findRecordEntryValue: (List(RecordEntry), String) -> Maybe(CoreTerm)
+findRecordEntryValue <- (entries, key) =>
+  match (entries) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.name == key then Some(e.value) else findRecordEntryValue(rest, key)
+  }
+
+dropListInt: <A: Type>(List(A), Int) -> List(A)
+dropListInt <- <A: Type>(xs, n) =>
+  if n <= 0 then
+    xs
+  else
+    match (xs) {
+      @[] => [],
+      @[_, ...rest] => dropListInt<A>(rest, n - 1)
+    }
+
+resolveInLetEnv: (CoreTerm, List(CoreTerm), Int) -> CoreTerm
+resolveInLetEnv <- (term, letVals, fuel) =>
+  if fuel <= 0 then
+    term
+  else
+    match (letVals) {
+      @[] => term,
+      _ =>
+        match (term) {
+          @Var(idx, _) =>
+            match (listGetInt<CoreTerm>(letVals, idx)) {
+              @Some(boundVal) =>
+                resolveInLetEnv(
+                  boundVal,
+                  dropListInt<CoreTerm>(letVals, idx + 1),
+                  fuel - 1
+                ),
+              @None => coreSubstMany(term, letVals)
+            },
+          @MultiplicityType(m, inner, sp) =>
+            MultiplicityType(m, resolveInLetEnv(inner, letVals, fuel - 1), sp),
+          _ => coreSubstMany(term, letVals)
+        }
+    }
+
+peelRecordLetsAndProject: (CoreTerm, String, List(CoreTerm)) -> Maybe(CoreTerm)
+peelRecordLetsAndProject <- (term, key, letVals) =>
+  match (term) {
+    @Let(_, val, body, _) =>
+      peelRecordLetsAndProject(body, key, [val, ...letVals]),
+    @RecordValue(entries, _) =>
+      match (findRecordEntryValue(entries, key)) {
+        @Some(entryVal) => Some(resolveInLetEnv(entryVal, letVals, 64)),
+        @None => None
+      },
+    _ => None
+  }
+
+isNominalTypeDef: CoreDef -> Bool
+isNominalTypeDef = def =>
+  match (def.body) {
+    @None => True,
+    @Some(rawBody) =>
+      match (coreLeadingLambdaBody(rawBody)) {
+        @Choice(_, _, _) | @Newtype(_, _, _) | @RecordType(_, _) => True,
+        _ => False
+      }
+  }
+
+flattenAppGroup: (CoreTerm, List(CoreTerm)) -> {
+  head: CoreTerm,
+  args: List(CoreTerm)
+}
+flattenAppGroup <- (term, accArgs) =>
+  match (term) {
+    @AppGroup(fn, args, _) =>
+      flattenAppGroup(fn, appendList<CoreTerm>(args, accArgs)),
+    @MultiplicityType(_, inner, _) => flattenAppGroup(inner, accArgs),
+    _ => { head = term, args = accArgs }
+  }
+
+unfoldTypeHead: (GlobalEnv, Sets.Set(String), Int, CoreTerm) -> CoreTerm
+unfoldTypeHead <- (globalEnv, visited, depth, term) =>
+  if depth <= 0 then
+    term
+  else
+    match (term) {
+      @MultiplicityType(_, inner, _) =>
+        unfoldTypeHead(globalEnv, visited, depth - 1, inner),
+      @Let(_, val, body, _) =>
+        match (body) {
+          @Let(_, _, _, _) | @RecordValue(_, _) => term,
+          _ =>
+            unfoldTypeHead(
+              globalEnv,
+              visited,
+              depth - 1,
+              coreSubstMany(body, [val])
+            )
+        },
+      @Global(id, _) =>
+        if isDirectBuiltinReprId(id) || Sets.member<String>(visited, id) then
+          term
+        else
+          match (lookupCoreDef(globalEnv, id)) {
+            @Some(def) =>
+              if isNominalTypeDef(def) then
+                term
+              else
+                match (def.body) {
+                  @Some(body) =>
+                    unfoldTypeHead(
+                      globalEnv,
+                      Sets.insert<String>(visited, id),
+                      depth - 1,
+                      body
+                    ),
+                  @None => term
+                },
+            @None => term
+          },
+      @Projection(obj, key, _) =>
+        let obj1 = unfoldTypeHead(globalEnv, visited, depth - 1, obj) in
+        match (peelRecordLetsAndProject(obj1, key, [])) {
+          @Some(val) => unfoldTypeHead(globalEnv, visited, depth - 1, val),
+          @None => term
+        },
+      _ => term
+    }
+
+elemReprOptFromArg: (
+  GlobalEnv,
+  Sets.Set(String),
+  Int,
+  List(CoreTerm),
+  Int,
+  (GlobalEnv, Sets.Set(String), Int, CoreTerm) -> ReprHint
+) -> Maybe(ReprHint)
+elemReprOptFromArg = (globalEnv, visited, depth, args, idx, recur) =>
+  match (listGetInt<CoreTerm>(args, idx)) {
+    @Some(elemTerm) =>
+      let r = recur(globalEnv, visited, depth - 1, elemTerm) in
+      match (r) {
+        @ReprUnknown => None,
+        _ => Some(r)
+      },
+    @None => None
+  }
+
+exportTermReprWithEnvLoop: (GlobalEnv, Sets.Set(String), Int, CoreTerm) ->
+  ReprHint
+exportTermReprWithEnvLoop <- (globalEnv, visited, depth, term) =>
+  if depth <= 0 then
+    match (term) {
+      @Global(id, _) => exportErasedGlobalRepr(id),
+      _ => ReprUnknown
+    }
+  else
+    let unfolded = unfoldTypeHead(globalEnv, visited, depth, term) in
+    match (unfolded) {
+      @Global(id, _) => exportErasedGlobalRepr(id),
+      @AppGroup(_, _, _) =>
+        let flat = flattenAppGroup(unfolded, []) in
+        let head1 = unfoldTypeHead(globalEnv, visited, depth - 1, flat.head) in
+        match (head1) {
+          @LamGroup(params, body, _) =>
+            if listLenInt<Binder>(params)
+              == listLenInt<CoreTerm>(flat.args) then
+              exportTermReprWithEnvLoop(
+                globalEnv,
+                visited,
+                depth - 1,
+                coreInstantiateGroup(body, flat.args)
+              )
+            else
+              ReprUnknown,
+          @AppGroup(_, _, _) =>
+            let flat2 = flattenAppGroup(head1, flat.args) in
+            exportTermReprWithEnvLoop(
+              globalEnv,
+              visited,
+              depth - 1,
+              AppGroup(flat2.head, flat2.args, None)
+            ),
+          @Global("std:Fin", _) => ReprFin,
+          @Global("std:Array", _) =>
+            ReprArray(
+              elemReprOptFromArg(
+                globalEnv,
+                visited,
+                depth,
+                flat.args,
+                1,
+                exportTermReprWithEnvLoop
+              )
+            ),
+          @Global("std:MutArray", _) =>
+            ReprMutArray(
+              elemReprOptFromArg(
+                globalEnv,
+                visited,
+                depth,
+                flat.args,
+                1,
+                exportTermReprWithEnvLoop
+              )
+            ),
+          @Global("std:ReadSlice", _) =>
+            ReprReadSlice(
+              elemReprOptFromArg(
+                globalEnv,
+                visited,
+                depth,
+                flat.args,
+                2,
+                exportTermReprWithEnvLoop
+              )
+            ),
+          @Global(id, _) => exportErasedGlobalRepr(id),
+          _ =>
+            if isCoreEqualApplication(unfolded) then ReprErased else ReprUnknown
+        },
+      @PiGroup(_, _, _, _, _, _) => ReprFn,
+      @Universe(_, _) => ReprErased,
+      @RecordType(_, _) => ReprRecord,
+      @Choice(_, _, _) => ReprChoice,
+      @Newtype(_, _, _) => ReprNewtype,
+      @CoreAcc(_, _, _, _) => ReprErased,
+      @MultiplicityType(_, inner, _) =>
+        exportTermReprWithEnvLoop(globalEnv, visited, depth - 1, inner),
+      @Var(_, _) => ReprPoly,
+      _ => ReprUnknown
+    }
+
+exportErasedTermReprInEnv: (GlobalEnv, CoreTerm) -> ReprHint
+exportErasedTermReprInEnv = (globalEnv, term) =>
+  exportTermReprWithEnvLoop(
+    globalEnv,
+    Sets.empty<String>(),
+    maxAliasUnfoldDepth,
+    term
+  )
 
 exportErasedTermRepr: CoreTerm -> ReprHint
 exportErasedTermRepr <- term =>
   match (term) {
     @Global(id, _) => exportErasedGlobalRepr(id),
-    @AppGroup(fn, _, _) =>
-      match (fn) {
+    @AppGroup(_, _, _) =>
+      let flat = flattenAppGroup(term, []) in
+      match (flat.head) {
         @Global("std:Fin", _) => ReprFin,
-        @Global("std:Array", _) => ReprArray,
-        @Global("std:MutArray", _) => ReprMutArray,
-        @Global(id, _) => ReprRef(id),
+        @Global("std:Array", _) =>
+          match (listGetInt<CoreTerm>(flat.args, 1)) {
+            @Some(et) =>
+              match (exportErasedTermRepr(et)) {
+                @ReprUnknown => ReprArray(None),
+                r => ReprArray(Some(r))
+              },
+            @None => ReprArray(None)
+          },
+        @Global("std:MutArray", _) =>
+          match (listGetInt<CoreTerm>(flat.args, 1)) {
+            @Some(et) =>
+              match (exportErasedTermRepr(et)) {
+                @ReprUnknown => ReprMutArray(None),
+                r => ReprMutArray(Some(r))
+              },
+            @None => ReprMutArray(None)
+          },
+        @Global("std:ReadSlice", _) =>
+          match (listGetInt<CoreTerm>(flat.args, 2)) {
+            @Some(et) =>
+              match (exportErasedTermRepr(et)) {
+                @ReprUnknown => ReprReadSlice(None),
+                r => ReprReadSlice(Some(r))
+              },
+            @None => ReprReadSlice(None)
+          },
+        @Global(id, _) => exportErasedGlobalRepr(id),
         _ => if isCoreEqualApplication(term) then ReprErased else ReprUnknown
       },
     @PiGroup(_, _, _, _, _, _) => ReprFn,
@@ -222,7 +513,7 @@ stepPiBindersLoop <- (ctx, semStepOpt, binders, curDepth, revHints) =>
           {
             name = binder.name,
             mult = multToHint(binder.multiplicity),
-            repr = exportErasedTermRepr(binder.type)
+            repr = exportErasedTermReprInEnv(er.ctx.globals, binder.type)
           },
           ...revHints
         ] in
@@ -420,7 +711,7 @@ buildSignatureHint = (ctx, signature, body) =>
   ) in
   let resRepr = match (peeled.current) {
     @PiGroup(_, _, _, _, _, _) => ReprFn,
-    other => exportErasedTermRepr(other)
+    other => exportErasedTermReprInEnv(peeled.ctx.globals, other)
   } in
   { hint = { params = col.params, result = resRepr }, ctx = peeled.ctx }
 
@@ -444,9 +735,13 @@ isFinChoiceP = (id, ctors) =>
       _ => False
     }
 
-buildSlotLayoutsLoop: (List(CoreTerm), List(Multiplicity), Int) ->
-  List(SlotLayout)
-buildSlotLayoutsLoop <- (payloadTypes, payloadMults, idx) =>
+buildSlotLayoutsLoop: (
+  Maybe(GlobalEnv),
+  List(CoreTerm),
+  List(Multiplicity),
+  Int
+) -> List(SlotLayout)
+buildSlotLayoutsLoop <- (envOpt, payloadTypes, payloadMults, idx) =>
   match (payloadTypes) {
     @[] => [],
     @[pt, ...restPt] =>
@@ -454,42 +749,48 @@ buildSlotLayoutsLoop <- (payloadTypes, payloadMults, idx) =>
         @Some(m) => multToHint(m),
         @None => MultDefault
       } in
-      let slot: SlotLayout = {
-        index = idx,
-        mult = mult,
-        repr = exportErasedTermRepr(pt)
+      let repr = match (envOpt) {
+        @Some(env) => exportErasedTermReprInEnv(env, pt),
+        @None => exportErasedTermRepr(pt)
       } in
-      [slot, ...buildSlotLayoutsLoop(restPt, payloadMults, idx + 1)]
+      let slot: SlotLayout = { index = idx, mult = mult, repr = repr } in
+      [slot, ...buildSlotLayoutsLoop(envOpt, restPt, payloadMults, idx + 1)]
   }
 
-buildCtorLayout: (List(ConstructorSpec), ConstructorSpec) -> CtorLayout
-buildCtorLayout = (allSpecs, spec) => {
+buildCtorLayout: (Maybe(GlobalEnv), List(ConstructorSpec), ConstructorSpec) ->
+  CtorLayout
+buildCtorLayout = (envOpt, allSpecs, spec) => {
   tag = eraseChoiceConstructorTag(allSpecs, spec),
   name = spec.name,
   uniqueId = spec.uniqueId,
   payloads = buildSlotLayoutsLoop(
+    envOpt,
     spec.payloadTypes,
     spec.payloadMultiplicities,
     0
   )
 }
 
-buildFieldLayoutsLoop: (List(Key), Int) -> List(FieldLayout)
-buildFieldLayoutsLoop <- (fields, slot) =>
+buildFieldLayoutsLoop: (Maybe(GlobalEnv), List(Key), Int) -> List(FieldLayout)
+buildFieldLayoutsLoop <- (envOpt, fields, slot) =>
   match (fields) {
     @[] => [],
     @[f, ...rest] =>
+      let repr = match (envOpt) {
+        @Some(env) => exportErasedTermReprInEnv(env, f.type),
+        @None => exportErasedTermRepr(f.type)
+      } in
       let fl: FieldLayout = {
         slot = slot,
         name = f.name,
         mult = multToHint(f.multiplicity),
-        repr = exportErasedTermRepr(f.type)
+        repr = repr
       } in
-      [fl, ...buildFieldLayoutsLoop(rest, slot + 1)]
+      [fl, ...buildFieldLayoutsLoop(envOpt, rest, slot + 1)]
   }
 
-buildDefinitionLayout: CoreDef -> Maybe(LayoutDef)
-buildDefinitionLayout = def =>
+buildDefinitionLayoutWithEnv: (Maybe(GlobalEnv), CoreDef) -> Maybe(LayoutDef)
+buildDefinitionLayoutWithEnv = (envOpt, def) =>
   if def.id == "std:Fin" then
     Some(
       ChoiceLayout(
@@ -529,17 +830,26 @@ buildDefinitionLayout = def =>
                 primKind,
                 mapList<ConstructorSpec, CtorLayout>(
                   ctors,
-                  s => buildCtorLayout(ctors, s)
+                  s => buildCtorLayout(envOpt, ctors, s)
                 )
               )
             ),
           @Newtype(_, underlying, _) =>
-            Some(NewtypeLayout(def.id, exportErasedTermRepr(underlying))),
+            let repr = match (envOpt) {
+              @Some(env) => exportErasedTermReprInEnv(env, underlying),
+              @None => exportErasedTermRepr(underlying)
+            } in
+            Some(NewtypeLayout(def.id, repr)),
           @RecordType(fields, _) =>
-            Some(RecordLayout(def.id, buildFieldLayoutsLoop(fields, 0))),
+            Some(
+              RecordLayout(def.id, buildFieldLayoutsLoop(envOpt, fields, 0))
+            ),
           _ => None
         }
     }
+
+buildDefinitionLayout: CoreDef -> Maybe(LayoutDef)
+buildDefinitionLayout = def => buildDefinitionLayoutWithEnv(None, def)
 
 builtinScalarLayouts: () -> List(LayoutDef)
 builtinScalarLayouts = () =>
@@ -553,25 +863,28 @@ builtinScalarLayouts = () =>
       ScalarLayout(desc.id, kindStr, desc.bits, desc.signed, desc.ffiDescriptor)
   )
 
-addDefsLayoutsLoop: (List(CoreDef), M.Map(String, Bool), List(LayoutDef)) -> {
-  seen: M.Map(String, Bool),
-  revLayouts: List(LayoutDef)
-}
-addDefsLayoutsLoop <- (defs, seen, revLayouts) =>
+addDefsLayoutsLoop: (
+  GlobalEnv,
+  List(CoreDef),
+  M.Map(String, Bool),
+  List(LayoutDef)
+) -> { seen: M.Map(String, Bool), revLayouts: List(LayoutDef) }
+addDefsLayoutsLoop <- (globalEnv, defs, seen, revLayouts) =>
   match (defs) {
     @[] => { seen = seen, revLayouts = revLayouts },
     @[def, ...rest] =>
       if M.member<String, Bool>(seen, def.id) then
-        addDefsLayoutsLoop(rest, seen, revLayouts)
+        addDefsLayoutsLoop(globalEnv, rest, seen, revLayouts)
       else
-        match (buildDefinitionLayout(def)) {
+        match (buildDefinitionLayoutWithEnv(Some(globalEnv), def)) {
           @Some(layout) =>
             addDefsLayoutsLoop(
+              globalEnv,
               rest,
               M.insert<String, Bool>(seen, def.id, True),
               [layout, ...revLayouts]
             ),
-          @None => addDefsLayoutsLoop(rest, seen, revLayouts)
+          @None => addDefsLayoutsLoop(globalEnv, rest, seen, revLayouts)
         }
   }
 
@@ -589,13 +902,18 @@ collectLayouts = checked =>
         @None => acc
       }
   ) in
-  let r1 = addDefsLayoutsLoop(forcedDefs, seen0, rev0) in
-  let r2 = addDefsLayoutsLoop(checked.definitions, r1.seen, r1.revLayouts) in
+  let r1 = addDefsLayoutsLoop(globalEnv, forcedDefs, seen0, rev0) in
+  let r2 = addDefsLayoutsLoop(
+    globalEnv,
+    checked.definitions,
+    r1.seen,
+    r1.revLayouts
+  ) in
   let envDefs = mapList<Pair(String, CoreDef), CoreDef>(
     globalEnvToList(globalEnv),
     p => p.second
   ) in
-  let r3 = addDefsLayoutsLoop(envDefs, r2.seen, r2.revLayouts) in
+  let r3 = addDefsLayoutsLoop(globalEnv, envDefs, r2.seen, r2.revLayouts) in
   reverse<LayoutDef>(r3.revLayouts)
 
 ffiDescriptorToSexpr: FrontFfiDescriptor -> Sexpr
@@ -985,6 +1303,7 @@ export {
   multToHint,
   exportErasedGlobalRepr,
   exportErasedTermRepr,
+  exportErasedTermReprInEnv,
   buildSignatureHint,
   buildDefinitionLayout,
   collectLayouts,

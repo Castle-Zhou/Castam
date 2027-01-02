@@ -9,7 +9,21 @@ MultHint = choice {
   MultErased
 }
 
-ReprHint = choice {
+SimdKind = choice {
+  Simd16u8,
+  Simd4f32,
+  Simd2f64,
+  Simd4i32,
+  Simd4u32
+}
+
+MaskKind = choice {
+  SimdMask16,
+  SimdMask4,
+  SimdMask2
+}
+
+ReprHint <- choice {
   ReprInt,
   ReprInt8,
   ReprInt16,
@@ -22,14 +36,17 @@ ReprHint = choice {
   ReprFloat32,
   ReprFloat64,
   ReprScalar,
+  ReprSimd(SimdKind),
+  ReprMask(MaskKind),
   ReprBool,
   ReprChar,
   ReprString,
   ReprUnit,
   ReprNat,
   ReprFin,
-  ReprArray,
-  ReprMutArray,
+  ReprArray(elem: Maybe(ReprHint)),
+  ReprMutArray(elem: Maybe(ReprHint)),
+  ReprReadSlice(elem: Maybe(ReprHint)),
   ReprFn,
   ReprRecord,
   ReprChoice,
@@ -166,6 +183,8 @@ ErasedProgram = {
 export {
   EntryKind,
   MultHint,
+  SimdKind,
+  MaskKind,
   ReprHint,
   CtorTag,
   ChoicePrimKind,

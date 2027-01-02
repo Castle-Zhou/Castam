@@ -1104,7 +1104,7 @@ tests = [
                             mkParam(6, "v0", TyChoice(None)),
                             vectConsExpr(AVar(0), AVar(5)),
                             BLet(
-                              mkParam(7, "arr", TyArray),
+                              mkParam(7, "arr", TyArray(None)),
                               EOracleCall("std:arrayFromVect", [AVar(6)]),
                               BLet(
                                 mkParam(8, "elem1", TyString),
@@ -1119,7 +1119,7 @@ tests = [
                                     [ALit(LitString("X")), ALit(LitString("1"))]
                                   ),
                                   BLet(
-                                    mkParam(10, "arr2", TyArray),
+                                    mkParam(10, "arr2", TyArray(None)),
                                     EOracleCall(
                                       "std:arrayModify",
                                       [AVar(7), ALit(LitFin(1)), AVar(9)]
@@ -1143,7 +1143,7 @@ tests = [
                                             ctorName = Some("Some"),
                                             uniqueId = None,
                                             binders = [
-                                              mkParam(12, "sl", TyArray)
+                                              mkParam(12, "sl", TyArray(None))
                                             ],
                                             body = BLet(
                                               mkParam(

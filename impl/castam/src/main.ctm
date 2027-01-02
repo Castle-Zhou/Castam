@@ -18,6 +18,7 @@ import impl "cir/ast"
 @{ lowerProgram } = import("cir/lower")
 import impl "cir/lower"
 @{ optimizeTailRec } = import("cir/tro")
+@{ propagateTypes } = import("cir/typeprop")
 @{ validateCir } = import("cir/validate")
 import impl "cir/validate"
 import impl "cir/oracle"
@@ -126,7 +127,7 @@ emitCOptsParser: Cli.Parser(EmitCOpts) = Cli.map4(
     "report",
     None,
     "KINDS",
-    "Print layout/alloc report to stderr (layout,alloc)"
+    "Print layout/alloc/types report to stderr (layout,alloc,types)"
   ),
   (out, splitDir, chunks, report) => {
     out = out,
@@ -256,7 +257,8 @@ compileCirFromErased: ErasedProgram -> Result(CirProgram, String)
 compileCirFromErased = erased =>
   let @Ok(cir0) = lowerProgram(erased)
     else! @Err(e) => Err("lower error: " + show(e)) in
-  let cir = optimizeTailRec(cir0) in
+  let cir1 = optimizeTailRec(cir0) in
+  let cir = propagateTypes(cir1) in
   let @Ok(_) = validateCir(cir)
     else! @Err(errs) =>
       Err("validate error: " + Strings.join(map(errs, show), "; ")) in

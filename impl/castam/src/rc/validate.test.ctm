@@ -92,66 +92,64 @@ expectOkRc = prog =>
 
 expectErrCount: (CirRcProgram, Nat, List(RcValidateError -> Bool)) -> TestResult
 expectErrCount = (prog, expectedCount, preds) =>
-  let @Err(errs) = validateCirRc(prog)
-    else! @Ok(_) => expectEq("Ok", "Err") in
+  let @Err(errs) = validateCirRc(prog) else! @Ok(_) => expectEq("Ok", "Err") in
   expectAll([
     expectEq(length(errs), expectedCount),
     ...map(preds, pred => expectTrue(hasErrPred(errs, pred)))
   ])
 
-sexprFullProgram: CirRcProgram =
-  let helperFn: RcFn = {
-    id = "helper",
-    name = Some("helper"),
-    params = [mkParam(10, Some("a"), TyNatPrim, Affine, Borrowed)],
-    retType = TyNatPrim,
-    body = RInc(10, 1, RReturn(AVar(10)))
-  } in
-  let initFn: RcFn = mkConstFn("init_g", RReturn(ALit(LitFin(0)))) in
-  let mainFn: RcFn = {
-    id = "main",
-    name = Some("main"),
-    params = [
-      mkParam(0, Some("xs"), TyChoice(None), Unrestricted, Owned),
-      mkParam(1, Some("rec"), TyRecord(None), Unrestricted, Owned)
-    ],
-    retType = TyRecord(None),
-    body = RMarkShared(
-      1,
+sexprFullProgram: CirRcProgram = let helperFn: RcFn = {
+  id = "helper",
+  name = Some("helper"),
+  params = [mkParam(10, Some("a"), TyNatPrim, Affine, Borrowed)],
+  retType = TyNatPrim,
+  body = RInc(10, 1, RReturn(AVar(10)))
+} in
+let initFn: RcFn = mkConstFn("init_g", RReturn(ALit(LitFin(0)))) in
+let mainFn: RcFn = {
+  id = "main",
+  name = Some("main"),
+  params = [
+    mkParam(0, Some("xs"), TyChoice(None), Unrestricted, Owned),
+    mkParam(1, Some("rec"), TyRecord(None), Unrestricted, Owned)
+  ],
+  retType = TyRecord(None),
+  body = RMarkShared(
+    1,
+    RLet(
+      mkSlotParam(2, "cslot"),
+      RReset(0, 2),
       RLet(
-        mkSlotParam(2, "cslot"),
-        RReset(0, 2),
+        mkOwnedInt(3, "node"),
+        RReuse(
+          2,
+          IntTag(1),
+          Some("Cons"),
+          Some("list:Cons"),
+          [ALit(LitInt(1)), ALit(LitInt(2))]
+        ),
         RLet(
-          mkOwnedInt(3, "node"),
-          RReuse(
-            2,
-            IntTag(1),
-            Some("Cons"),
-            Some("list:Cons"),
-            [ALit(LitInt(1)), ALit(LitInt(2))]
-          ),
+          mkSlotParam(4, "rslot"),
+          RResetRecord(1, 2),
           RLet(
-            mkSlotParam(4, "rslot"),
-            RResetRecord(1, 2),
-            RLet(
-              mkParam(5, Some("rec2"), TyRecord(None), Unrestricted, Owned),
-              RReuseRecord(4, [AVar(3), ALit(LitInt(3))]),
-              RRelease(3, RDec(3, RReturn(AVar(5))))
-            )
+            mkParam(5, Some("rec2"), TyRecord(None), Unrestricted, Owned),
+            RReuseRecord(4, [AVar(3), ALit(LitInt(3))]),
+            RRelease(3, RDec(3, RReturn(AVar(5))))
           )
         )
       )
     )
-  } in
-  {
-    layouts = [NewtypeLayout("Wrap", ReprNat)],
-    oracles = [{ id = "io:read", arity = Some(1), domain = Some("io") }],
-    ffi = [SList([Sym("ffi"), Sym("noop")])],
-    globals = [{ id = "g0", initFnId = "init_g" }],
-    fns = [helperFn, initFn, mainFn],
-    entry = Some("main"),
-    entryKind = Some(EntryZero)
-  }
+  )
+} in
+{
+  layouts = [NewtypeLayout("Wrap", ReprNat)],
+  oracles = [{ id = "io:read", arity = Some(1), domain = Some("io") }],
+  ffi = [SList([Sym("ffi"), Sym("noop")])],
+  globals = [{ id = "g0", initFnId = "init_g" }],
+  fns = [helperFn, initFn, mainFn],
+  entry = Some("main"),
+  entryKind = Some(EntryZero)
+}
 
 tests: List(Test) = [
   suite(
@@ -188,8 +186,9 @@ tests: List(Test) = [
                 expectFalse(isStaticallyImmediate(TyScalar(SFloat32))),
                 expectFalse(isStaticallyImmediate(TyScalar(SFloat64))),
                 expectFalse(isStaticallyImmediate(TyString)),
-                expectFalse(isStaticallyImmediate(TyArray)),
-                expectFalse(isStaticallyImmediate(TyMutArray)),
+                expectFalse(isStaticallyImmediate(TyArray(None))),
+                expectFalse(isStaticallyImmediate(TyMutArray(None))),
+                expectFalse(isStaticallyImmediate(TyReadSlice(None))),
                 expectFalse(isStaticallyImmediate(TyFn)),
                 expectFalse(isStaticallyImmediate(TyRecord(None))),
                 expectFalse(isStaticallyImmediate(TyRecord(Some("Pt")))),
@@ -245,7 +244,13 @@ tests: List(Test) = [
                         uniqueId = None,
                         binders = [],
                         body = RLet(
-                          mkParam(3, Some("r1"), TyChoice(None), Unrestricted, Owned),
+                          mkParam(
+                            3,
+                            Some("r1"),
+                            TyChoice(None),
+                            Unrestricted,
+                            Owned
+                          ),
                           RReuse(
                             2,
                             IntTag(1),
@@ -262,7 +267,13 @@ tests: List(Test) = [
                         uniqueId = None,
                         binders = [],
                         body = RLet(
-                          mkParam(4, Some("r2"), TyChoice(None), Unrestricted, Owned),
+                          mkParam(
+                            4,
+                            Some("r2"),
+                            TyChoice(None),
+                            Unrestricted,
+                            Owned
+                          ),
                           RReuse(
                             2,
                             IntTag(2),
@@ -278,7 +289,13 @@ tests: List(Test) = [
                       RDec(
                         2,
                         RLet(
-                          mkParam(5, Some("fallback"), TyChoice(None), Unrestricted, Owned),
+                          mkParam(
+                            5,
+                            Some("fallback"),
+                            TyChoice(None),
+                            Unrestricted,
+                            Owned
+                          ),
                           RMakeCtor(IntTag(0), Some("Nil"), None, []),
                           RReturn(AVar(5))
                         )
@@ -298,13 +315,21 @@ tests: List(Test) = [
                 params = [
                   mkOwnedInt(0, "flag"),
                   mkParam(1, Some("xs"), TyChoice(None), Unrestricted, Owned),
-                  mkParam(2, Some("fallback"), TyChoice(None), Unrestricted, Owned)
+                  mkParam(
+                    2,
+                    Some("fallback"),
+                    TyChoice(None),
+                    Unrestricted,
+                    Owned
+                  )
                 ],
                 retType = TyChoice(None),
                 body = RJoinDecl(
                   1,
                   True,
-                  [mkParam(3, Some("cur"), TyChoice(None), Unrestricted, Owned)],
+                  [
+                    mkParam(3, Some("cur"), TyChoice(None), Unrestricted, Owned)
+                  ],
                   RLet(
                     mkSlotParam(4, "s"),
                     RReset(3, 1),
@@ -321,8 +346,20 @@ tests: List(Test) = [
                       ],
                       Some(
                         RLet(
-                          mkParam(5, Some("next"), TyChoice(None), Unrestricted, Owned),
-                          RReuse(4, IntTag(1), Some("Step"), None, [ALit(LitInt(0))]),
+                          mkParam(
+                            5,
+                            Some("next"),
+                            TyChoice(None),
+                            Unrestricted,
+                            Owned
+                          ),
+                          RReuse(
+                            4,
+                            IntTag(1),
+                            Some("Step"),
+                            None,
+                            [ALit(LitInt(0))]
+                          ),
                           RJump(1, [AVar(5)])
                         )
                       )
@@ -352,7 +389,13 @@ tests: List(Test) = [
                     False,
                     [],
                     RLet(
-                      mkParam(3, Some("r1"), TyRecord(None), Unrestricted, Owned),
+                      mkParam(
+                        3,
+                        Some("r1"),
+                        TyRecord(None),
+                        Unrestricted,
+                        Owned
+                      ),
                       RReuseRecord(2, [AVar(0)]),
                       RReturn(AVar(3))
                     ),
@@ -367,7 +410,13 @@ tests: List(Test) = [
                           body = RDec(
                             2,
                             RLet(
-                              mkParam(4, Some("r2"), TyRecord(None), Unrestricted, Owned),
+                              mkParam(
+                                4,
+                                Some("r2"),
+                                TyRecord(None),
+                                Unrestricted,
+                                Owned
+                              ),
                               RMakeRecord([AVar(0)]),
                               RReturn(AVar(4))
                             )
@@ -481,7 +530,13 @@ tests: List(Test) = [
                       mkOwnedInt(4, "bad_ctor"),
                       RReuse(3, IntTag(0), None, None, [AVar(0), AVar(1)]),
                       RLet(
-                        mkParam(5, Some("bad_rec"), TyRecord(None), Unrestricted, Owned),
+                        mkParam(
+                          5,
+                          Some("bad_rec"),
+                          TyRecord(None),
+                          Unrestricted,
+                          Owned
+                        ),
                         RReuseRecord(2, [AVar(0), AVar(1)]),
                         RReturn(AVar(5))
                       )
@@ -493,9 +548,11 @@ tests: List(Test) = [
                 mkEmptyProgram([fn], None),
                 2,
                 [
-                  @ReuseSlotKindMismatch("kind_mismatch", 3, True, False) => True
+                  @ReuseSlotKindMismatch("kind_mismatch", 3, @True, @False) =>
+                    True
                   <| _ => False,
-                  @ReuseSlotKindMismatch("kind_mismatch", 2, False, True) => True
+                  @ReuseSlotKindMismatch("kind_mismatch", 2, @False, @True) =>
+                    True
                   <| _ => False
                 ]
               )
@@ -518,7 +575,13 @@ tests: List(Test) = [
                       mkOwnedInt(4, "bad_c"),
                       RReuse(2, IntTag(0), None, None, [AVar(0)]),
                       RLet(
-                        mkParam(5, Some("bad_r"), TyRecord(None), Unrestricted, Owned),
+                        mkParam(
+                          5,
+                          Some("bad_r"),
+                          TyRecord(None),
+                          Unrestricted,
+                          Owned
+                        ),
                         RReuseRecord(3, [AVar(0), AVar(1), ALit(LitInt(3))]),
                         RReturn(AVar(5))
                       )

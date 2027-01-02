@@ -3,6 +3,8 @@ import impl "utils/sexpr"
 @{
   EntryKind,
   MultHint,
+  SimdKind,
+  MaskKind,
   ReprHint,
   CtorTag,
   ChoicePrimKind,
@@ -170,7 +172,7 @@ decodeMultHint = (path, sexpr) =>
   }
 
 decodeReprHint: (String, Sexpr) -> Result(ReprHint, DecodeErr)
-decodeReprHint = (path, sexpr) =>
+decodeReprHint <- (path, sexpr) =>
   match (sexpr) {
     @Sym(":int") => Ok(ReprInt),
     @Sym(":int8") => Ok(ReprInt8),
@@ -184,14 +186,35 @@ decodeReprHint = (path, sexpr) =>
     @Sym(":float32") => Ok(ReprFloat32),
     @Sym(":float64") => Ok(ReprFloat64),
     @Sym(":scalar") => Ok(ReprScalar),
+    @Sym(":vec16u8") => Ok(ReprSimd(Simd16u8)),
+    @Sym(":vec4f32") => Ok(ReprSimd(Simd4f32)),
+    @Sym(":vec2f64") => Ok(ReprSimd(Simd2f64)),
+    @Sym(":vec4i32") => Ok(ReprSimd(Simd4i32)),
+    @Sym(":vec4u32") => Ok(ReprSimd(Simd4u32)),
+    @Sym(":mask16") => Ok(ReprMask(SimdMask16)),
+    @Sym(":mask4") => Ok(ReprMask(SimdMask4)),
+    @Sym(":mask2") => Ok(ReprMask(SimdMask2)),
     @Sym(":bool") => Ok(ReprBool),
     @Sym(":char") => Ok(ReprChar),
     @Sym(":string") => Ok(ReprString),
     @Sym(":unit") => Ok(ReprUnit),
     @Sym(":nat") => Ok(ReprNat),
     @Sym(":fin") => Ok(ReprFin),
-    @Sym(":array") => Ok(ReprArray),
-    @Sym(":mut-array") => Ok(ReprMutArray),
+    @Sym(":array") => Ok(ReprArray(None)),
+    @Sym(":mut-array") => Ok(ReprMutArray(None)),
+    @Sym(":read-slice") => Ok(ReprReadSlice(None)),
+    @SList(@[@Sym(":array"), elemSexpr]) =>
+      let @Ok(elem) = decodeReprHint(path + ".array", elemSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(ReprArray(Some(elem))),
+    @SList(@[@Sym(":mut-array"), elemSexpr]) =>
+      let @Ok(elem) = decodeReprHint(path + ".mut-array", elemSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(ReprMutArray(Some(elem))),
+    @SList(@[@Sym(":read-slice"), elemSexpr]) =>
+      let @Ok(elem) = decodeReprHint(path + ".read-slice", elemSexpr)
+        else! @Err(e) => Err(e) in
+      Ok(ReprReadSlice(Some(elem))),
     @Sym(":fn") => Ok(ReprFn),
     @Sym(":record") => Ok(ReprRecord),
     @Sym(":choice") => Ok(ReprChoice),

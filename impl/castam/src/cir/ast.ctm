@@ -4,6 +4,8 @@ import impl "utils/sexpr"
   CtorTag,
   EntryKind,
   MultHint,
+  SimdKind,
+  MaskKind,
   ReprHint,
   ChoicePrimKind,
   SlotLayout,
@@ -38,17 +40,20 @@ ScalarKind = choice {
   SFloat64
 }
 
-CirType = choice {
+CirType <- choice {
   TyUnit,
   TyBool,
   TyChar,
   TyString,
   TyInt,
   TyScalar(ScalarKind),
+  TySimd(SimdKind),
+  TyMask(MaskKind),
   TyNatPrim,
   TyFinPrim,
-  TyArray,
-  TyMutArray,
+  TyArray(elem: Maybe(CirType)),
+  TyMutArray(elem: Maybe(CirType)),
+  TyReadSlice(elem: Maybe(CirType)),
   TyFn,
   TyRecord(layoutId: Maybe(String)),
   TyChoice(layoutId: Maybe(String)),
@@ -153,8 +158,22 @@ multHintToSexpr =
   <| @MultLinear => Sym(":linear")
   <| @MultErased => Sym(":erased")
 
+simdKindToSexpr: SimdKind -> Sexpr
+simdKindToSexpr =
+  @Simd16u8 => Sym(":vec16u8")
+  <| @Simd4f32 => Sym(":vec4f32")
+  <| @Simd2f64 => Sym(":vec2f64")
+  <| @Simd4i32 => Sym(":vec4i32")
+  <| @Simd4u32 => Sym(":vec4u32")
+
+maskKindToSexpr: MaskKind -> Sexpr
+maskKindToSexpr =
+  @SimdMask16 => Sym(":mask16")
+  <| @SimdMask4 => Sym(":mask4")
+  <| @SimdMask2 => Sym(":mask2")
+
 reprHintToSexpr: ReprHint -> Sexpr
-reprHintToSexpr =
+reprHintToSexpr <-
   @ReprInt => Sym(":int")
   <| @ReprInt8 => Sym(":int8")
   <| @ReprInt16 => Sym(":int16")
@@ -167,14 +186,22 @@ reprHintToSexpr =
   <| @ReprFloat32 => Sym(":float32")
   <| @ReprFloat64 => Sym(":float64")
   <| @ReprScalar => Sym(":scalar")
+  <| @ReprSimd(k) => simdKindToSexpr(k)
+  <| @ReprMask(k) => maskKindToSexpr(k)
   <| @ReprBool => Sym(":bool")
   <| @ReprChar => Sym(":char")
   <| @ReprString => Sym(":string")
   <| @ReprUnit => Sym(":unit")
   <| @ReprNat => Sym(":nat")
   <| @ReprFin => Sym(":fin")
-  <| @ReprArray => Sym(":array")
-  <| @ReprMutArray => Sym(":mut-array")
+  <| @ReprArray(@None) => Sym(":array")
+  <| @ReprArray(@Some(elem)) => SList([Sym(":array"), reprHintToSexpr(elem)])
+  <| @ReprMutArray(@None) => Sym(":mut-array")
+  <| @ReprMutArray(@Some(elem)) =>
+    SList([Sym(":mut-array"), reprHintToSexpr(elem)])
+  <| @ReprReadSlice(@None) => Sym(":read-slice")
+  <| @ReprReadSlice(@Some(elem)) =>
+    SList([Sym(":read-slice"), reprHintToSexpr(elem)])
   <| @ReprFn => Sym(":fn")
   <| @ReprRecord => Sym(":record")
   <| @ReprChoice => Sym(":choice")
@@ -279,25 +306,49 @@ impl ToSexpr(ScalarKind) = {
     <| @SFloat64 => Sym("f64")
 }
 
+simdKindCirSexpr: SimdKind -> Sexpr
+simdKindCirSexpr =
+  @Simd16u8 => Sym("vec16u8")
+  <| @Simd4f32 => Sym("vec4f32")
+  <| @Simd2f64 => Sym("vec2f64")
+  <| @Simd4i32 => Sym("vec4i32")
+  <| @Simd4u32 => Sym("vec4u32")
+
+maskKindCirSexpr: MaskKind -> Sexpr
+maskKindCirSexpr =
+  @SimdMask16 => Sym("mask16")
+  <| @SimdMask4 => Sym("mask4")
+  <| @SimdMask2 => Sym("mask2")
+
+cirTypeToSexpr: CirType -> Sexpr
+cirTypeToSexpr <-
+  @TyUnit => Sym("unit")
+  <| @TyBool => Sym("bool")
+  <| @TyChar => Sym("char")
+  <| @TyString => Sym("string")
+  <| @TyInt => Sym("int")
+  <| @TyScalar(kind) => SList([Sym("scalar"), toSexpr(kind)])
+  <| @TySimd(kind) => SList([Sym("simd"), simdKindCirSexpr(kind)])
+  <| @TyMask(kind) => SList([Sym("mask"), maskKindCirSexpr(kind)])
+  <| @TyNatPrim => Sym("nat")
+  <| @TyFinPrim => Sym("fin")
+  <| @TyArray(@None) => Sym("array")
+  <| @TyArray(@Some(elem)) => SList([Sym("array"), cirTypeToSexpr(elem)])
+  <| @TyMutArray(@None) => Sym("mut-array")
+  <| @TyMutArray(@Some(elem)) => SList([Sym("mut-array"), cirTypeToSexpr(elem)])
+  <| @TyReadSlice(@None) => Sym("read-slice")
+  <| @TyReadSlice(@Some(elem)) =>
+    SList([Sym("read-slice"), cirTypeToSexpr(elem)])
+  <| @TyFn => Sym("fn")
+  <| @TyRecord(layoutId) => SList([Sym("record"), toSexpr(layoutId)])
+  <| @TyChoice(layoutId) => SList([Sym("choice"), toSexpr(layoutId)])
+  <| @TyNewtype(layoutId) => SList([Sym("newtype"), toSexpr(layoutId)])
+  <| @TyPoly => Sym("poly")
+  <| @TyErased => Sym("erased")
+  <| @TyUnknown => Sym("unknown")
+
 impl ToSexpr(CirType) = {
-  toSexpr =
-    @TyUnit => Sym("unit")
-    <| @TyBool => Sym("bool")
-    <| @TyChar => Sym("char")
-    <| @TyString => Sym("string")
-    <| @TyInt => Sym("int")
-    <| @TyScalar(kind) => SList([Sym("scalar"), toSexpr(kind)])
-    <| @TyNatPrim => Sym("nat")
-    <| @TyFinPrim => Sym("fin")
-    <| @TyArray => Sym("array")
-    <| @TyMutArray => Sym("mut-array")
-    <| @TyFn => Sym("fn")
-    <| @TyRecord(layoutId) => SList([Sym("record"), toSexpr(layoutId)])
-    <| @TyChoice(layoutId) => SList([Sym("choice"), toSexpr(layoutId)])
-    <| @TyNewtype(layoutId) => SList([Sym("newtype"), toSexpr(layoutId)])
-    <| @TyPoly => Sym("poly")
-    <| @TyErased => Sym("erased")
-    <| @TyUnknown => Sym("unknown")
+  toSexpr = cirTypeToSexpr
 }
 
 impl ToSexpr(CirParam) = {
@@ -479,12 +530,102 @@ impl Show(CirProgram) = {
   show = x => show(toSexpr(x))
 }
 
+eqScalarKind: (ScalarKind, ScalarKind) -> Bool
+eqScalarKind = (a, b) =>
+  match (a, b) {
+    (@SInt8, @SInt8) => True,
+    (@SInt16, @SInt16) => True,
+    (@SInt32, @SInt32) => True,
+    (@SInt64, @SInt64) => True,
+    (@SUInt8, @SUInt8) => True,
+    (@SUInt16, @SUInt16) => True,
+    (@SUInt32, @SUInt32) => True,
+    (@SUInt64, @SUInt64) => True,
+    (@SFloat32, @SFloat32) => True,
+    (@SFloat64, @SFloat64) => True,
+    _ => False
+  }
+
+eqSimdKind: (SimdKind, SimdKind) -> Bool
+eqSimdKind = (a, b) =>
+  match (a, b) {
+    (@Simd16u8, @Simd16u8) => True,
+    (@Simd4f32, @Simd4f32) => True,
+    (@Simd2f64, @Simd2f64) => True,
+    (@Simd4i32, @Simd4i32) => True,
+    (@Simd4u32, @Simd4u32) => True,
+    _ => False
+  }
+
+eqMaskKind: (MaskKind, MaskKind) -> Bool
+eqMaskKind = (a, b) =>
+  match (a, b) {
+    (@SimdMask16, @SimdMask16) => True,
+    (@SimdMask4, @SimdMask4) => True,
+    (@SimdMask2, @SimdMask2) => True,
+    _ => False
+  }
+
+eqMaybeStr: (Maybe(String), Maybe(String)) -> Bool
+eqMaybeStr = (a, b) =>
+  match (a, b) {
+    (@None, @None) => True,
+    (@Some(x), @Some(y)) => x == y,
+    _ => False
+  }
+
+mutual {
+  eqMaybeCirType: (Maybe(CirType), Maybe(CirType)) -> Bool
+  eqMaybeCirType <- (a, b) =>
+    match (a, b) {
+      (@None, @None) => True,
+      (@Some(x), @Some(y)) => eqCirType(x, y),
+      _ => False
+    }
+
+  eqCirType: (CirType, CirType) -> Bool
+  eqCirType <- (a, b) =>
+    match (a, b) {
+      (@TyUnit, @TyUnit) => True,
+      (@TyBool, @TyBool) => True,
+      (@TyChar, @TyChar) => True,
+      (@TyString, @TyString) => True,
+      (@TyInt, @TyInt) => True,
+      (@TyScalar(k1), @TyScalar(k2)) => eqScalarKind(k1, k2),
+      (@TySimd(k1), @TySimd(k2)) => eqSimdKind(k1, k2),
+      (@TyMask(k1), @TyMask(k2)) => eqMaskKind(k1, k2),
+      (@TyNatPrim, @TyNatPrim) => True,
+      (@TyFinPrim, @TyFinPrim) => True,
+      (@TyArray(e1), @TyArray(e2)) => eqMaybeCirType(e1, e2),
+      (@TyMutArray(e1), @TyMutArray(e2)) => eqMaybeCirType(e1, e2),
+      (@TyReadSlice(e1), @TyReadSlice(e2)) => eqMaybeCirType(e1, e2),
+      (@TyFn, @TyFn) => True,
+      (@TyRecord(l1), @TyRecord(l2)) => eqMaybeStr(l1, l2),
+      (@TyChoice(l1), @TyChoice(l2)) => eqMaybeStr(l1, l2),
+      (@TyNewtype(l1), @TyNewtype(l2)) => l1 == l2,
+      (@TyPoly, @TyPoly) => True,
+      (@TyErased, @TyErased) => True,
+      (@TyUnknown, @TyUnknown) => True,
+      _ => False
+    }
+}
+
+impl Eq(ScalarKind) = {
+  eq = eqScalarKind
+}
+
+impl Eq(CirType) = {
+  eq = eqCirType
+}
+
 export {
   VarId,
   FnId,
   JpId,
   Mult,
   ScalarKind,
+  SimdKind,
+  MaskKind,
   CirType,
   CirParam,
   CirLit,
@@ -494,5 +635,9 @@ export {
   CirBlock,
   CirFn,
   CirGlobalInit,
-  CirProgram
+  CirProgram,
+  eqScalarKind,
+  eqSimdKind,
+  eqMaskKind,
+  eqCirType
 }

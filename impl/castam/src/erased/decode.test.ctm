@@ -4,6 +4,8 @@ import impl "utils/sexpr"
 @{
   EntryKind,
   MultHint,
+  SimdKind,
+  MaskKind,
   ReprHint,
   CtorTag,
   ChoicePrimKind,
@@ -71,8 +73,22 @@ ctorTagStr =
   <| @StrTag(s) => "str:" + s
   <| @UnitTag => "unit"
 
+simdTag: SimdKind -> String
+simdTag =
+  @Simd16u8 => "vec16u8"
+  <| @Simd4f32 => "vec4f32"
+  <| @Simd2f64 => "vec2f64"
+  <| @Simd4i32 => "vec4i32"
+  <| @Simd4u32 => "vec4u32"
+
+maskTag: MaskKind -> String
+maskTag =
+  @SimdMask16 => "mask16"
+  <| @SimdMask4 => "mask4"
+  <| @SimdMask2 => "mask2"
+
 reprTag: ReprHint -> String
-reprTag =
+reprTag <-
   @ReprInt => "int"
   <| @ReprInt8 => "int8"
   <| @ReprInt16 => "int16"
@@ -85,14 +101,20 @@ reprTag =
   <| @ReprFloat32 => "float32"
   <| @ReprFloat64 => "float64"
   <| @ReprScalar => "scalar"
+  <| @ReprSimd(k) => simdTag(k)
+  <| @ReprMask(k) => maskTag(k)
   <| @ReprBool => "bool"
   <| @ReprChar => "char"
   <| @ReprString => "string"
   <| @ReprUnit => "unit"
   <| @ReprNat => "nat"
   <| @ReprFin => "fin"
-  <| @ReprArray => "array"
-  <| @ReprMutArray => "mut-array"
+  <| @ReprArray(@None) => "array"
+  <| @ReprArray(@Some(e)) => "array(" + reprTag(e) + ")"
+  <| @ReprMutArray(@None) => "mut-array"
+  <| @ReprMutArray(@Some(e)) => "mut-array(" + reprTag(e) + ")"
+  <| @ReprReadSlice(@None) => "read-slice"
+  <| @ReprReadSlice(@Some(e)) => "read-slice(" + reprTag(e) + ")"
   <| @ReprFn => "fn"
   <| @ReprRecord => "record"
   <| @ReprChoice => "choice"

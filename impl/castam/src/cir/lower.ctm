@@ -194,6 +194,26 @@ multHintToMult =
   <| @MultAffine => Affine
   <| @MultLinear => Linear
 
+scalarLayoutCirType: (String, Maybe(Int), Bool) -> CirType
+scalarLayoutCirType = (kind, bits, signed) =>
+  if kind == ":integer" then
+    match (bits) {
+      @None => TyInt,
+      @Some(8) => TyScalar(if signed then SInt8 else SUInt8),
+      @Some(16) => TyScalar(if signed then SInt16 else SUInt16),
+      @Some(32) => TyScalar(if signed then SInt32 else SUInt32),
+      @Some(64) => TyScalar(if signed then SInt64 else SUInt64),
+      _ => TyUnknown
+    }
+  else if kind == ":float" then
+    match (bits) {
+      @Some(32) => TyScalar(SFloat32),
+      @Some(64) => TyScalar(SFloat64),
+      _ => TyUnknown
+    }
+  else
+    TyUnknown
+
 collectLayoutTypes: (List(LayoutDef), Maps.Map(String, CirType)) ->
   Maps.Map(String, CirType)
 collectLayoutTypes <- (layouts, acc) =>
@@ -201,7 +221,8 @@ collectLayoutTypes <- (layouts, acc) =>
     @[] => acc,
     @[layout, ...rest] =>
       let nextAcc = match (layout) {
-        @ScalarLayout(id, _, _, _, _) => Maps.insert(acc, id, TyUnknown),
+        @ScalarLayout(id, kind, bits, signed, _) =>
+          Maps.insert(acc, id, scalarLayoutCirType(kind, bits, signed)),
         @ChoiceLayout(id, @PrimNat, _) => Maps.insert(acc, id, TyNatPrim),
         @ChoiceLayout(id, @PrimFin, _) => Maps.insert(acc, id, TyFinPrim),
         @ChoiceLayout(id, @PrimChoice, _) =>
@@ -213,7 +234,7 @@ collectLayoutTypes <- (layouts, acc) =>
   }
 
 reprHintToCirType: (ReprHint, Maps.Map(String, CirType)) -> CirType
-reprHintToCirType = (repr, layoutTypes) =>
+reprHintToCirType <- (repr, layoutTypes) =>
   match (repr) {
     @ReprInt => TyInt,
     @ReprInt8 => TyScalar(SInt8),
@@ -227,14 +248,23 @@ reprHintToCirType = (repr, layoutTypes) =>
     @ReprFloat32 => TyScalar(SFloat32),
     @ReprFloat64 => TyScalar(SFloat64),
     @ReprScalar | @ReprNewtype | @ReprUnknown => TyUnknown,
+    @ReprSimd(k) => TySimd(k),
+    @ReprMask(k) => TyMask(k),
     @ReprBool => TyBool,
     @ReprChar => TyChar,
     @ReprString => TyString,
     @ReprUnit => TyUnit,
     @ReprNat => TyNatPrim,
     @ReprFin => TyFinPrim,
-    @ReprArray => TyArray,
-    @ReprMutArray => TyMutArray,
+    @ReprArray(@None) => TyArray(None),
+    @ReprArray(@Some(elem)) =>
+      TyArray(Some(reprHintToCirType(elem, layoutTypes))),
+    @ReprMutArray(@None) => TyMutArray(None),
+    @ReprMutArray(@Some(elem)) =>
+      TyMutArray(Some(reprHintToCirType(elem, layoutTypes))),
+    @ReprReadSlice(@None) => TyReadSlice(None),
+    @ReprReadSlice(@Some(elem)) =>
+      TyReadSlice(Some(reprHintToCirType(elem, layoutTypes))),
     @ReprFn => TyFn,
     @ReprRecord => TyRecord(None),
     @ReprChoice => TyChoice(None),

@@ -5,15 +5,18 @@ Strings = import("std:string")
   ChoicePrimKind,
   FieldLayout,
   LayoutDef,
+  MaskKind,
   MultHint,
   ReprHint
 } = import("erased/ast")
+@{ CirType } = import("cir/ast")
 @{
   CirRcProgram,
   RcAlt,
   RcBlock,
   RcExpr,
   RcFn,
+  RcParam,
   isPrimitiveCtor
 } = import("rc/ast")
 
@@ -30,7 +33,21 @@ FnAllocCounts = {
   loops: Int
 }
 
-ReportKind = choice { KindLayout, KindAlloc }
+FnTypeCounts = { known: Int, unknown: Int, scalar: Int, simd: Int, arrays: Int }
+
+ReportKind = choice {
+  KindLayout,
+  KindAlloc,
+  KindTypes
+}
+
+emptyTypeCounts: FnTypeCounts = {
+  known = 0,
+  unknown = 0,
+  scalar = 0,
+  simd = 0,
+  arrays = 0
+}
 
 emptyAllocCounts: FnAllocCounts = {
   allocs = 0,
@@ -118,6 +135,9 @@ mutual {
       @ReprInt32 | @ReprUInt32 | @ReprFloat32 | @ReprChar => Unboxed(4, 4),
       @ReprInt64 | @ReprUInt64 | @ReprFloat64 | @ReprNat | @ReprFin =>
         Unboxed(8, 8),
+      @ReprSimd(_) => Unboxed(16, 16),
+      @ReprMask(@SimdMask16) => Unboxed(2, 2),
+      @ReprMask(@SimdMask4) | @ReprMask(@SimdMask2) => Unboxed(1, 1),
       @ReprUnit | @ReprErased => Unboxed(0, 1),
       @ReprRef(id) =>
         if Sets.member(visited, id) then
@@ -391,19 +411,95 @@ formatFnAllocLine = fn =>
 formatAllocReport: CirRcProgram -> String
 formatAllocReport = prog => Strings.join(map(prog.fns, formatFnAllocLine), "\n")
 
+countCirType: (CirType, FnTypeCounts) -> FnTypeCounts
+countCirType = (ty, c) =>
+  match (ty) {
+    @TyUnknown | @TyPoly => { ...c, unknown = c.unknown + 1 },
+    @TyScalar(_) => { ...c, known = c.known + 1, scalar = c.scalar + 1 },
+    @TySimd(_) | @TyMask(_) => { ...c, known = c.known + 1, simd = c.simd + 1 },
+    @TyArray(@Some(_)) | @TyMutArray(@Some(_)) | @TyReadSlice(@Some(_)) => {
+      ...c,
+      known = c.known + 1,
+      arrays = c.arrays + 1
+    },
+    _ => { ...c, known = c.known + 1 }
+  }
+
+countRcParams: (List(RcParam), FnTypeCounts) -> FnTypeCounts
+countRcParams <- (params, c) =>
+  match (params) {
+    @[] => c,
+    @[p, ...rest] => countRcParams(rest, countCirType(p.ty, c))
+  }
+
+mutual {
+  countTypesAlts: (List(RcAlt), FnTypeCounts) -> FnTypeCounts
+  countTypesAlts <- (alts, c) =>
+    match (alts) {
+      @[] => c,
+      @[alt, ...rest] =>
+        let c1 = countRcParams(alt.binders, c) in
+        countTypesAlts(rest, countTypesBlock(alt.body, c1))
+    }
+
+  countTypesBlock: (RcBlock, FnTypeCounts) -> FnTypeCounts
+  countTypesBlock <- (block, c) =>
+    match (block) {
+      @RLet(param, _, next) => countTypesBlock(next, countCirType(param.ty, c)),
+      @RInc(
+        _,
+        _,
+        next
+      ) | @RDec(_, next) | @RMarkShared(_, next) | @RRelease(_, next) =>
+        countTypesBlock(next, c),
+      @RJoinDecl(_, _, params, jpBody, next) =>
+        let c1 = countRcParams(params, c) in
+        let c2 = countTypesBlock(jpBody, c1) in
+        countTypesBlock(next, c2),
+      @RCase(_, alts, default) =>
+        let c1 = countTypesAlts(alts, c) in
+        match (default) {
+          @None => c1,
+          @Some(defBlock) => countTypesBlock(defBlock, c1)
+        },
+      @RTailCallDirect(
+        _,
+        _
+      ) | @RTailCallIndirect(_, _) | @RJump(_, _) | @RReturn(_) =>
+        c
+    }
+}
+
+formatFnTypeLine: RcFn -> String
+formatFnTypeLine = fn =>
+  let c0 = countCirType(
+    fn.retType,
+    countRcParams(fn.params, emptyTypeCounts)
+  ) in
+  let c = countTypesBlock(fn.body, c0) in
+  "types "
+    + fn.id
+    + ": known="
+    + show(c.known)
+    + " unknown="
+    + show(c.unknown)
+    + " scalar="
+    + show(c.scalar)
+    + " simd="
+    + show(c.simd)
+    + " arrays="
+    + show(c.arrays)
+
+formatTypeReport: CirRcProgram -> String
+formatTypeReport = prog => Strings.join(map(prog.fns, formatFnTypeLine), "\n")
+
 kindEquals: (ReportKind, ReportKind) -> Bool
 kindEquals = (a, b) =>
-  match (a) {
-    @KindLayout =>
-      match (b) {
-        @KindLayout => True,
-        @KindAlloc => False
-      },
-    @KindAlloc =>
-      match (b) {
-        @KindAlloc => True,
-        @KindLayout => False
-      }
+  match (a, b) {
+    (@KindLayout, @KindLayout) => True,
+    (@KindAlloc, @KindAlloc) => True,
+    (@KindTypes, @KindTypes) => True,
+    _ => False
   }
 
 hasReportKind: (List(ReportKind), ReportKind) -> Bool
@@ -433,6 +529,12 @@ parseReportKindsLoop <- (parts, acc) =>
         else
           [KindAlloc, ...acc] in
         parseReportKindsLoop(rest, nextAcc)
+      else if trimmed == "types" then
+        let nextAcc = if hasReportKind(acc, KindTypes) then
+          acc
+        else
+          [KindTypes, ...acc] in
+        parseReportKindsLoop(rest, nextAcc)
       else
         Err("unknown report kind: " + trimmed)
   }
@@ -452,7 +554,8 @@ renderReportSections <- (prog, kinds, acc) =>
     @[k, ...rest] =>
       let section = match (k) {
         @KindLayout => formatLayoutReport(prog),
-        @KindAlloc => formatAllocReport(prog)
+        @KindAlloc => formatAllocReport(prog),
+        @KindTypes => formatTypeReport(prog)
       } in
       let nextAcc = if section == "" then acc else [section, ...acc] in
       renderReportSections(prog, rest, nextAcc)
@@ -463,4 +566,9 @@ formatProgramReport = (prog, kindsSpec) =>
   let @Ok(kinds) = parseReportKinds(kindsSpec) else! @Err(e) => Err(e) in
   Ok(Strings.join(renderReportSections(prog, kinds, []), "\n"))
 
-export { formatLayoutReport, formatAllocReport, formatProgramReport }
+export {
+  formatLayoutReport,
+  formatAllocReport,
+  formatTypeReport,
+  formatProgramReport
+}

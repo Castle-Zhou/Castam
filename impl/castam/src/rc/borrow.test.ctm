@@ -476,10 +476,14 @@ testOracleParamModes = test(
   () =>
     let arrModCaller = mkFn(
       "setAt",
-      [mkParam(0, "arr", TyArray), mkIntParam(1, "i"), mkIntParam(2, "v")],
-      TyArray,
+      [
+        mkParam(0, "arr", TyArray(None)),
+        mkIntParam(1, "i"),
+        mkIntParam(2, "v")
+      ],
+      TyArray(None),
       BLet(
-        mkParam(3, "out", TyArray),
+        mkParam(3, "out", TyArray(None)),
         EOracleCall("std:arrayModify", [AVar(0), AVar(1), AVar(2)]),
         BReturn(AVar(3))
       )

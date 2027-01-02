@@ -1,0 +1,1043 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  makeBinder,
+  setGlobalDef
+} = import("core/ast")
+@{ standardCoreEnv } = import("core/builtins")
+@{
+  CtorTag,
+  ChoicePrimKind,
+  MultHint,
+  SimdKind,
+  MaskKind,
+  ReprHint,
+  FieldLayout,
+  LayoutDef,
+  ErasedProgram
+} = import("erased/ast")
+@{ decodeErasedSource } = import("erased/decode")
+@{ exportErasedTermReprInEnv } = import("erase/layout")
+@{ exportErasedProgramToString } = import("erase/export")
+@{
+  VarId,
+  FnId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram,
+  eqCirType
+} = import("cir/ast")
+import impl "cir/ast"
+@{ lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+@{ lubCirType, propagateTypes } = import("cir/typeprop")
+@{ lowerToCirRc } = import("rc/lower")
+@{
+  formatLayoutReport,
+  formatTypeReport,
+  formatProgramReport
+} = import("cir/report")
+
+fail: String -> TestResult
+fail = msg => expectEq(msg, "ok")
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+mkDef: (String, CoreTerm, Maybe(CoreTerm)) -> CoreDef
+mkDef = (id, sig, body) => {
+  id = id,
+  kind = DefAlias,
+  signature = sig,
+  body = body,
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = False,
+  runtimeRepresentation = ReprNone,
+  mutualGroupId = None,
+  span = None
+}
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkProg: (List(LayoutDef), List(CirGlobalInit), List(CirFn), Maybe(FnId)) ->
+  CirProgram
+mkProg = (layouts, globals, fns, entry) => {
+  layouts = layouts,
+  oracles = [],
+  ffi = [],
+  globals = globals,
+  fns = fns,
+  entry = entry,
+  entryKind = None
+}
+
+findFn: (List(CirFn), FnId) -> Maybe(CirFn)
+findFn <- (fns, id) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == id then Some(f) else findFn(rest, id)
+  }
+
+mutual {
+  findVarTypeInAlts: (List(CirAlt), VarId) -> Maybe(CirType)
+  findVarTypeInAlts <- (alts, targetId) =>
+    match (alts) {
+      @[] => None,
+      @[alt, ...rest] =>
+        match (findParamType(alt.binders, targetId)) {
+          @Some(ty) => Some(ty),
+          @None =>
+            match (findVarTypeInBlock(alt.body, targetId)) {
+              @Some(ty) => Some(ty),
+              @None => findVarTypeInAlts(rest, targetId)
+            }
+        }
+    }
+
+  findParamType: (List(CirParam), VarId) -> Maybe(CirType)
+  findParamType <- (params, targetId) =>
+    match (params) {
+      @[] => None,
+      @[p, ...rest] =>
+        if p.id == targetId then Some(p.ty) else findParamType(rest, targetId)
+    }
+
+  findVarTypeInBlock: (CirBlock, VarId) -> Maybe(CirType)
+  findVarTypeInBlock <- (blk, targetId) =>
+    match (blk) {
+      @BLet(param, _, next) =>
+        if param.id == targetId then
+          Some(param.ty)
+        else
+          findVarTypeInBlock(next, targetId),
+      @BRelease(_, next) => findVarTypeInBlock(next, targetId),
+      @BJoinDecl(_, _, params, jpBody, next) =>
+        match (findParamType(params, targetId)) {
+          @Some(ty) => Some(ty),
+          @None =>
+            match (findVarTypeInBlock(jpBody, targetId)) {
+              @Some(ty) => Some(ty),
+              @None => findVarTypeInBlock(next, targetId)
+            }
+        },
+      @BCase(_, alts, defOpt) =>
+        match (findVarTypeInAlts(alts, targetId)) {
+          @Some(ty) => Some(ty),
+          @None =>
+            match (defOpt) {
+              @None => None,
+              @Some(d) => findVarTypeInBlock(d, targetId)
+            }
+        },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        None
+    }
+}
+
+expectVarTy: (CirFn, VarId, CirType) -> TestResult
+expectVarTy = (fn, vid, expected) =>
+  let found = match (findParamType(fn.params, vid)) {
+    @Some(ty) => Some(ty),
+    @None => findVarTypeInBlock(fn.body, vid)
+  } in
+  match (found) {
+    @Some(actual) => expectEq(show(actual), show(expected)),
+    @None => fail("var " + show(vid) + " not found in " + fn.id)
+  }
+
+expectValidAndCheck: (CirProgram, CirProgram -> TestResult) -> TestResult
+expectValidAndCheck = (prog, check) =>
+  let out = propagateTypes(prog) in
+  match (validateCir(out)) {
+    @Err(errs) => fail("validateCir failed: " + show(map(errs, show))),
+    @Ok(_) => check(out)
+  }
+
+wrapDummyLets: (Int, CoreTerm) -> CoreTerm
+wrapDummyLets <- (n, body) =>
+  if n <= 0 then
+    body
+  else
+    Let(
+      makeBinder(None, typeZero, Default, Explicit, NoneRole, None),
+      Global("std:Int", None),
+      wrapDummyLets(n - 1, body),
+      None
+    )
+
+buildAliasEnv: () -> GlobalEnv
+buildAliasEnv = () =>
+  let env0 = standardCoreEnv() in
+  let primExportBody = Let(
+    makeBinder(Some("v4"), typeZero, Default, Explicit, NoneRole, None),
+    Global("std:Vec4f32", None),
+    wrapDummyLets(
+      24,
+      RecordValue(
+        [
+          { name = "Vec4f32", value = Var(24, None), span = None },
+          { name = "Mask16", value = Global("std:Mask16", None), span = None },
+          {
+            name = "MutArray",
+            value = Global("std:MutArray", None),
+            span = None
+          },
+          {
+            name = "ReadSlice",
+            value = Global("std:ReadSlice", None),
+            span = None
+          }
+        ],
+        None
+      )
+    ),
+    None
+  ) in
+  let primExport = mkDef(
+    "std:primitive:$export",
+    typeZero,
+    Some(primExportBody)
+  ) in
+  let simdVec4 = mkDef(
+    "std:simd:Vec4f32",
+    typeZero,
+    Some(Projection(Global("std:primitive:$export", None), "Vec4f32", None))
+  ) in
+  let simdMask16 = mkDef(
+    "std:simd:Mask16",
+    typeZero,
+    Some(Projection(Global("std:primitive:$export", None), "Mask16", None))
+  ) in
+  let mutArrAlias = mkDef(
+    "std:mut-array:MutArray",
+    typeZero,
+    Some(Projection(Global("std:primitive:$export", None), "MutArray", None))
+  ) in
+  let readSliceAlias = mkDef(
+    "std:mut-array:ReadSlice",
+    typeZero,
+    Some(Projection(Global("std:primitive:$export", None), "ReadSlice", None))
+  ) in
+  let byteBufAlias = mkDef(
+    "m:ByteBuf",
+    typeZero,
+    Some(
+      LamGroup(
+        [
+          makeBinder(
+            Some("n"),
+            Global("std:Nat", None),
+            Default,
+            Explicit,
+            NoneRole,
+            None
+          )
+        ],
+        AppGroup(
+          Global("std:mut-array:MutArray", None),
+          [Var(0, None), Global("std:UInt8", None)],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let cycleA = mkDef("m:CycleA", typeZero, Some(Global("m:CycleB", None))) in
+  let cycleB = mkDef("m:CycleB", typeZero, Some(Global("m:CycleA", None))) in
+  let nominalRec = mkDef(
+    "m:SimdPair",
+    typeZero,
+    Some(
+      RecordType(
+        [
+          {
+            name = "a",
+            type = Global("std:simd:Vec4f32", None),
+            multiplicity = Default,
+            span = None
+          },
+          {
+            name = "m",
+            type = Global("std:simd:Mask16", None),
+            multiplicity = Default,
+            span = None
+          }
+        ],
+        None
+      )
+    )
+  ) in
+  setGlobalDef(
+    setGlobalDef(
+      setGlobalDef(
+        setGlobalDef(
+          setGlobalDef(
+            setGlobalDef(
+              setGlobalDef(
+                setGlobalDef(setGlobalDef(env0, primExport), simdVec4),
+                simdMask16
+              ),
+              mutArrAlias
+            ),
+            readSliceAlias
+          ),
+          byteBufAlias
+        ),
+        cycleA
+      ),
+      cycleB
+    ),
+    nominalRec
+  )
+
+reprLabel: ReprHint -> String
+reprLabel <-
+  @ReprSimd(@Simd16u8) => "vec16u8"
+  <| @ReprSimd(@Simd4f32) => "vec4f32"
+  <| @ReprSimd(@Simd2f64) => "vec2f64"
+  <| @ReprSimd(@Simd4i32) => "vec4i32"
+  <| @ReprSimd(@Simd4u32) => "vec4u32"
+  <| @ReprMask(@SimdMask16) => "mask16"
+  <| @ReprMask(@SimdMask4) => "mask4"
+  <| @ReprMask(@SimdMask2) => "mask2"
+  <| @ReprUInt8 => "uint8"
+  <| @ReprFloat32 => "float32"
+  <| @ReprArray(@None) => "array(none)"
+  <| @ReprArray(@Some(e)) => "array(" + reprLabel(e) + ")"
+  <| @ReprMutArray(@None) => "mut-array(none)"
+  <| @ReprMutArray(@Some(e)) => "mut-array(" + reprLabel(e) + ")"
+  <| @ReprReadSlice(@None) => "read-slice(none)"
+  <| @ReprReadSlice(@Some(e)) => "read-slice(" + reprLabel(e) + ")"
+  <| @ReprRef(id) => "ref:" + id
+  <| _ => "other"
+
+tests: List(Test) = [
+  suite(
+    "cir typeprop and extended repr hints",
+    [
+      suite(
+        "alias unfolding and parameterized array/simd repr hints",
+        [
+          test(
+            "unfolds module aliases for SIMD, Mask, MutArray, Array, ReadSlice, lambda aliases, and guards cycles",
+            () =>
+              let env = buildAliasEnv() in
+              let rVec = exportErasedTermReprInEnv(
+                env,
+                Global("std:simd:Vec4f32", None)
+              ) in
+              let rMask = exportErasedTermReprInEnv(
+                env,
+                Global("std:simd:Mask16", None)
+              ) in
+              let rMutU8 = exportErasedTermReprInEnv(
+                env,
+                MultiplicityType(
+                  Affine,
+                  AppGroup(
+                    Global("std:mut-array:MutArray", None),
+                    [Global("std:Z", None), Global("std:UInt8", None)],
+                    None
+                  ),
+                  None
+                )
+              ) in
+              let rArrF32 = exportErasedTermReprInEnv(
+                env,
+                AppGroup(
+                  Global("std:Array", None),
+                  [Global("std:Z", None), Global("std:Float32", None)],
+                  None
+                )
+              ) in
+              let rSliceU8 = exportErasedTermReprInEnv(
+                env,
+                AppGroup(
+                  Global("std:mut-array:ReadSlice", None),
+                  [
+                    Global("std:Z", None),
+                    Global("std:Z", None),
+                    Global("std:UInt8", None)
+                  ],
+                  None
+                )
+              ) in
+              let rByteBuf = exportErasedTermReprInEnv(
+                env,
+                AppGroup(
+                  Global("m:ByteBuf", None),
+                  [Global("std:Z", None)],
+                  None
+                )
+              ) in
+              let rCycle = exportErasedTermReprInEnv(
+                env,
+                Global("m:CycleA", None)
+              ) in
+              let rNominal = exportErasedTermReprInEnv(
+                env,
+                Global("m:SimdPair", None)
+              ) in
+              expectAll([
+                expectEq(reprLabel(rVec), "vec4f32"),
+                expectEq(reprLabel(rMask), "mask16"),
+                expectEq(reprLabel(rMutU8), "mut-array(uint8)"),
+                expectEq(reprLabel(rArrF32), "array(float32)"),
+                expectEq(reprLabel(rSliceU8), "read-slice(uint8)"),
+                expectEq(reprLabel(rByteBuf), "mut-array(uint8)"),
+                expectEq(reprLabel(rCycle), "ref:m:CycleA"),
+                expectEq(reprLabel(rNominal), "ref:m:SimdPair")
+              ])
+          ),
+          test(
+            "decodes legacy unparameterized :array/:mut-array and round-trips new SIMD/Mask/parameterized reprs",
+            () =>
+              let legacySrc = "(:erased-program (:version 1) (:entry \"m:f\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions ((:def \"m:f\" (:mult :default) (:sig-hint (:params (:param \"a\" :default :array) (:param \"m\" :affine :mut-array) (:param \"s\" :default :read-slice)) (:result :array)) (:lam \"f\" (\"a\" \"m\" \"s\") nil nil (:var 2))))))" in
+              let modernProg: ErasedProgram = {
+                version = 1,
+                entry = Some("m:g"),
+                entryKind = None,
+                oracles = [],
+                ffi = [],
+                layouts = [],
+                definitions = [
+                  {
+                    id = "m:g",
+                    mult = MultDefault,
+                    sigHint = {
+                      params = [
+                        {
+                          name = Some("v"),
+                          mult = MultDefault,
+                          repr = ReprSimd(Simd4f32)
+                        },
+                        {
+                          name = Some("k"),
+                          mult = MultDefault,
+                          repr = ReprMask(SimdMask16)
+                        },
+                        {
+                          name = Some("arr"),
+                          mult = MultDefault,
+                          repr = ReprArray(Some(ReprFloat32))
+                        },
+                        {
+                          name = Some("marr"),
+                          mult = MultAffine,
+                          repr = ReprMutArray(Some(ReprUInt8))
+                        },
+                        {
+                          name = Some("rs"),
+                          mult = MultDefault,
+                          repr = ReprReadSlice(Some(ReprUInt8))
+                        }
+                      ],
+                      result = ReprSimd(Simd16u8)
+                    },
+                    body = ELam(
+                      Some("g"),
+                      [
+                        Some("v"),
+                        Some("k"),
+                        Some("arr"),
+                        Some("marr"),
+                        Some("rs")
+                      ],
+                      False,
+                      False,
+                      EVar(4)
+                    )
+                  }
+                ]
+              } in
+              let @Ok(legacyEp) = decodeErasedSource(legacySrc)
+                else! @Err(e) => fail("legacy decode failed: " + e) in
+              let @Ok(legacyCir) = lowerProgram(legacyEp)
+                else! @Err(e) => fail("legacy lower failed: " + show(e)) in
+              let @Some(fFn) = findFn(legacyCir.fns, "m:f")
+                else fail("missing m:f") in
+              let exported = exportErasedProgramToString(modernProg) in
+              let @Ok(roundEp) = decodeErasedSource(exported)
+                else! @Err(e) => fail("modern decode failed: " + e) in
+              let @Ok(roundCir) = lowerProgram(roundEp)
+                else! @Err(e) => fail("modern lower failed: " + show(e)) in
+              let @Some(gFn) = findFn(roundCir.fns, "m:g")
+                else fail("missing m:g") in
+              expectAll([
+                expectVarTy(fFn, 0, TyArray(None)),
+                expectVarTy(fFn, 1, TyMutArray(None)),
+                expectVarTy(fFn, 2, TyReadSlice(None)),
+                expectEq(show(fFn.retType), show(TyArray(None))),
+                expectVarTy(gFn, 0, TySimd(Simd4f32)),
+                expectVarTy(gFn, 1, TyMask(SimdMask16)),
+                expectVarTy(gFn, 2, TyArray(Some(TyScalar(SFloat32)))),
+                expectVarTy(gFn, 3, TyMutArray(Some(TyScalar(SUInt8)))),
+                expectVarTy(gFn, 4, TyReadSlice(Some(TyScalar(SUInt8)))),
+                expectEq(show(gFn.retType), show(TySimd(Simd16u8)))
+              ])
+          )
+        ]
+      ),
+      suite(
+        "BLet, projection, global, and oracle propagation",
+        [
+          test(
+            "propagates SIMD, scalar, MutArray element types, mutArrayGet projections, and global constants",
+            () =>
+              let initFn: CirFn = {
+                id = "$init$m:scale",
+                name = Some("$init$m:scale"),
+                params = [],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(0, "c", TyUnknown),
+                  EAtom(ALit(LitFloatBits(4607182418800017408))),
+                  BReturn(AVar(0))
+                )
+              } in
+              let workFn: CirFn = {
+                id = "m:work",
+                name = Some("work"),
+                params = [
+                  mkParam(0, "n", TyNatPrim),
+                  mkParam(1, "fi", TyFinPrim),
+                  mkParam(2, "rec", TyRecord(Some("m:Stats")))
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(3, "g", TyUnknown),
+                  EGlobalGet("m:scale"),
+                  BLet(
+                    mkParam(4, "f32v", TyUnknown),
+                    EOracleCall("std:floatToFloat32", [AVar(3)]),
+                    BLet(
+                      mkParam(5, "vec", TyUnknown),
+                      EOracleCall("std:vec4f32Splat", [AVar(4)]),
+                      BLet(
+                        mkParam(6, "sum", TyUnknown),
+                        EOracleCall("std:vec4f32ReduceAdd", [AVar(5)]),
+                        BLet(
+                          mkParam(7, "b0", TyUnknown),
+                          EOracleCall("std:intToUInt8", [ALit(LitInt(5))]),
+                          BLet(
+                            mkParam(8, "marr", TyUnknown),
+                            EOracleCall("std:mutArrayNew", [AVar(0), AVar(7)]),
+                            BLet(
+                              mkParam(9, "pair", TyUnknown),
+                              EOracleCall(
+                                "std:mutArrayGet",
+                                [AVar(8), AVar(1)]
+                              ),
+                              BLet(
+                                mkParam(10, "elem", TyUnknown),
+                                EProj(AVar(9), 0, Some("result")),
+                                BLet(
+                                  mkParam(11, "marr2", TyUnknown),
+                                  EProj(AVar(9), 1, Some("array")),
+                                  BLet(
+                                    mkParam(12, "frozen", TyUnknown),
+                                    EOracleCall(
+                                      "std:mutArrayFreeze",
+                                      [AVar(11)]
+                                    ),
+                                    BLet(
+                                      mkParam(13, "atVal", TyUnknown),
+                                      EOracleCall(
+                                        "std:arrayAt",
+                                        [AVar(12), AVar(1)]
+                                      ),
+                                      BLet(
+                                        mkParam(14, "fieldF", TyUnknown),
+                                        EProj(AVar(2), 0, Some("score")),
+                                        BReturn(AVar(6))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              let layouts = [
+                RecordLayout(
+                  "m:Stats",
+                  [
+                    {
+                      slot = 0,
+                      name = "score",
+                      mult = MultDefault,
+                      repr = ReprFloat64
+                    }
+                  ]
+                )
+              ] in
+              let prog = mkProg(
+                layouts,
+                [{ id = "m:scale", initFnId = "$init$m:scale" }],
+                [initFn, workFn],
+                Some("m:work")
+              ) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(f) = findFn(out.fns, "m:work")
+                    else fail("missing m:work") in
+                  expectAll([
+                    expectVarTy(f, 3, TyScalar(SFloat64)),
+                    expectVarTy(f, 4, TyScalar(SFloat32)),
+                    expectVarTy(f, 5, TySimd(Simd4f32)),
+                    expectVarTy(f, 6, TyScalar(SFloat32)),
+                    expectVarTy(f, 7, TyScalar(SUInt8)),
+                    expectVarTy(f, 8, TyMutArray(Some(TyScalar(SUInt8)))),
+                    expectVarTy(f, 9, TyRecord(None)),
+                    expectVarTy(f, 10, TyScalar(SUInt8)),
+                    expectVarTy(f, 11, TyMutArray(Some(TyScalar(SUInt8)))),
+                    expectVarTy(f, 12, TyArray(Some(TyScalar(SUInt8)))),
+                    expectVarTy(f, 13, TyScalar(SUInt8)),
+                    expectVarTy(f, 14, TyScalar(SFloat64)),
+                    expectEq(show(f.retType), show(TyScalar(SFloat32)))
+                  ])
+              )
+          )
+        ]
+      ),
+      suite(
+        "BJoinDecl, BCase, lifted lambdas, and LUB fallback",
+        [
+          test(
+            "propagates loop BJoinDecl params and falls back to TyUnknown on conflicting BJump types",
+            () =>
+              let loopFn: CirFn = {
+                id = "m:dot",
+                name = Some("dot"),
+                params = [
+                  mkParam(0, "n", TyInt),
+                  mkParam(1, "flag", TyBool),
+                  mkParam(2, "initVec", TySimd(Simd4f32))
+                ],
+                retType = TyUnknown,
+                body = BJoinDecl(
+                  0,
+                  True,
+                  [mkParam(3, "i", TyUnknown), mkParam(4, "acc", TyUnknown)],
+                  BLet(
+                    mkParam(5, "done", TyUnknown),
+                    EOracleCall("std:eqInt", [AVar(3), AVar(0)]),
+                    BCase(
+                      AVar(5),
+                      [
+                        {
+                          tag = StrTag("std:True"),
+                          ctorName = Some("True"),
+                          uniqueId = Some("std:True"),
+                          binders = [],
+                          body = BReturn(AVar(4))
+                        }
+                      ],
+                      Some(
+                        BLet(
+                          mkParam(6, "i1", TyUnknown),
+                          EOracleCall("std:addInt", [AVar(3), ALit(LitInt(1))]),
+                          BLet(
+                            mkParam(7, "acc1", TyUnknown),
+                            EOracleCall(
+                              "std:vec4f32Fma",
+                              [AVar(4), AVar(2), AVar(4)]
+                            ),
+                            BJump(0, [AVar(6), AVar(7)])
+                          )
+                        )
+                      )
+                    )
+                  ),
+                  BJump(0, [ALit(LitInt(0)), AVar(2)])
+                )
+              } in
+              let conflictFn: CirFn = {
+                id = "m:conflict",
+                name = Some("conflict"),
+                params = [mkParam(0, "flag", TyBool)],
+                retType = TyUnknown,
+                body = BJoinDecl(
+                  0,
+                  False,
+                  [mkParam(1, "merged", TyUnknown)],
+                  BReturn(AVar(1)),
+                  BCase(
+                    AVar(0),
+                    [
+                      {
+                        tag = StrTag("std:True"),
+                        ctorName = Some("True"),
+                        uniqueId = Some("std:True"),
+                        binders = [],
+                        body = BJump(0, [ALit(LitInt(1))])
+                      }
+                    ],
+                    Some(BJump(0, [ALit(LitString("oops"))]))
+                  )
+                )
+              } in
+              let prog = mkProg([], [], [loopFn, conflictFn], None) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(fDot) = findFn(out.fns, "m:dot")
+                    else fail("missing m:dot") in
+                  let @Some(fConf) = findFn(out.fns, "m:conflict")
+                    else fail("missing m:conflict") in
+                  expectAll([
+                    expectVarTy(fDot, 3, TyInt),
+                    expectVarTy(fDot, 4, TySimd(Simd4f32)),
+                    expectVarTy(fDot, 5, TyBool),
+                    expectVarTy(fDot, 6, TyInt),
+                    expectVarTy(fDot, 7, TySimd(Simd4f32)),
+                    expectEq(show(fDot.retType), show(TySimd(Simd4f32))),
+                    expectVarTy(fConf, 1, TyUnknown),
+                    expectEq(show(fConf.retType), show(TyUnknown)),
+                    expectTrue(
+                      eqCirType(
+                        lubCirType(
+                          TyMutArray(Some(TyScalar(SUInt8))),
+                          TyMutArray(Some(TyInt))
+                        ),
+                        TyMutArray(None)
+                      )
+                    )
+                  ])
+              )
+          ),
+          test(
+            "propagates BCase payload binders (ChoiceLayout and vec16u8LoadRead/natToFin)",
+            () =>
+              let layouts = [
+                ChoiceLayout(
+                  "m:Packet",
+                  PrimChoice,
+                  [
+                    {
+                      tag = IntTag(0),
+                      name = "Pkt",
+                      uniqueId = Some("m:Packet:ctor:Pkt"),
+                      payloads = [
+                        {
+                          index = 0,
+                          mult = MultDefault,
+                          repr = ReprSimd(Simd4f32)
+                        },
+                        { index = 1, mult = MultDefault, repr = ReprUInt32 }
+                      ]
+                    }
+                  ]
+                )
+              ] in
+              let fn: CirFn = {
+                id = "m:unpack",
+                name = Some("unpack"),
+                params = [
+                  mkParam(0, "pkt", TyChoice(Some("m:Packet"))),
+                  mkParam(1, "view", TyReadSlice(Some(TyScalar(SUInt8)))),
+                  mkParam(2, "n", TyNatPrim)
+                ],
+                retType = TyUnknown,
+                body = BCase(
+                  AVar(0),
+                  [
+                    {
+                      tag = IntTag(0),
+                      ctorName = Some("Pkt"),
+                      uniqueId = Some("m:Packet:ctor:Pkt"),
+                      binders = [
+                        mkParam(3, "v", TyUnknown),
+                        mkParam(4, "k", TyUnknown)
+                      ],
+                      body = BLet(
+                        mkParam(5, "loaded", TyUnknown),
+                        EOracleCall(
+                          "std:vec16u8LoadRead",
+                          [AVar(1), ALit(LitNat(0))]
+                        ),
+                        BCase(
+                          AVar(5),
+                          [
+                            {
+                              tag = IntTag(1),
+                              ctorName = Some("Some"),
+                              uniqueId = None,
+                              binders = [mkParam(6, "v16", TyUnknown)],
+                              body = BLet(
+                                mkParam(7, "m16", TyUnknown),
+                                EOracleCall(
+                                  "std:vec16u8CmpEq",
+                                  [AVar(6), AVar(6)]
+                                ),
+                                BLet(
+                                  mkParam(8, "bits", TyUnknown),
+                                  EOracleCall("std:mask16ToBitmask", [AVar(7)]),
+                                  BReturn(AVar(8))
+                                )
+                              )
+                            }
+                          ],
+                          Some(BReturn(AVar(4)))
+                        )
+                      )
+                    }
+                  ],
+                  None
+                )
+              } in
+              let prog = mkProg(layouts, [], [fn], None) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(f) = findFn(out.fns, "m:unpack")
+                    else fail("missing m:unpack") in
+                  expectAll([
+                    expectVarTy(f, 3, TySimd(Simd4f32)),
+                    expectVarTy(f, 4, TyScalar(SUInt32)),
+                    expectVarTy(f, 6, TySimd(Simd16u8)),
+                    expectVarTy(f, 7, TyMask(SimdMask16)),
+                    expectVarTy(f, 8, TyScalar(SUInt32)),
+                    expectEq(show(f.retType), show(TyScalar(SUInt32)))
+                  ])
+              )
+          ),
+          test(
+            "propagates direct-call helpers, lifted lambda captures, and mutArrayWithReadView callbacks",
+            () =>
+              let helperFn: CirFn = {
+                id = "m:helper",
+                name = Some("helper"),
+                params = [mkParam(0, "x", TyUnknown)],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(1, "y", TyUnknown),
+                  EOracleCall("std:addFloat32", [AVar(0), AVar(0)]),
+                  BReturn(AVar(1))
+                )
+              } in
+              let escapedLam: CirFn = {
+                id = "m:main$lam$0",
+                name = Some("lam0"),
+                params = [
+                  mkParam(0, "capVec", TyUnknown),
+                  mkParam(1, "arg", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(2, "red", TyUnknown),
+                  EOracleCall("std:vec4f32ReduceAdd", [AVar(0)]),
+                  BReturn(AVar(2))
+                )
+              } in
+              let rvCb: CirFn = {
+                id = "m:main$rv$0",
+                name = Some("rv0"),
+                params = [
+                  mkParam(0, "capIdx", TyUnknown),
+                  mkParam(1, "view", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(2, "b", TyUnknown),
+                  EOracleCall("std:readSliceAt", [AVar(1), AVar(0)]),
+                  BReturn(AVar(2))
+                )
+              } in
+              let mainFn: CirFn = {
+                id = "m:main",
+                name = Some("main"),
+                params = [
+                  mkParam(0, "v", TySimd(Simd4f32)),
+                  mkParam(1, "fi", TyFinPrim),
+                  mkParam(2, "marr", TyMutArray(Some(TyScalar(SUInt8))))
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(3, "s0", TyUnknown),
+                  EOracleCall("std:vec4f32ReduceAdd", [AVar(0)]),
+                  BLet(
+                    mkParam(4, "s1", TyUnknown),
+                    ECallDirect("m:helper", [AVar(3)]),
+                    BLet(
+                      mkParam(5, "clo", TyUnknown),
+                      EMakeClosure("m:main$lam$0", [AVar(0)]),
+                      BLet(
+                        mkParam(6, "rvClo", TyUnknown),
+                        EMakeClosure("m:main$rv$0", [AVar(1)]),
+                        BLet(
+                          mkParam(7, "rvRes", TyUnknown),
+                          EOracleCall(
+                            "std:mutArrayWithReadView",
+                            [AVar(2), AVar(6)]
+                          ),
+                          BLet(
+                            mkParam(8, "gotByte", TyUnknown),
+                            EProj(AVar(7), 0, Some("result")),
+                            BLet(
+                              mkParam(9, "retArr", TyUnknown),
+                              EProj(AVar(7), 1, Some("array")),
+                              BLet(
+                                mkParam(10, "resInd", TyUnknown),
+                                ECallIndirect(AVar(5), [AVar(4)]),
+                                BReturn(AVar(8))
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              let prog = mkProg(
+                [],
+                [],
+                [helperFn, escapedLam, rvCb, mainFn],
+                Some("m:main")
+              ) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(fHelp) = findFn(out.fns, "m:helper")
+                    else fail("missing m:helper") in
+                  let @Some(fLam) = findFn(out.fns, "m:main$lam$0")
+                    else fail("missing m:main$lam$0") in
+                  let @Some(fRv) = findFn(out.fns, "m:main$rv$0")
+                    else fail("missing m:main$rv$0") in
+                  let @Some(fMain) = findFn(out.fns, "m:main")
+                    else fail("missing m:main") in
+                  expectAll([
+                    expectVarTy(fHelp, 0, TyScalar(SFloat32)),
+                    expectEq(show(fHelp.retType), show(TyScalar(SFloat32))),
+                    expectVarTy(fLam, 0, TySimd(Simd4f32)),
+                    expectVarTy(fLam, 1, TyUnknown),
+                    expectEq(show(fLam.retType), show(TyScalar(SFloat32))),
+                    expectVarTy(fRv, 0, TyFinPrim),
+                    expectVarTy(fRv, 1, TyReadSlice(Some(TyScalar(SUInt8)))),
+                    expectVarTy(fRv, 2, TyScalar(SUInt8)),
+                    expectEq(show(fRv.retType), show(TyScalar(SUInt8))),
+                    expectVarTy(fMain, 4, TyScalar(SFloat32)),
+                    expectVarTy(fMain, 8, TyScalar(SUInt8)),
+                    expectVarTy(fMain, 9, TyMutArray(Some(TyScalar(SUInt8)))),
+                    expectVarTy(fMain, 10, TyScalar(SFloat32)),
+                    expectEq(show(fMain.retType), show(TyScalar(SUInt8)))
+                  ])
+              )
+          )
+        ]
+      ),
+      suite(
+        "cir/report SIMD layout and types report",
+        [
+          test(
+            "reports SIMD and Mask record layout as unboxed and summarizes propagated types",
+            () =>
+              let layouts = [
+                RecordLayout(
+                  "m:SimdPair",
+                  [
+                    {
+                      slot = 0,
+                      name = "v",
+                      mult = MultDefault,
+                      repr = ReprSimd(Simd4f32)
+                    },
+                    {
+                      slot = 1,
+                      name = "k",
+                      mult = MultDefault,
+                      repr = ReprMask(SimdMask16)
+                    }
+                  ]
+                )
+              ] in
+              let fn: CirFn = {
+                id = "m:f",
+                name = Some("f"),
+                params = [
+                  mkParam(0, "v", TySimd(Simd4f32)),
+                  mkParam(1, "arr", TyMutArray(Some(TyScalar(SUInt8))))
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(2, "x", TyUnknown),
+                  EOracleCall("std:vec4f32ReduceAdd", [AVar(0)]),
+                  BReturn(AVar(2))
+                )
+              } in
+              let cir = propagateTypes(
+                mkProg(layouts, [], [fn], Some("m:f"))
+              ) in
+              let rc = lowerToCirRc(cir) in
+              expectAll([
+                expectEq(
+                  formatLayoutReport(rc),
+                  "layout m:SimdPair: unboxed size=32 align=16 fields=2"
+                ),
+                expectEq(
+                  formatTypeReport(rc),
+                  "types m:f: known=4 unknown=0 scalar=2 simd=1 arrays=1"
+                ),
+                expectEq(
+                  formatProgramReport(rc, "layout,types"),
+                  Ok(
+                    "layout m:SimdPair: unboxed size=32 align=16 fields=2\n"
+                      + "types m:f: known=4 unknown=0 scalar=2 simd=1 arrays=1"
+                  )
+                )
+              ])
+          )
+        ]
+      )
+    ]
+  )
+]
+
+export { tests }
