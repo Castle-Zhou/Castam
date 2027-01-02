@@ -2,15 +2,25 @@
 set -eu
 
 if [ "$#" -ne 2 ]; then
-  echo "usage: $0 <prog.c> <out-bin>" >&2
+  echo "usage: $0 <prog.c|split-dir> <out-bin>" >&2
   exit 1
 fi
 
-prog_c=$1
+prog_input=$1
 out_bin=$2
 
-if [ ! -f "$prog_c" ]; then
-  echo "file not found: $prog_c" >&2
+is_split_dir=0
+if [ -d "$prog_input" ]; then
+  if [ ! -f "$prog_input/prog.h" ]; then
+    echo "missing prog.h in split directory: $prog_input" >&2
+    exit 1
+  fi
+  is_split_dir=1
+  header_src="$prog_input/prog.h"
+elif [ -f "$prog_input" ]; then
+  header_src="$prog_input"
+else
+  echo "file or directory not found: $prog_input" >&2
   exit 1
 fi
 
@@ -24,16 +34,24 @@ rt_dir="$repo_root/impl/castam/runtime/c"
 dist_dir="$repo_root/impl/castam/dist"
 
 cc="${CC:-clang}"
-cflags="-std=c11 -O2 -Wall -Wextra -Werror -pthread"
+opt_flag="${CTM_OPT:--O2}"
+compile_flags="-std=c11 $opt_flag -Wall -Wextra -Werror -pthread"
+link_flags="-pthread"
 archive_name="libcastam_rt.a"
+
+if [ -n "${CTM_CFLAGS:-}" ]; then
+  compile_flags="$compile_flags $CTM_CFLAGS"
+fi
 
 case "${CTM_SANITIZE:-0}" in
   1|asan)
-    cflags="$cflags -fsanitize=address,undefined -fno-omit-frame-pointer -g"
+    compile_flags="$compile_flags -fsanitize=address,undefined -fno-omit-frame-pointer -g"
+    link_flags="$link_flags -fsanitize=address,undefined"
     archive_name="libcastam_rt_asan.a"
     ;;
   tsan)
-    cflags="$cflags -fsanitize=thread -fno-omit-frame-pointer -g"
+    compile_flags="$compile_flags -fsanitize=thread -fno-omit-frame-pointer -g"
+    link_flags="$link_flags -fsanitize=thread"
     archive_name="libcastam_rt_tsan.a"
     ;;
   0|"")
@@ -56,7 +74,7 @@ if [ "$need_rt_build" = "1" ]; then
   "$script_dir/build-c-rt.sh" >/dev/null
 fi
 
-raw_libs=$(sed -n '1,16p' "$prog_c" | awk '
+raw_libs=$(sed -n '1,16p' "$header_src" | awk '
   /^[[:space:]]*\/\*[[:space:]]*CTM_LINK_LIBS:/ {
     line = $0
     if (line !~ /\*\/[[:space:]]*$/) {
@@ -87,5 +105,55 @@ if [ -n "$raw_libs" ]; then
   set +f
 fi
 
+if [ "$is_split_dir" = "0" ]; then
+  # shellcheck disable=SC2086
+  "$cc" $compile_flags -I"$rt_dir" "$prog_input" "$rt_archive" $extra_libs -lm -o "$out_bin_abs"
+  exit 0
+fi
+
+set -- "$prog_input"/*.c
+if [ ! -f "$1" ]; then
+  echo "no .c files found in split directory: $prog_input" >&2
+  exit 1
+fi
+
+obj_dir=$(mktemp -d "${TMPDIR:-/tmp}/castam-c-objs.XXXXXX")
+cleanup() {
+  if [ -n "$obj_dir" ] && [ -d "$obj_dir" ]; then
+    rm -rf "$obj_dir"
+  fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+
+jobs="${CTM_JOBS:-}"
+if [ -z "$jobs" ]; then
+  jobs=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8)
+fi
+case "$jobs" in
+  ''|*[!0-9]*|0) jobs=8 ;;
+esac
+
+(
+  LC_ALL=C
+  for src in "$prog_input"/*.c; do
+    [ -f "$src" ] || continue
+    printf '%s\0' "$src"
+  done
+) | \
+  xargs -0 -n 1 -P "$jobs" sh -c '
+    cc=$1
+    cflags=$2
+    rt_dir=$3
+    inc_dir=$4
+    obj_dir=$5
+    src=$6
+    base=$(basename -- "$src" .c)
+    # shellcheck disable=SC2086
+    "$cc" $cflags -I"$rt_dir" -I"$inc_dir" -c "$src" -o "$obj_dir/$base.o"
+  ' _ "$cc" "$compile_flags" "$rt_dir" "$prog_input" "$obj_dir"
+
 # shellcheck disable=SC2086
-"$cc" $cflags -I"$rt_dir" "$prog_c" "$rt_archive" $extra_libs -lm -o "$out_bin_abs"
+"$cc" $link_flags "$obj_dir"/*.o "$rt_archive" $extra_libs -lm -o "$out_bin_abs"

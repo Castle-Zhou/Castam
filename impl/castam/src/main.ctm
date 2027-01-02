@@ -23,7 +23,7 @@ import impl "cir/validate"
 import impl "cir/oracle"
 @{ RealEvalResult, formatCirVal, evalProgramReal } = import("cir/eval")
 @{ emitClProgram } = import("backend/cl")
-@{ emitCProgram } = import("backend/c")
+@{ CEmitFile, emitCProgram, emitCProgramSplit } = import("backend/c")
 @{ formatProgramReport } = import("cir/report")
 @{ CirRcProgram } = import("rc/ast")
 import impl "rc/ast"
@@ -40,18 +40,20 @@ import impl "rc/eval"
 
 TargetOpts = { moduleOpt: Maybe(String), entryOpt: Maybe(String) }
 
+EmitCOpts = {
+  out: Maybe(String),
+  splitDir: Maybe(String),
+  chunks: Maybe(Int),
+  report: Maybe(String)
+}
+
 Cmd = choice {
   Check(path: String, moduleOpt: Maybe(String)),
   ExportErased(path: String, opts: TargetOpts, out: Maybe(String)),
   Eval(path: String, opts: TargetOpts, childArgs: List(String)),
   DumpCir(path: String, opts: TargetOpts),
   EmitCl(path: String, opts: TargetOpts, out: Maybe(String)),
-  EmitC(
-    path: String,
-    opts: TargetOpts,
-    out: Maybe(String),
-    report: Maybe(String)
-  ),
+  EmitC(path: String, opts: TargetOpts, cOpts: EmitCOpts),
   DumpRc(path: String, opts: TargetOpts),
   EvalRc(path: String, opts: TargetOpts, stats: Bool, childArgs: List(String))
 }
@@ -106,17 +108,39 @@ emitClParser: Cli.Parser(Cmd) = Cli.map3(
   (path, opts, out) => EmitCl(path, opts, out)
 )
 
-emitCParser: Cli.Parser(Cmd) = Cli.map4(
-  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
-  targetOptsParser,
+emitCOptsParser: Cli.Parser(EmitCOpts) = Cli.map4(
   Cli.optString("out", Some('o'), "FILE", "Write generated C11 source to file"),
+  Cli.optString(
+    "split-dir",
+    None,
+    "DIR",
+    "Write split C11 translation units to directory"
+  ),
+  Cli.optInt(
+    "chunks",
+    None,
+    "N",
+    "Number of function chunks for --split-dir (default: 16)"
+  ),
   Cli.optString(
     "report",
     None,
     "KINDS",
     "Print layout/alloc report to stderr (layout,alloc)"
   ),
-  (path, opts, out, report) => EmitC(path, opts, out, report)
+  (out, splitDir, chunks, report) => {
+    out = out,
+    splitDir = splitDir,
+    chunks = chunks,
+    report = report
+  }
+)
+
+emitCParser: Cli.Parser(Cmd) = Cli.map3(
+  Cli.arg("path", "Path to .ctm file, project directory, or .sexp file"),
+  targetOptsParser,
+  emitCOptsParser,
+  (path, opts, cOpts) => EmitC(path, opts, cOpts)
 )
 
 dumpRcParser: Cli.Parser(Cmd) = Cli.map2(
@@ -411,41 +435,94 @@ maybePrintReport = (repText, io) =>
     let r = os.printlnErr(repText, io) in
     r.io
 
-emitCOutput: (
-  affine OSWorld(Running),
-  CirRcProgram,
-  Maybe(String),
-  affine IO
-) -> affine OSWorld(Done)
-emitCOutput = (world, cirRc, out, io) =>
-  let cCode = emitCProgram(cirRc) in
-  writeOrPrintOutput(world, cCode, out, io)
+joinDirFile: (String, String) -> String
+joinDirFile = (dir, name) =>
+  if dir == "" then
+    name
+  else if Strings.endsWith(dir, "/") then
+    dir + name
+  else
+    dir + "/" + name
+
+writeEmitFiles: (affine OSWorld(Running), String, List(CEmitFile), affine IO) ->
+  affine OSWorld(Done)
+writeEmitFiles <- (world, dir, files, io) =>
+  match (files) {
+    @[] => os.exit(world, io),
+    @[f, ...rest] =>
+      let target = joinDirFile(dir, f.name) in
+      let wRes = os.writeFile(target, f.content, io) in
+      match (wRes.result) {
+        @Err(ioErr) =>
+          failWith(
+            world,
+            "write error (" + target + "): " + show(ioErr),
+            wRes.io
+          ),
+        @Ok(_) => writeEmitFiles(world, dir, rest, wRes.io)
+      }
+  }
+
+emitCOutput: (affine OSWorld(Running), CirRcProgram, EmitCOpts, affine IO) ->
+  affine OSWorld(Done)
+emitCOutput = (world, cirRc, cOpts, io) =>
+  match (cOpts.splitDir) {
+    @Some(dir) =>
+      let numChunks = match (cOpts.chunks) {
+        @Some(n) => n,
+        @None => 16
+      } in
+      let files = emitCProgramSplit(cirRc, numChunks) in
+      writeEmitFiles(world, dir, files, io),
+    @None =>
+      let cCode = emitCProgram(cirRc) in
+      writeOrPrintOutput(world, cCode, cOpts.out, io)
+  }
+
+validateEmitCOpts: EmitCOpts -> Maybe(String)
+validateEmitCOpts = cOpts =>
+  match (cOpts.out, cOpts.splitDir) {
+    (@Some(_), @Some(_)) =>
+      Some("error: --out (-o) and --split-dir cannot be used together"),
+    _ =>
+      match (cOpts.chunks) {
+        @Some(n) =>
+          if n <= 0 then
+            Some("error: --chunks must be a positive integer")
+          else
+            None,
+        @None => None
+      }
+  }
 
 runEmitCCmd: (
   affine OSWorld(Running),
   String,
   TargetOpts,
-  Maybe(String),
-  Maybe(String),
+  EmitCOpts,
   affine IO
 ) -> affine OSWorld(Done)
-runEmitCCmd = (world, path, opts, out, report, io) =>
-  let loadRes = loadErasedProgramFromInput(path, opts, True, io) in
-  match (loadRes.result) {
-    @Err(msg) => failWith(world, msg, loadRes.io),
-    @Ok(erased) =>
-      match (compileCirRcFromErased(erased)) {
+runEmitCCmd = (world, path, opts, cOpts, io) =>
+  match (validateEmitCOpts(cOpts)) {
+    @Some(errMsg) => failWith(world, errMsg, io),
+    @None =>
+      let loadRes = loadErasedProgramFromInput(path, opts, True, io) in
+      match (loadRes.result) {
         @Err(msg) => failWith(world, msg, loadRes.io),
-        @Ok(cirRc) =>
-          match (report) {
-            @None => emitCOutput(world, cirRc, out, loadRes.io),
-            @Some(kinds) =>
-              match (formatProgramReport(cirRc, kinds)) {
-                @Err(repErr) =>
-                  failWith(world, "report error: " + repErr, loadRes.io),
-                @Ok(repText) =>
-                  let io2 = maybePrintReport(repText, loadRes.io) in
-                  emitCOutput(world, cirRc, out, io2)
+        @Ok(erased) =>
+          match (compileCirRcFromErased(erased)) {
+            @Err(msg) => failWith(world, msg, loadRes.io),
+            @Ok(cirRc) =>
+              match (cOpts.report) {
+                @None => emitCOutput(world, cirRc, cOpts, loadRes.io),
+                @Some(kinds) =>
+                  match (formatProgramReport(cirRc, kinds)) {
+                    @Err(repErr) =>
+                      failWith(world, "report error: " + repErr, loadRes.io),
+                    @Ok(repText) =>
+                      let io2 = maybePrintReport(repText, loadRes.io) in
+                      emitCOutput(world, cirRc, cOpts, io2)
+                  }
               }
           }
       }
@@ -522,8 +599,8 @@ main = w =>
     @Parsed(@DumpCir(path, opts)) => runDumpCirCmd(world, path, opts, io),
     @Parsed(@EmitCl(path, opts, out)) =>
       runEmitClCmd(world, path, opts, out, io),
-    @Parsed(@EmitC(path, opts, out, report)) =>
-      runEmitCCmd(world, path, opts, out, report, io),
+    @Parsed(@EmitC(path, opts, cOpts)) =>
+      runEmitCCmd(world, path, opts, cOpts, io),
     @Parsed(@DumpRc(path, opts)) => runDumpRcCmd(world, path, opts, io),
     @Parsed(@EvalRc(path, opts, stats, childArgs)) =>
       runEvalRcCmd(world, path, opts, stats, childArgs, io),
