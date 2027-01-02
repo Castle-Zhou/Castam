@@ -633,7 +633,7 @@
                                      result-annotation)
   "parse a lambda body after already parsed pattern parameters"
   (parser-expect-punctuator parser "=>")
-  (let ((body (parse-expression parser +lambda-priority+)))
+  (let ((body (parse-expression parser (1+ +branches-priority+))))
     (make-surface-lambda
      :implicit-parameters implicit-parameters
      :implicit-constraints implicit-constraints
@@ -1529,7 +1529,7 @@
                      (let ((*disallow-branches-p* nil))
                        (parse-expression parser))))))
         (parser-expect-keyword parser "in")
-        (let ((body (parse-expression parser (1+ +branches-priority+))))
+        (let ((body (parse-expression parser (1+ +where-priority+))))
           (make-surface-let
            :pattern pattern
            :type-annotation type-annotation
@@ -1760,7 +1760,7 @@ restore parser position and return NIL if not followed by `=>`."
       (parser-expect-keyword parser "then")
       (let ((then-branch (parse-expression parser)))
         (parser-expect-keyword parser "else")
-        (let ((else-branch (parse-expression parser (1+ +branches-priority+))))
+        (let ((else-branch (parse-expression parser (1+ +where-priority+))))
           (make-surface-if
            :condition condition
            :then-branch then-branch

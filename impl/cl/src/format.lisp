@@ -238,7 +238,7 @@
 (defparameter *fmt-node-precedence-table*
   '((surface-branches . 5)
     (surface-where . 8)
-    (surface-lambda . 10)
+    (surface-lambda . 6)
     (surface-function-type . 20)
     (surface-if . 10)
     (surface-let . 10)
@@ -444,10 +444,8 @@
 
 (defun fmt-lambda-body-doc (body &key non-last)
   (fmt-node body
-            (if (or non-last
-                    (surface-branches-p body)
-                    (surface-where-p body))
-                10
+            (if (or non-last (surface-branches-p body))
+                6
                 0)))
 
 (defun fmt-hug-body-p (body)
@@ -549,7 +547,7 @@
             (progn
               (push (fmt-prefix-body-doc
                      (ftext "else")
-                     (fmt-node else-node 6)
+                     (fmt-node else-node 9)
                      :style :fit
                      :indent 2
                      :group nil)
@@ -918,7 +916,7 @@
             (value-node (surface-let-value node))
             (value (fmt-node value-node 0))
             (else-branch (surface-let-else-branch node))
-            (body (fmt-node (surface-let-body node) 6))
+            (body (fmt-node (surface-let-body node) 9))
             (head
               (fgroup
                (fconcat
@@ -938,9 +936,10 @@
        (fmt-prefix-body-doc head body :style :break :indent 0)))
     (surface-where
      (fconcat
-      (fmt-node (surface-where-body node) 0)
+      (fmt-node (surface-where-body node) 8)
       (ftext " where ")
-      (fmt-node (surface-where-target node) 0)))
+      (fmt-node (surface-where-target node)
+                (if (eq (surface-where-kind node) :open) 80 0))))
     (surface-pattern-binding
      (fmt-prefix-body-doc
       (fconcat (fmt-node (surface-pattern-binding-pattern node) 0)

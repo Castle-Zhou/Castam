@@ -743,7 +743,7 @@ main = w =>
   (let* ((source "double: Int -> Int = x => x * 2
 main: Int -> Int = double =>
   let y = double + 1 in
-  y where { z = y }")
+  y where { z = double }")
          (analysis (castam::analyze-source source)))
     (is (null (castam::analysis-result-diagnostics analysis)))
     (let ((occurrences
