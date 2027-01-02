@@ -705,12 +705,15 @@
 (defun unify-elab-values (state raw-left raw-right context depth span
                          &key type variable-types)
   (let ((left (elaborate-normalize-value raw-left))
-        (right (elaborate-normalize-value raw-right))
-        (variable-types
-          (append variable-types
-                  (and (kernel-context-p context)
-                       (kernel-context-variable-types context)))))
-    (cond
+        (right (elaborate-normalize-value raw-right)))
+    (flet ((effective-variable-types ()
+             (if (kernel-context-p context)
+                 (let ((ctx-vars (kernel-context-variable-types context)))
+                   (if variable-types
+                       (append variable-types ctx-vars)
+                       ctx-vars))
+                 variable-types)))
+      (cond
       ((eq left right) (values t :equal))
       ((and (sem-meta-p left) (sem-meta-p right))
        (unify-meta-values state left right context depth span))
@@ -740,9 +743,13 @@
            (values nil :universe-level)))
       ((and (sem-pi-group-p left) (sem-pi-group-p right))
        (let* ((left-term (sem-pi-group-term left))
-              (right-term (sem-pi-group-term right))
-              (left-binders (core-pi-group-binders left-term))
-              (right-binders (core-pi-group-binders right-term)))
+              (right-term (sem-pi-group-term right)))
+         (when (and (eq left-term right-term)
+                    (null (sem-pi-group-env left))
+                    (null (sem-pi-group-env right)))
+           (return-from unify-elab-values (values t :equal)))
+         (let ((left-binders (core-pi-group-binders left-term))
+               (right-binders (core-pi-group-binders right-term)))
          (unless (= (length left-binders) (length right-binders))
            (return-from unify-elab-values
              (values nil :binder-mismatch)))
@@ -770,59 +777,80 @@
                              left-binders right-binders)
            (return-from unify-elab-values
              (values nil :binder-mismatch)))
-         (let ((prior-values nil))
+         (let ((left-env (sem-pi-group-env left))
+               (right-env (sem-pi-group-env right))
+               (left-genv (sem-pi-group-global-env left))
+               (right-genv (sem-pi-group-global-env right)))
            (loop for left-binder in left-binders
                  for right-binder in right-binders
-                 for index from 0
                  do (let ((left-domain
-                            (instantiate-pi-domain left prior-values))
+                            (force-semantic-value
+                             (eval-core (core-binder-type left-binder)
+                                        left-env left-genv)))
                           (right-domain
-                            (instantiate-pi-domain right prior-values)))
+                            (force-semantic-value
+                             (eval-core (core-binder-type right-binder)
+                                        right-env right-genv))))
                       (multiple-value-bind (ok reason)
                           (unify-elab-types state left-domain right-domain
                                             context depth span)
                         (unless ok
                           (return-from unify-elab-values
                             (values nil (or reason :pi-domain-mismatch)))))
-                      (setf prior-values
-                            (append prior-values
-                                    (list (make-sem-neutral-var
-                                           (allocate-synthetic-levels 1)))))))
-           (multiple-value-bind (left-result right-result)
-               (values (instantiate-pi-result left prior-values)
-                       (instantiate-pi-result right prior-values))
+                      (let ((fresh (make-sem-neutral-var
+                                    (allocate-synthetic-levels 1))))
+                        (setf left-env (cons fresh left-env)
+                              right-env (cons fresh right-env)))))
+           (let ((left-result
+                   (force-semantic-value
+                    (eval-core (core-pi-group-result left-term)
+                               left-env left-genv)))
+                 (right-result
+                   (force-semantic-value
+                    (eval-core (core-pi-group-result right-term)
+                               right-env right-genv))))
              (unify-elab-types state left-result right-result
-                               context depth span)))))
+                               context depth span))))))
       ((and (sem-record-type-p left) (sem-record-type-p right))
-       (let ((left-fields (core-record-type-fields
-                           (sem-record-type-term left)))
-             (right-fields (core-record-type-fields
-                            (sem-record-type-term right))))
-         (unless (= (length left-fields) (length right-fields))
-           (return-from unify-elab-values (values nil :field-mismatch)))
-         (let ((prior-values nil))
-           (loop for left-field in left-fields
-                 for right-field in right-fields
-                 for index from 0
-                 do (unless (equal (core-field-name left-field)
-                                   (core-field-name right-field))
-                      (return-from unify-elab-values
-                        (values nil :field-mismatch)))
-                    (let ((left-type
-                            (instantiate-record-field-type left index prior-values))
-                          (right-type
-                            (instantiate-record-field-type right index prior-values)))
-                      (multiple-value-bind (ok reason)
-                          (unify-elab-types state left-type right-type
-                                            context depth span)
-                        (unless ok
-                          (return-from unify-elab-values
-                            (values nil (or reason :field-type-mismatch)))))
-                      (setf prior-values
-                            (append prior-values
-                                    (list (make-sem-neutral-var
-                                           (allocate-synthetic-levels 1)))))))
-           (values t :equal))))
+       (let ((left-term (sem-record-type-term left))
+             (right-term (sem-record-type-term right)))
+         (when (and (eq left-term right-term)
+                    (null (sem-record-type-env left))
+                    (null (sem-record-type-env right)))
+           (return-from unify-elab-values (values t :equal)))
+         (let ((left-fields (core-record-type-fields left-term))
+               (right-fields (core-record-type-fields right-term)))
+           (unless (= (length left-fields) (length right-fields))
+             (return-from unify-elab-values (values nil :field-mismatch)))
+           (let ((left-env (sem-record-type-env left))
+                 (right-env (sem-record-type-env right))
+                 (left-genv (sem-record-type-global-env left))
+                 (right-genv (sem-record-type-global-env right)))
+             (loop for left-field in left-fields
+                   for right-field in right-fields
+                   do (unless (equal (core-field-name left-field)
+                                     (core-field-name right-field))
+                        (return-from unify-elab-values
+                          (values nil :field-mismatch)))
+                      (let ((left-type
+                              (force-semantic-value
+                               (eval-core (core-field-type left-field)
+                                          left-env left-genv)))
+                            (right-type
+                              (force-semantic-value
+                               (eval-core (core-field-type right-field)
+                                          right-env right-genv))))
+                        (multiple-value-bind (ok reason)
+                            (unify-elab-types state left-type right-type
+                                              context depth span)
+                          (unless ok
+                            (return-from unify-elab-values
+                              (values nil (or reason :field-type-mismatch)))))
+                        (let ((fresh (make-sem-neutral-var
+                                      (allocate-synthetic-levels 1))))
+                          (setf left-env (cons fresh left-env)
+                                right-env (cons fresh right-env)))))
+             (values t :equal)))))
       ((and (sem-choice-type-p left) (sem-choice-type-p right))
        (let ((left-id (sem-choice-type-nominal-id left))
              (right-id (sem-choice-type-nominal-id right))
@@ -832,6 +860,12 @@
              (right-args (sem-choice-type-source-args right))
              (saved-active (elaboration-state-active-nominal-choices state))
              (pushed-nominal-p nil))
+         (when (and (eq (sem-choice-type-term left)
+                        (sem-choice-type-term right))
+                    (null (sem-choice-type-env left))
+                    (null (sem-choice-type-env right))
+                    (equal left-id right-id))
+           (return-from unify-elab-values (values t :equal)))
          (when (or left-id right-id)
            (unless (and left-id right-id (equal left-id right-id))
              (return-from unify-elab-values (values nil :nominal-mismatch)))
@@ -1180,50 +1214,53 @@
                             (sem-neutral-head-value right-head))
                (return-from unify-elab-values (values nil :head-mismatch)))))
        (let ((left-spine (sem-neutral-spine left))
-             (right-spine (sem-neutral-spine right))
-             (left-domain-frames
-               (neutral-spine-argument-domains left variable-types))
-             (right-domain-frames
-               (neutral-spine-argument-domains right variable-types)))
+             (right-spine (sem-neutral-spine right)))
+         (when (and (null left-spine) (null right-spine))
+           (return-from unify-elab-values (values t :equal)))
          (unless (= (length left-spine) (length right-spine))
            (return-from unify-elab-values (values nil :spine-mismatch)))
-         (loop for lf in left-spine
-               for rf in right-spine
-               for ldf in left-domain-frames
-               for rdf in right-domain-frames
-               do (cond
-                    ((and (sem-neutral-app-p lf) (sem-neutral-app-p rf))
-                     (unless (= (length (sem-neutral-app-arguments lf))
-                                (length (sem-neutral-app-arguments rf)))
-                       (return-from unify-elab-values
-                         (values nil :spine-mismatch)))
-                     (let ((args (sem-neutral-app-arguments lf))
-                           (ras (sem-neutral-app-arguments rf))
-                           (ld (if (eq ldf :unknown) nil ldf))
-                           (rd (if (eq rdf :unknown) nil rdf)))
-                       (loop for la in args
-                             for ra in ras
-                             for ld1 in (or ld (make-list (length args)))
-                             for rd1 in (or rd (make-list (length ras)))
-                             for domain = (or ld1 rd1)
-                             do (multiple-value-bind (ok reason)
-                                    (unify-elab-values state la ra
-                                                       context depth span
-                                                       :type domain
-                                                       :variable-types
-                                                       variable-types)
-                                  (unless ok
-                                    (return-from unify-elab-values
-                                      (values nil (or reason :spine-mismatch))))))))
-                    ((and (sem-neutral-projection-p lf)
-                          (sem-neutral-projection-p rf))
-                     (unless (equal (sem-neutral-projection-key lf)
-                                    (sem-neutral-projection-key rf))
-                       (return-from unify-elab-values
-                         (values nil :spine-mismatch))))
-                    (t (return-from unify-elab-values
-                         (values nil :spine-mismatch)))))
-         (values t :equal)))
+         (let* ((eff-var-types (effective-variable-types))
+                (left-domain-frames
+                  (neutral-spine-argument-domains left eff-var-types))
+                (right-domain-frames
+                  (neutral-spine-argument-domains right eff-var-types)))
+           (loop for lf in left-spine
+                 for rf in right-spine
+                 for ldf in left-domain-frames
+                 for rdf in right-domain-frames
+                 do (cond
+                      ((and (sem-neutral-app-p lf) (sem-neutral-app-p rf))
+                       (unless (= (length (sem-neutral-app-arguments lf))
+                                  (length (sem-neutral-app-arguments rf)))
+                         (return-from unify-elab-values
+                           (values nil :spine-mismatch)))
+                       (let ((args (sem-neutral-app-arguments lf))
+                             (ras (sem-neutral-app-arguments rf))
+                             (ld (if (eq ldf :unknown) nil ldf))
+                             (rd (if (eq rdf :unknown) nil rdf)))
+                         (loop for la in args
+                               for ra in ras
+                               for ld1 in (or ld (make-list (length args)))
+                               for rd1 in (or rd (make-list (length ras)))
+                               for domain = (or ld1 rd1)
+                               do (multiple-value-bind (ok reason)
+                                      (unify-elab-values state la ra
+                                                         context depth span
+                                                         :type domain
+                                                         :variable-types
+                                                         variable-types)
+                                    (unless ok
+                                      (return-from unify-elab-values
+                                        (values nil (or reason :spine-mismatch))))))))
+                      ((and (sem-neutral-projection-p lf)
+                            (sem-neutral-projection-p rf))
+                       (unless (equal (sem-neutral-projection-key lf)
+                                      (sem-neutral-projection-key rf))
+                         (return-from unify-elab-values
+                           (values nil :spine-mismatch))))
+                      (t (return-from unify-elab-values
+                           (values nil :spine-mismatch)))))
+           (values t :equal))))
       ((and (sem-record-value-p left) (sem-record-value-p right))
        (let ((le (sem-record-value-entries left))
              (re (sem-record-value-entries right)))
@@ -1318,11 +1355,12 @@
        (unify-neutral-sourced-type
         state right left context depth span))
       (t
-       (multiple-value-bind (ok reason)
-           (if type
-               (convert-value type left right :variable-types variable-types)
-               (convert-canonical left right :variable-types variable-types))
-         (values ok (or reason :unify-failed)))))))
+       (let ((eff-var-types (effective-variable-types)))
+         (multiple-value-bind (ok reason)
+             (if type
+                 (convert-value type left right :variable-types eff-var-types)
+                 (convert-canonical left right :variable-types eff-var-types))
+           (values ok (or reason :unify-failed)))))))))
 
 (defun unify-elab-types (state left right context depth span)
   (unify-elab-values state left right context depth span))
