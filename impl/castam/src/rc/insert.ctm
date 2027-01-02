@@ -1046,7 +1046,15 @@ mutual {
         let exitingOwned = ownedLiveRoots(liveInOf(next), ctx.varEnv) in
         let postDecs = Sets.difference(enteringOwned, exitingOwned) in
         let @MkBlockRes(nextRc, nv) = transformBlock(ctx, next, nextVar) in
-        MkBlockRes(RRelease(varId, emitDecSet(postDecs, nextRc)), nv),
+        let isImm = match (Maps.lookup(ctx.varEnv, varId)) {
+          @Some(info) => isStaticallyImmediate(info.ty),
+          @None => False
+        } in
+        let afterBlock = emitDecSet(postDecs, nextRc) in
+        if isImm then
+          MkBlockRes(afterBlock, nv)
+        else
+          MkBlockRes(RRelease(varId, afterBlock), nv),
       @LJoinDecl(_, jpId, isLoop, params, jpFree, jpBody, next) =>
         let curDepth = listLenInt(ctx.loopStack) in
         let nextJpFreeLive = Maps.insert(ctx.jpFreeLive, jpId, jpFree) in

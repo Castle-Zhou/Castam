@@ -1,7 +1,24 @@
 Maps = import("std:map")
 Sets = import("std:set")
-@{ VarId, FnId, JpId, CirAtom, CirGlobalInit } = import("cir/ast")
-@{ RcParam, RcExpr, RcAlt, RcBlock, RcFn, CirRcProgram } = import("rc/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  CirType,
+  CirAtom,
+  CirGlobalInit,
+  isUnboxedRepr
+} = import("cir/ast")
+import impl "cir/ast"
+@{
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram,
+  isStaticallyImmediate
+} = import("rc/ast")
 
 RcValidateError = choice {
   DuplicateFnId(fnId: FnId),
@@ -36,7 +53,9 @@ RcValidateError = choice {
     actual: Int
   ),
   ReuseSlotUsedMultipleTimes(fnId: FnId, slotVar: VarId),
-  ResetSlotInvalidUse(fnId: FnId, slotVar: VarId, context: String)
+  ResetSlotInvalidUse(fnId: FnId, slotVar: VarId, context: String),
+  ImmediateRcOp(fnId: FnId, varId: VarId, context: String),
+  InvalidBoxRepr(fnId: FnId, ty: CirType, context: String)
 }
 
 slotKindName: Bool -> String
@@ -154,6 +173,20 @@ showRcValidateError =
       + show(slotVar)
       + " cannot be used in "
       + context
+  <| @ImmediateRcOp(fnId, varId, context) =>
+    "fn "
+      + fnId
+      + ": "
+      + context
+      + " on statically immediate var "
+      + show(varId)
+  <| @InvalidBoxRepr(fnId, ty, context) =>
+    "fn "
+      + fnId
+      + ": "
+      + context
+      + " requires unboxed representation, got "
+      + show(ty)
 
 impl Show(RcValidateError) = {
   show = showRcValidateError
@@ -171,7 +204,9 @@ FnState = choice {
   MkFnState(Sets.Set(VarId), Sets.Set(JpId), List(RcValidateError))
 }
 
-BindRes = choice { MkBindRes(Sets.Set(VarId), FnState) }
+BindRes = choice {
+  MkBindRes(Sets.Set(VarId), Maps.Map(VarId, CirType), FnState)
+}
 
 ExprRes = choice { MkExprRes(FnState, Sets.Set(VarId), Sets.Set(VarId)) }
 
@@ -182,6 +217,7 @@ BlockEnv = {
   arities: Maps.Map(FnId, Int),
   globalIds: Sets.Set(String),
   varScope: Sets.Set(VarId),
+  varTypes: Maps.Map(VarId, CirType),
   jpScope: Maps.Map(JpId, Int),
   nonLoopJps: Maps.Map(JpId, Int),
   slots: Maps.Map(VarId, SlotInfo),
@@ -262,15 +298,27 @@ checkGlobals <- (globals, arities, globalIds, errs) =>
       checkGlobals(rest, arities, nextGlobalIds, nextErrs)
   }
 
-bindParams: (FnId, List(RcParam), Sets.Set(VarId), FnState) -> BindRes
-bindParams <- (fnId, params, varScope, st) =>
+varTypeOf: (Maps.Map(VarId, CirType), VarId) -> CirType
+varTypeOf = (varTypes, varId) =>
+  let @Some(ty) = Maps.lookup(varTypes, varId) else TyUnknown in
+  ty
+
+bindParams: (
+  FnId,
+  List(RcParam),
+  Sets.Set(VarId),
+  Maps.Map(VarId, CirType),
+  FnState
+) -> BindRes
+bindParams <- (fnId, params, varScope, varTypes, st) =>
   match (params) {
-    @[] => MkBindRes(varScope, st),
+    @[] => MkBindRes(varScope, varTypes, st),
     @[p, ...rest] =>
       bindParams(
         fnId,
         rest,
         Sets.insert(varScope, p.id),
+        Maps.insert(varTypes, p.id, p.ty),
         markSeenVar(fnId, p.id, st)
       )
   }
@@ -281,6 +329,17 @@ checkValueVar = (env, varId, context, st) =>
     addFnErr(st, UnboundVar(env.fnId, varId))
   else if Maps.member(env.slots, varId) then
     addFnErr(st, ResetSlotInvalidUse(env.fnId, varId, context))
+  else
+    st
+
+checkManagedRcVar: (BlockEnv, VarId, String, FnState) -> FnState
+checkManagedRcVar = (env, varId, context, st) =>
+  if !Sets.member(env.varScope, varId) then
+    addFnErr(st, UnboundVar(env.fnId, varId))
+  else if Maps.member(env.slots, varId) then
+    addFnErr(st, ResetSlotInvalidUse(env.fnId, varId, context))
+  else if isStaticallyImmediate(varTypeOf(env.varTypes, varId)) then
+    addFnErr(st, ImmediateRcOp(env.fnId, varId, context))
   else
     st
 
@@ -430,8 +489,20 @@ checkExpr = (env, expr, st) =>
     @RReuseRecord(slotVar, args) =>
       let st1 = checkValueAtoms(env, args, "reuse-record", st) in
       checkReuseSlot(env, slotVar, True, listLenInt(args), st1),
-    @RBox(_, atom) => noConsume(checkValueAtom(env, atom, "box", st)),
-    @RUnbox(_, atom) => noConsume(checkValueAtom(env, atom, "unbox", st))
+    @RBox(ty, atom) =>
+      let st1 = checkValueAtom(env, atom, "box", st) in
+      let st2 = if isUnboxedRepr(ty) then
+        st1
+      else
+        addFnErr(st1, InvalidBoxRepr(env.fnId, ty, "box")) in
+      noConsume(st2),
+    @RUnbox(ty, atom) =>
+      let st1 = checkValueAtom(env, atom, "unbox", st) in
+      let st2 = if isUnboxedRepr(ty) then
+        st1
+      else
+        addFnErr(st1, InvalidBoxRepr(env.fnId, ty, "unbox")) in
+      noConsume(st2)
   }
 
 bindExprSlot: (Maps.Map(VarId, SlotInfo), VarId, RcExpr, Int) ->
@@ -473,13 +544,18 @@ mutual {
     match (alts) {
       @[] => MkBlockRes(st, jumped, consumedAny),
       @[alt, ...rest] =>
-        let @MkBindRes(altVarScope, st1) = bindParams(
+        let @MkBindRes(altVarScope, altVarTypes, st1) = bindParams(
           env.fnId,
           alt.binders,
           env.varScope,
+          env.varTypes,
           st
         ) in
-        let altEnv: BlockEnv = { ...env, varScope = altVarScope } in
+        let altEnv: BlockEnv = {
+          ...env,
+          varScope = altVarScope,
+          varTypes = altVarTypes
+        } in
         let @MkBlockRes(altSt, altJumped, altConsumed) = checkBlock(
           altEnv,
           alt.body,
@@ -507,6 +583,7 @@ mutual {
         let nextEnv: BlockEnv = {
           ...env,
           varScope = Sets.insert(env.varScope, param.id),
+          varTypes = Maps.insert(env.varTypes, param.id, param.ty),
           slots = bindExprSlot(env.slots, param.id, expr, env.loopDepth),
           consumedSlots = Sets.delete(nextConsumed, param.id)
         } in
@@ -521,7 +598,7 @@ mutual {
           Sets.union(exprNewlyConsumed, Sets.delete(tailConsumed, param.id))
         ),
       @RInc(varId, count, next) =>
-        let st1 = checkValueVar(env, varId, "inc", st) in
+        let st1 = checkManagedRcVar(env, varId, "inc", st) in
         let st2 = if count < 1 then
           addFnErr(st1, InvalidIncCount(env.fnId, varId, count))
         else
@@ -532,7 +609,13 @@ mutual {
           checkBlock(env, next, addFnErr(st, UnboundVar(env.fnId, varId)))
         else
           let @Some(info) = Maps.lookup(env.slots, varId)
-            else checkBlock(env, next, st) in
+            else let st1 = if isStaticallyImmediate(
+              varTypeOf(env.varTypes, varId)
+            ) then
+              addFnErr(st, ImmediateRcOp(env.fnId, varId, "dec"))
+            else
+              st in
+            checkBlock(env, next, st1) in
           let st1 = if info.loopDepth < env.loopDepth then
             addFnErr(
               st,
@@ -561,23 +644,25 @@ mutual {
           ) in
           MkBlockRes(endSt, jumped, Sets.union(newlyConsumed, tailConsumed)),
       @RMarkShared(varId, next) =>
-        let st1 = checkValueVar(env, varId, "mark-shared", st) in
+        let st1 = checkManagedRcVar(env, varId, "mark-shared", st) in
         checkBlock(env, next, st1),
       @RRelease(varId, next) =>
-        let st1 = checkValueVar(env, varId, "release", st) in
+        let st1 = checkManagedRcVar(env, varId, "release", st) in
         checkBlock(env, next, st1),
       @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
         let st1 = markSeenJp(env.fnId, jpId, st) in
-        let @MkBindRes(jpVarScope, st2) = bindParams(
+        let @MkBindRes(jpVarScope, jpVarTypes, st2) = bindParams(
           env.fnId,
           params,
           env.varScope,
+          env.varTypes,
           st1
         ) in
         let arity = listLenInt(params) in
         let bodyEnv: BlockEnv = {
           ...env,
           varScope = jpVarScope,
+          varTypes = jpVarTypes,
           jpScope = if isLoop then
             Maps.insert(env.jpScope, jpId, arity)
           else
@@ -695,10 +780,11 @@ checkFn: (RcFn, Maps.Map(FnId, Int), Sets.Set(String), List(RcValidateError)) ->
   List(RcValidateError)
 checkFn = (f, arities, globalIds, errs) =>
   let initState = MkFnState(Sets.empty(), Sets.empty(), errs) in
-  let @MkBindRes(varScope, st1) = bindParams(
+  let @MkBindRes(varScope, varTypes, st1) = bindParams(
     f.id,
     f.params,
     Sets.empty(),
+    Maps.empty(),
     initState
   ) in
   let env: BlockEnv = {
@@ -706,6 +792,7 @@ checkFn = (f, arities, globalIds, errs) =>
     arities = arities,
     globalIds = globalIds,
     varScope = varScope,
+    varTypes = varTypes,
     jpScope = Maps.empty(),
     nonLoopJps = Maps.empty(),
     slots = Maps.empty(),

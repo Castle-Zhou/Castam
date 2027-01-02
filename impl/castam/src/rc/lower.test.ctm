@@ -168,6 +168,9 @@ isMarkSharedVar = v =>
 isAnyMarkShared: RcBlock -> Bool
 isAnyMarkShared = @RMarkShared(_, _) => True <| _ => False
 
+isAnyRelease: RcBlock -> Bool
+isAnyRelease = @RRelease(_, _) => True <| _ => False
+
 isTailCallDirect: FnId -> RcBlock -> Bool
 isTailCallDirect = target =>
   block =>
@@ -1417,6 +1420,111 @@ testParMarkShared = test(
     ])
 )
 
+testImmediateReleaseAndMarkSharedElided: Test
+testImmediateReleaseAndMarkSharedElided = test(
+  "lowerToCirRc elides RRelease and RMarkShared on unboxed/immediate args and passes validateCirRc",
+  () =>
+    let immFn = mkFn(
+      "immConcAndRel",
+      [
+        mkParam(0, "f", TyScalar(SFloat64)),
+        mkParam(1, "handler", TyFn),
+        mkParam(2, "io", TyUnknown),
+        mkParam(3, "chan", TyUnknown),
+        mkParam(4, "pt", TyUnboxedStruct("Pt")),
+        mkParam(5, "v", TySimd(Simd4f32)),
+        mkParam(6, "flag", TyBool),
+        mkParam(7, "u", TyUnit)
+      ],
+      TyInt,
+      BRelease(
+        0,
+        BRelease(
+          4,
+          BRelease(
+            6,
+            BRelease(
+              7,
+              BLet(
+                mkParam(8, "spawned", TyUnknown),
+                EOracleCall("std:spawn", [AVar(0), AVar(1), AVar(2)]),
+                BLet(
+                  mkParam(9, "sentPt", TyUnknown),
+                  EOracleCall("std:channelSend", [AVar(3), AVar(4), AVar(2)]),
+                  BLet(
+                    mkParam(10, "sentVec", TyUnknown),
+                    EOracleCall("std:channelSend", [AVar(3), AVar(5), AVar(2)]),
+                    BLet(
+                      mkParam(11, "sentBool", TyUnknown),
+                      EOracleCall(
+                        "std:channelSend",
+                        [AVar(3), AVar(6), AVar(2)]
+                      ),
+                      BReturn(ALit(LitInt(0)))
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    ) in
+    let prog = mkProgram([], [immFn], Some("immConcAndRel")) in
+    let rcProg = lowerToCirRc(prog) in
+    let @Some(fImm) = findRcFn(rcProg.fns, "immConcAndRel")
+      else expectEq("missing", "immConcAndRel") in
+    // Also check insertRc directly elides LRelease on an immediate var while preserving postDecs
+    let directRcProg: CirRcProgram = {
+      layouts = [],
+      oracles = [],
+      ffi = [],
+      globals = [],
+      fns = [
+        {
+          id = "directRel",
+          name = Some("directRel"),
+          params = [
+            {
+              id = 0,
+              name = Some("f"),
+              ty = TyScalar(SFloat64),
+              mult = Unrestricted,
+              ownership = Owned
+            },
+            {
+              id = 1,
+              name = Some("s"),
+              ty = TyString,
+              mult = Unrestricted,
+              ownership = Owned
+            }
+          ],
+          retType = TyInt,
+          body = RRelease(0, RReturn(ALit(LitInt(1))))
+        }
+      ],
+      entry = Some("directRel"),
+      entryKind = None
+    } in
+    let inserted = insertRc(directRcProg, { fnParamModes = Maps.empty() }) in
+    let @Some(fDirect) = findRcFn(inserted.fns, "directRel")
+      else expectEq("missing", "directRel") in
+    expectAll([
+      expectValidRc(rcProg),
+      expectEq(countBlock(fImm.body, isAnyRelease), 0),
+      expectEq(countBlock(fImm.body, isMarkSharedVar(0)), 0),
+      expectEq(countBlock(fImm.body, isMarkSharedVar(4)), 0),
+      expectEq(countBlock(fImm.body, isMarkSharedVar(5)), 0),
+      expectEq(countBlock(fImm.body, isMarkSharedVar(6)), 0),
+      expectEq(countBlock(fImm.body, isMarkSharedVar(1)), 1),
+      expectEq(countBlock(fImm.body, isAnyMarkShared), 1),
+      expectValidRc(inserted),
+      expectEq(countBlock(fDirect.body, isAnyRelease), 0),
+      expectEq(countBlock(fDirect.body, isDecVar(1)), 1)
+    ])
+)
+
 tests: List(Test)
 tests = [
   suite(
@@ -1435,7 +1543,8 @@ tests = [
       testLoopOuterCaptureAndExactJpFreeLive,
       testImmediateTypesAndNatSuccOwned,
       testReleaseAndMarkShared,
-      testParMarkShared
+      testParMarkShared,
+      testImmediateReleaseAndMarkSharedElided
     ]
   )
 ]

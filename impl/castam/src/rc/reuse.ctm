@@ -785,7 +785,10 @@ mutual {
         },
       @BRelease(varId, next) =>
         let @MkBlockConvertRes(nextRc, nv) = convertBlock(ctx, next, nextVar) in
-        MkBlockConvertRes(RRelease(varId, nextRc), nv),
+        if isStaticallyImmediate(varTypeOf(ctx.varTypes, varId)) then
+          MkBlockConvertRes(nextRc, nv)
+        else
+          MkBlockConvertRes(RRelease(varId, nextRc), nv),
       @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
         let rcParams = map(params, p => toRcParam(p, Owned)) in
         let jpFree = removeParamIds(

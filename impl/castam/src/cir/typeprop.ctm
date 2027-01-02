@@ -118,14 +118,6 @@ concreteElemOpt =
 elemOptToTy: Maybe(CirType) -> CirType
 elemOptToTy = @None => TyUnknown <| @Some(ty) => ty
 
-mergeElemOpt: (Maybe(CirType), Maybe(CirType)) -> Maybe(CirType)
-mergeElemOpt = (a, b) =>
-  match (a, b) {
-    (@Some(t), _) => Some(t),
-    (@None, @Some(t)) => Some(t),
-    (@None, @None) => None
-  }
-
 arrayElemOpt: Maybe(CirType) -> Maybe(CirType)
 arrayElemOpt = @Some(@TyArray(e)) => concreteElemOpt(e) <| _ => None
 
@@ -159,6 +151,15 @@ lubCirType <- (a, b) =>
       (@TyReadSlice(_), @TyReadSlice(_)) => TyReadSlice(None),
       _ => TyUnknown
     }
+
+mergeElemOpt: (Maybe(CirType), Maybe(CirType)) -> Maybe(CirType)
+mergeElemOpt = (a, b) =>
+  match (a, b) {
+    (@Some(t1), @Some(t2)) => concreteElemOpt(Some(lubCirType(t1, t2))),
+    (@Some(t), @None) => concreteElemOpt(Some(t)),
+    (@None, @Some(t)) => concreteElemOpt(Some(t)),
+    (@None, @None) => None
+  }
 
 lubOptType: (Maybe(CirType), Maybe(CirType)) -> Maybe(CirType)
 lubOptType = (a, b) =>

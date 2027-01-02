@@ -26,7 +26,12 @@ Sets = import("std:set")
   isUnboxedRepr
 } = import("cir/ast")
 @{ pureOracleIds, effectOracleIds } = import("cir/oracle")
-@{ UnboxedStructInfo, collectUnboxedStructs } = import("cir/unbox")
+@{
+  UnboxedStructInfo,
+  OracleSig,
+  collectUnboxedStructs,
+  oracleUnboxedSig
+} = import("cir/unbox")
 @{
   RcParam,
   RcExpr,
@@ -92,333 +97,22 @@ oracleToCOp = id =>
   else
     None
 
-// Unboxed inline oracle signatures synchronized with cir/unbox.ctm
+// Unboxed inline oracle signatures delegated to single source in cir/unbox.ctm
 
 UnboxedOracleSig = { cFn: String, argTypes: List(CirType), retType: CirType }
 
-mkUnboxedOracle: (String, List(CirType), CirType) -> Maybe(UnboxedOracleSig)
-mkUnboxedOracle = (id, argTypes, retType) =>
-  let suffixLen = natSub(Strings.length(id), 4) in
-  Some({
-    cFn = "ctm_u_" + Strings.substring(id, 4, suffixLen),
-    argTypes = argTypes,
-    retType = retType
-  })
-
-uScalarBinSig: (String, ScalarKind) -> Maybe(UnboxedOracleSig)
-uScalarBinSig = (id, k) =>
-  mkUnboxedOracle(id, [TyScalar(k), TyScalar(k)], TyScalar(k))
-
-uScalarUnSig: (String, ScalarKind) -> Maybe(UnboxedOracleSig)
-uScalarUnSig = (id, k) => mkUnboxedOracle(id, [TyScalar(k)], TyScalar(k))
-
-uScalarCmpSig: (String, ScalarKind) -> Maybe(UnboxedOracleSig)
-uScalarCmpSig = (id, k) =>
-  mkUnboxedOracle(id, [TyScalar(k), TyScalar(k)], TyBool)
-
-uScalarShiftSig: (String, ScalarKind) -> Maybe(UnboxedOracleSig)
-uScalarShiftSig = (id, k) =>
-  mkUnboxedOracle(id, [TyScalar(k), TyScalar(SUInt32)], TyScalar(k))
-
-uScalarBitCountSig: (String, ScalarKind) -> Maybe(UnboxedOracleSig)
-uScalarBitCountSig = (id, k) =>
-  mkUnboxedOracle(id, [TyScalar(k)], TyScalar(SUInt32))
-
-uSimdBinSig: (String, SimdKind) -> Maybe(UnboxedOracleSig)
-uSimdBinSig = (id, k) => mkUnboxedOracle(id, [TySimd(k), TySimd(k)], TySimd(k))
-
-uSimdUnSig: (String, SimdKind) -> Maybe(UnboxedOracleSig)
-uSimdUnSig = (id, k) => mkUnboxedOracle(id, [TySimd(k)], TySimd(k))
-
-uSimdCmpSig: (String, SimdKind, MaskKind) -> Maybe(UnboxedOracleSig)
-uSimdCmpSig = (id, sk, mk) =>
-  mkUnboxedOracle(id, [TySimd(sk), TySimd(sk)], TyMask(mk))
-
-uSimdSelectSig: (String, MaskKind, SimdKind) -> Maybe(UnboxedOracleSig)
-uSimdSelectSig = (id, mk, sk) =>
-  mkUnboxedOracle(id, [TyMask(mk), TySimd(sk), TySimd(sk)], TySimd(sk))
-
 lookupUnboxedOracle: String -> Maybe(UnboxedOracleSig)
 lookupUnboxedOracle = id =>
-  match (id) {
-    "std:eqInt" | "std:ltInt" => mkUnboxedOracle(id, [TyInt, TyInt], TyBool),
-    "std:eqNat" | "std:lessNat" =>
-      mkUnboxedOracle(id, [TyNatPrim, TyNatPrim], TyBool),
-    "std:isOdd" => mkUnboxedOracle(id, [TyNatPrim], TyBool),
-    "std:eqString" | "std:ltString" | "std:stringStartsWith" | "std:stringEndsWith" | "std:stringContains" =>
-      mkUnboxedOracle(id, [TyString, TyString], TyBool),
-    "std:eqChar" | "std:ltChar" =>
-      mkUnboxedOracle(id, [TyChar, TyChar], TyBool),
-    "std:charIsDigit" | "std:charIsAlpha" | "std:charIsSpace" =>
-      mkUnboxedOracle(id, [TyChar], TyBool),
-    "std:charToUpper" | "std:charToLower" =>
-      mkUnboxedOracle(id, [TyChar], TyChar),
-    "std:charToInt" => mkUnboxedOracle(id, [TyChar], TyInt),
-    // Float64 and Float32
-    "std:eqFloat" | "std:ltFloat" => uScalarCmpSig(id, SFloat64),
-    "std:addFloat" | "std:mulFloat" | "std:divFloat" =>
-      uScalarBinSig(id, SFloat64),
-    "std:negFloat" => uScalarUnSig(id, SFloat64),
-    "std:eqFloat32" | "std:ltFloat32" => uScalarCmpSig(id, SFloat32),
-    "std:addFloat32" | "std:mulFloat32" | "std:divFloat32" =>
-      uScalarBinSig(id, SFloat32),
-    "std:negFloat32" => uScalarUnSig(id, SFloat32),
-    "std:floatFromInt" | "std:bitsToFloat" =>
-      mkUnboxedOracle(id, [TyInt], TyScalar(SFloat64)),
-    "std:float32FromInt" => mkUnboxedOracle(id, [TyInt], TyScalar(SFloat32)),
-    "std:float32ToFloat" =>
-      mkUnboxedOracle(id, [TyScalar(SFloat32)], TyScalar(SFloat64)),
-    "std:floatToFloat32" =>
-      mkUnboxedOracle(id, [TyScalar(SFloat64)], TyScalar(SFloat32)),
-    "std:floatFloor" | "std:floatCeil" | "std:floatRound" | "std:floatToBits" =>
-      mkUnboxedOracle(id, [TyScalar(SFloat64)], TyInt),
-    // Int8
-    "std:eqInt8" | "std:ltInt8" => uScalarCmpSig(id, SInt8),
-    "std:addInt8" | "std:mulInt8" | "std:divInt8" | "std:modInt8" | "std:bitAndInt8" | "std:bitOrInt8" | "std:bitXorInt8" =>
-      uScalarBinSig(id, SInt8),
-    "std:negInt8" | "std:bitNotInt8" => uScalarUnSig(id, SInt8),
-    "std:shlInt8" | "std:shrInt8" | "std:sarInt8" | "std:rotlInt8" | "std:rotrInt8" =>
-      uScalarShiftSig(id, SInt8),
-    "std:popcountInt8" | "std:clzInt8" | "std:ctzInt8" =>
-      uScalarBitCountSig(id, SInt8),
-    "std:intToInt8" => mkUnboxedOracle(id, [TyInt], TyScalar(SInt8)),
-    "std:int8ToInt" => mkUnboxedOracle(id, [TyScalar(SInt8)], TyInt),
-    // Int16
-    "std:eqInt16" | "std:ltInt16" => uScalarCmpSig(id, SInt16),
-    "std:addInt16" | "std:mulInt16" | "std:divInt16" | "std:modInt16" | "std:bitAndInt16" | "std:bitOrInt16" | "std:bitXorInt16" =>
-      uScalarBinSig(id, SInt16),
-    "std:negInt16" | "std:bitNotInt16" => uScalarUnSig(id, SInt16),
-    "std:shlInt16" | "std:shrInt16" | "std:sarInt16" | "std:rotlInt16" | "std:rotrInt16" =>
-      uScalarShiftSig(id, SInt16),
-    "std:popcountInt16" | "std:clzInt16" | "std:ctzInt16" =>
-      uScalarBitCountSig(id, SInt16),
-    "std:intToInt16" => mkUnboxedOracle(id, [TyInt], TyScalar(SInt16)),
-    "std:int16ToInt" => mkUnboxedOracle(id, [TyScalar(SInt16)], TyInt),
-    // Int32
-    "std:eqInt32" | "std:ltInt32" => uScalarCmpSig(id, SInt32),
-    "std:addInt32" | "std:mulInt32" | "std:divInt32" | "std:modInt32" | "std:bitAndInt32" | "std:bitOrInt32" | "std:bitXorInt32" =>
-      uScalarBinSig(id, SInt32),
-    "std:negInt32" | "std:bitNotInt32" => uScalarUnSig(id, SInt32),
-    "std:shlInt32" | "std:shrInt32" | "std:sarInt32" | "std:rotlInt32" | "std:rotrInt32" =>
-      uScalarShiftSig(id, SInt32),
-    "std:popcountInt32" | "std:clzInt32" | "std:ctzInt32" =>
-      uScalarBitCountSig(id, SInt32),
-    "std:intToInt32" => mkUnboxedOracle(id, [TyInt], TyScalar(SInt32)),
-    "std:int32ToInt" => mkUnboxedOracle(id, [TyScalar(SInt32)], TyInt),
-    // Int64
-    "std:eqInt64" | "std:ltInt64" => uScalarCmpSig(id, SInt64),
-    "std:addInt64" | "std:mulInt64" | "std:divInt64" | "std:modInt64" | "std:bitAndInt64" | "std:bitOrInt64" | "std:bitXorInt64" =>
-      uScalarBinSig(id, SInt64),
-    "std:negInt64" | "std:bitNotInt64" => uScalarUnSig(id, SInt64),
-    "std:shlInt64" | "std:shrInt64" | "std:sarInt64" | "std:rotlInt64" | "std:rotrInt64" =>
-      uScalarShiftSig(id, SInt64),
-    "std:popcountInt64" | "std:clzInt64" | "std:ctzInt64" =>
-      uScalarBitCountSig(id, SInt64),
-    "std:intToInt64" => mkUnboxedOracle(id, [TyInt], TyScalar(SInt64)),
-    "std:int64ToInt" => mkUnboxedOracle(id, [TyScalar(SInt64)], TyInt),
-    // UInt8
-    "std:eqUInt8" | "std:ltUInt8" => uScalarCmpSig(id, SUInt8),
-    "std:addUInt8" | "std:mulUInt8" | "std:divUInt8" | "std:modUInt8" | "std:bitAndUInt8" | "std:bitOrUInt8" | "std:bitXorUInt8" =>
-      uScalarBinSig(id, SUInt8),
-    "std:negUInt8" | "std:bitNotUInt8" => uScalarUnSig(id, SUInt8),
-    "std:shlUInt8" | "std:shrUInt8" | "std:rotlUInt8" | "std:rotrUInt8" =>
-      uScalarShiftSig(id, SUInt8),
-    "std:popcountUInt8" | "std:clzUInt8" | "std:ctzUInt8" =>
-      uScalarBitCountSig(id, SUInt8),
-    "std:intToUInt8" => mkUnboxedOracle(id, [TyInt], TyScalar(SUInt8)),
-    "std:uint8ToInt" => mkUnboxedOracle(id, [TyScalar(SUInt8)], TyInt),
-    // UInt16
-    "std:eqUInt16" | "std:ltUInt16" => uScalarCmpSig(id, SUInt16),
-    "std:addUInt16" | "std:mulUInt16" | "std:divUInt16" | "std:modUInt16" | "std:bitAndUInt16" | "std:bitOrUInt16" | "std:bitXorUInt16" =>
-      uScalarBinSig(id, SUInt16),
-    "std:negUInt16" | "std:bitNotUInt16" => uScalarUnSig(id, SUInt16),
-    "std:shlUInt16" | "std:shrUInt16" | "std:rotlUInt16" | "std:rotrUInt16" =>
-      uScalarShiftSig(id, SUInt16),
-    "std:popcountUInt16" | "std:clzUInt16" | "std:ctzUInt16" =>
-      uScalarBitCountSig(id, SUInt16),
-    "std:intToUInt16" => mkUnboxedOracle(id, [TyInt], TyScalar(SUInt16)),
-    "std:uint16ToInt" => mkUnboxedOracle(id, [TyScalar(SUInt16)], TyInt),
-    // UInt32
-    "std:eqUInt32" | "std:ltUInt32" => uScalarCmpSig(id, SUInt32),
-    "std:addUInt32" | "std:mulUInt32" | "std:divUInt32" | "std:modUInt32" | "std:bitAndUInt32" | "std:bitOrUInt32" | "std:bitXorUInt32" =>
-      uScalarBinSig(id, SUInt32),
-    "std:negUInt32" | "std:bitNotUInt32" => uScalarUnSig(id, SUInt32),
-    "std:shlUInt32" | "std:shrUInt32" | "std:rotlUInt32" | "std:rotrUInt32" =>
-      uScalarShiftSig(id, SUInt32),
-    "std:popcountUInt32" | "std:clzUInt32" | "std:ctzUInt32" =>
-      uScalarBitCountSig(id, SUInt32),
-    "std:intToUInt32" => mkUnboxedOracle(id, [TyInt], TyScalar(SUInt32)),
-    "std:uint32ToInt" => mkUnboxedOracle(id, [TyScalar(SUInt32)], TyInt),
-    // UInt64
-    "std:eqUInt64" | "std:ltUInt64" => uScalarCmpSig(id, SUInt64),
-    "std:addUInt64" | "std:mulUInt64" | "std:divUInt64" | "std:modUInt64" | "std:bitAndUInt64" | "std:bitOrUInt64" | "std:bitXorUInt64" =>
-      uScalarBinSig(id, SUInt64),
-    "std:negUInt64" | "std:bitNotUInt64" => uScalarUnSig(id, SUInt64),
-    "std:shlUInt64" | "std:shrUInt64" | "std:rotlUInt64" | "std:rotrUInt64" =>
-      uScalarShiftSig(id, SUInt64),
-    "std:popcountUInt64" | "std:clzUInt64" | "std:ctzUInt64" =>
-      uScalarBitCountSig(id, SUInt64),
-    "std:intToUInt64" => mkUnboxedOracle(id, [TyInt], TyScalar(SUInt64)),
-    "std:uint64ToInt" => mkUnboxedOracle(id, [TyScalar(SUInt64)], TyInt),
-    // SIMD Vec16u8 and Mask16
-    "std:vec16u8Splat" =>
-      mkUnboxedOracle(id, [TyScalar(SUInt8)], TySimd(Simd16u8)),
-    "std:vec16u8FromArray" =>
-      mkUnboxedOracle(id, [TyUnknown], TySimd(Simd16u8)),
-    "std:vec16u8LaneAt" =>
-      mkUnboxedOracle(id, [TySimd(Simd16u8), TyFinPrim], TyScalar(SUInt8)),
-    "std:vec16u8WithLane" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd16u8), TyFinPrim, TyScalar(SUInt8)],
-        TySimd(Simd16u8)
-      ),
-    "std:vec16u8CmpEq" | "std:vec16u8CmpLt" =>
-      uSimdCmpSig(id, Simd16u8, SimdMask16),
-    "std:vec16u8BitAnd" | "std:vec16u8BitOr" | "std:vec16u8BitXor" =>
-      uSimdBinSig(id, Simd16u8),
-    "std:vec16u8Select" => uSimdSelectSig(id, SimdMask16, Simd16u8),
-    "std:mask16ToBitmask" =>
-      mkUnboxedOracle(id, [TyMask(SimdMask16)], TyScalar(SUInt32)),
-    "std:mask16Any" | "std:mask16All" =>
-      mkUnboxedOracle(id, [TyMask(SimdMask16)], TyBool),
-    // SIMD Vec4f32 and Mask4
-    "std:vec4f32Splat" =>
-      mkUnboxedOracle(id, [TyScalar(SFloat32)], TySimd(Simd4f32)),
-    "std:vec4f32From4" =>
-      mkUnboxedOracle(
-        id,
-        [
-          TyScalar(SFloat32),
-          TyScalar(SFloat32),
-          TyScalar(SFloat32),
-          TyScalar(SFloat32)
-        ],
-        TySimd(Simd4f32)
-      ),
-    "std:vec4f32LaneAt" =>
-      mkUnboxedOracle(id, [TySimd(Simd4f32), TyFinPrim], TyScalar(SFloat32)),
-    "std:vec4f32WithLane" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd4f32), TyFinPrim, TyScalar(SFloat32)],
-        TySimd(Simd4f32)
-      ),
-    "std:vec4f32Add" | "std:vec4f32Sub" | "std:vec4f32Mul" | "std:vec4f32Div" | "std:vec4f32Min" | "std:vec4f32Max" =>
-      uSimdBinSig(id, Simd4f32),
-    "std:vec4f32Sqrt" | "std:vec4f32Abs" | "std:vec4f32Neg" =>
-      uSimdUnSig(id, Simd4f32),
-    "std:vec4f32Fma" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd4f32), TySimd(Simd4f32), TySimd(Simd4f32)],
-        TySimd(Simd4f32)
-      ),
-    "std:vec4f32ReduceAdd" =>
-      mkUnboxedOracle(id, [TySimd(Simd4f32)], TyScalar(SFloat32)),
-    "std:vec4f32CmpEq" | "std:vec4f32CmpLt" | "std:vec4f32CmpLe" =>
-      uSimdCmpSig(id, Simd4f32, SimdMask4),
-    "std:vec4f32Select" => uSimdSelectSig(id, SimdMask4, Simd4f32),
-    "std:mask4ToBitmask" =>
-      mkUnboxedOracle(id, [TyMask(SimdMask4)], TyScalar(SUInt32)),
-    "std:mask4Any" | "std:mask4All" =>
-      mkUnboxedOracle(id, [TyMask(SimdMask4)], TyBool),
-    // SIMD Vec2f64 and Mask2
-    "std:vec2f64Splat" =>
-      mkUnboxedOracle(id, [TyScalar(SFloat64)], TySimd(Simd2f64)),
-    "std:vec2f64From2" =>
-      mkUnboxedOracle(
-        id,
-        [TyScalar(SFloat64), TyScalar(SFloat64)],
-        TySimd(Simd2f64)
-      ),
-    "std:vec2f64LaneAt" =>
-      mkUnboxedOracle(id, [TySimd(Simd2f64), TyFinPrim], TyScalar(SFloat64)),
-    "std:vec2f64WithLane" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd2f64), TyFinPrim, TyScalar(SFloat64)],
-        TySimd(Simd2f64)
-      ),
-    "std:vec2f64Add" | "std:vec2f64Sub" | "std:vec2f64Mul" | "std:vec2f64Div" | "std:vec2f64Min" | "std:vec2f64Max" =>
-      uSimdBinSig(id, Simd2f64),
-    "std:vec2f64Sqrt" | "std:vec2f64Abs" | "std:vec2f64Neg" =>
-      uSimdUnSig(id, Simd2f64),
-    "std:vec2f64Fma" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd2f64), TySimd(Simd2f64), TySimd(Simd2f64)],
-        TySimd(Simd2f64)
-      ),
-    "std:vec2f64ReduceAdd" =>
-      mkUnboxedOracle(id, [TySimd(Simd2f64)], TyScalar(SFloat64)),
-    "std:vec2f64CmpEq" | "std:vec2f64CmpLt" | "std:vec2f64CmpLe" =>
-      uSimdCmpSig(id, Simd2f64, SimdMask2),
-    "std:vec2f64Select" => uSimdSelectSig(id, SimdMask2, Simd2f64),
-    "std:mask2ToBitmask" =>
-      mkUnboxedOracle(id, [TyMask(SimdMask2)], TyScalar(SUInt32)),
-    "std:mask2Any" | "std:mask2All" =>
-      mkUnboxedOracle(id, [TyMask(SimdMask2)], TyBool),
-    // SIMD Vec4i32
-    "std:vec4i32Splat" =>
-      mkUnboxedOracle(id, [TyScalar(SInt32)], TySimd(Simd4i32)),
-    "std:vec4i32From4" =>
-      mkUnboxedOracle(
-        id,
-        [
-          TyScalar(SInt32),
-          TyScalar(SInt32),
-          TyScalar(SInt32),
-          TyScalar(SInt32)
-        ],
-        TySimd(Simd4i32)
-      ),
-    "std:vec4i32LaneAt" =>
-      mkUnboxedOracle(id, [TySimd(Simd4i32), TyFinPrim], TyScalar(SInt32)),
-    "std:vec4i32WithLane" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd4i32), TyFinPrim, TyScalar(SInt32)],
-        TySimd(Simd4i32)
-      ),
-    "std:vec4i32Add" | "std:vec4i32Sub" | "std:vec4i32Mul" | "std:vec4i32BitAnd" | "std:vec4i32BitOr" | "std:vec4i32BitXor" =>
-      uSimdBinSig(id, Simd4i32),
-    "std:vec4i32CmpEq" | "std:vec4i32CmpLt" =>
-      uSimdCmpSig(id, Simd4i32, SimdMask4),
-    "std:vec4i32Select" => uSimdSelectSig(id, SimdMask4, Simd4i32),
-    "std:vec4i32ReduceAdd" =>
-      mkUnboxedOracle(id, [TySimd(Simd4i32)], TyScalar(SInt32)),
-    // SIMD Vec4u32
-    "std:vec4u32Splat" =>
-      mkUnboxedOracle(id, [TyScalar(SUInt32)], TySimd(Simd4u32)),
-    "std:vec4u32From4" =>
-      mkUnboxedOracle(
-        id,
-        [
-          TyScalar(SUInt32),
-          TyScalar(SUInt32),
-          TyScalar(SUInt32),
-          TyScalar(SUInt32)
-        ],
-        TySimd(Simd4u32)
-      ),
-    "std:vec4u32LaneAt" =>
-      mkUnboxedOracle(id, [TySimd(Simd4u32), TyFinPrim], TyScalar(SUInt32)),
-    "std:vec4u32WithLane" =>
-      mkUnboxedOracle(
-        id,
-        [TySimd(Simd4u32), TyFinPrim, TyScalar(SUInt32)],
-        TySimd(Simd4u32)
-      ),
-    "std:vec4u32Add" | "std:vec4u32Sub" | "std:vec4u32Mul" | "std:vec4u32BitAnd" | "std:vec4u32BitOr" | "std:vec4u32BitXor" =>
-      uSimdBinSig(id, Simd4u32),
-    "std:vec4u32CmpEq" | "std:vec4u32CmpLt" =>
-      uSimdCmpSig(id, Simd4u32, SimdMask4),
-    "std:vec4u32Select" => uSimdSelectSig(id, SimdMask4, Simd4u32),
-    "std:vec4u32ReduceAdd" =>
-      mkUnboxedOracle(id, [TySimd(Simd4u32)], TyScalar(SUInt32)),
-    _ => None
-  }
+  let @Some(sig) = oracleUnboxedSig(id) else None in
+  if !Strings.startsWith(id, "std:") then
+    None
+  else
+    let suffixLen = natSub(Strings.length(id), 4) in
+    Some({
+      cFn = "ctm_u_" + Strings.substring(id, 4, suffixLen),
+      argTypes = sig.argTypes,
+      retType = sig.retType
+    })
 
 // Numeric constants and pure-ASCII formatting helpers
 

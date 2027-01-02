@@ -1,6 +1,28 @@
+Maps = import("std:map")
 Sets = import("std:set")
-@{ VarId, CirAtom } = import("cir/ast")
-@{ RcExpr, RcAlt, RcBlock, RcFn, CirRcProgram } = import("rc/ast")
+@{ VarId, CirType, CirAtom } = import("cir/ast")
+@{
+  RcParam,
+  RcExpr,
+  RcAlt,
+  RcBlock,
+  RcFn,
+  CirRcProgram,
+  isStaticallyImmediate
+} = import("rc/ast")
+
+varTypeOf: (Maps.Map(VarId, CirType), VarId) -> CirType
+varTypeOf = (varTypes, varId) =>
+  let @Some(ty) = Maps.lookup(varTypes, varId) else TyUnknown in
+  ty
+
+insertParamTypes: (List(RcParam), Maps.Map(VarId, CirType)) ->
+  Maps.Map(VarId, CirType)
+insertParamTypes <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] => insertParamTypes(rest, Maps.insert(acc, p.id, p.ty))
+  }
 
 nthAtom: (List(CirAtom), Int) -> Maybe(CirAtom)
 nthAtom <- (atoms, idx) =>
@@ -9,18 +31,24 @@ nthAtom <- (atoms, idx) =>
     @[a, ...rest] => if idx == 0 then Some(a) else nthAtom(rest, idx - 1)
   }
 
-// Collect AVar arguments at cross-thread handoff positions, skipping immortal ALit
-collectSharedArgVars: (List(CirAtom), List(Int), Sets.Set(VarId)) -> List(VarId)
-collectSharedArgVars <- (args, indices, seen) =>
+// Collect AVar arguments at cross-thread handoff positions, skipping immortal ALit and statically immediate vars
+collectSharedArgVars: (
+  Maps.Map(VarId, CirType),
+  List(CirAtom),
+  List(Int),
+  Sets.Set(VarId)
+) -> List(VarId)
+collectSharedArgVars <- (varTypes, args, indices, seen) =>
   match (indices) {
     @[] => [],
     @[idx, ...rest] =>
       let @Some(@AVar(v)) = nthAtom(args, idx)
-        else collectSharedArgVars(args, rest, seen) in
-      if Sets.member(seen, v) then
-        collectSharedArgVars(args, rest, seen)
+        else collectSharedArgVars(varTypes, args, rest, seen) in
+      if Sets.member(seen, v)
+        || isStaticallyImmediate(varTypeOf(varTypes, v)) then
+        collectSharedArgVars(varTypes, args, rest, seen)
       else
-        [v, ...collectSharedArgVars(args, rest, Sets.insert(seen, v))]
+        [v, ...collectSharedArgVars(varTypes, args, rest, Sets.insert(seen, v))]
   }
 
 sharedArgIndices: String -> List(Int)
@@ -41,44 +69,56 @@ wrapMarkShared <- (vars, block) =>
   }
 
 mutual {
-  markSharedAlts: List(RcAlt) -> List(RcAlt)
-  markSharedAlts <- alts =>
+  markSharedAlts: (Maps.Map(VarId, CirType), List(RcAlt)) -> List(RcAlt)
+  markSharedAlts <- (varTypes, alts) =>
     match (alts) {
       @[] => [],
-      @[alt, ...rest] => [
-        { ...alt, body = markSharedBlock(alt.body) },
-        ...markSharedAlts(rest)
-      ]
+      @[alt, ...rest] =>
+        let altVarTypes = insertParamTypes(alt.binders, varTypes) in
+        [
+          { ...alt, body = markSharedBlock(altVarTypes, alt.body) },
+          ...markSharedAlts(varTypes, rest)
+        ]
     }
 
-  markSharedBlock: RcBlock -> RcBlock
-  markSharedBlock <- block =>
+  markSharedBlock: (Maps.Map(VarId, CirType), RcBlock) -> RcBlock
+  markSharedBlock <- (varTypes, block) =>
     match (block) {
       @RLet(param, expr, next) =>
-        let nextMarked = markSharedBlock(next) in
+        let nextVarTypes = Maps.insert(varTypes, param.id, param.ty) in
+        let nextMarked = markSharedBlock(nextVarTypes, next) in
         let letNode = RLet(param, expr, nextMarked) in
         let @ROracleCall(oracleId, args) = expr else letNode in
         let indices = sharedArgIndices(oracleId) in
-        let vars = collectSharedArgVars(args, indices, Sets.empty()) in
+        let vars = collectSharedArgVars(
+          varTypes,
+          args,
+          indices,
+          Sets.empty()
+        ) in
         wrapMarkShared(vars, letNode),
-      @RInc(varId, count, next) => RInc(varId, count, markSharedBlock(next)),
-      @RDec(varId, next) => RDec(varId, markSharedBlock(next)),
-      @RMarkShared(varId, next) => RMarkShared(varId, markSharedBlock(next)),
-      @RRelease(varId, next) => RRelease(varId, markSharedBlock(next)),
+      @RInc(varId, count, next) =>
+        RInc(varId, count, markSharedBlock(varTypes, next)),
+      @RDec(varId, next) => RDec(varId, markSharedBlock(varTypes, next)),
+      @RMarkShared(varId, next) =>
+        RMarkShared(varId, markSharedBlock(varTypes, next)),
+      @RRelease(varId, next) =>
+        RRelease(varId, markSharedBlock(varTypes, next)),
       @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let jpVarTypes = insertParamTypes(params, varTypes) in
         RJoinDecl(
           jpId,
           isLoop,
           params,
-          markSharedBlock(jpBody),
-          markSharedBlock(next)
+          markSharedBlock(jpVarTypes, jpBody),
+          markSharedBlock(varTypes, next)
         ),
       @RCase(scrutinee, alts, default) =>
         let markedDef = match (default) {
           @None => None,
-          @Some(defBlock) => Some(markSharedBlock(defBlock))
+          @Some(defBlock) => Some(markSharedBlock(varTypes, defBlock))
         } in
-        RCase(scrutinee, markSharedAlts(alts), markedDef),
+        RCase(scrutinee, markSharedAlts(varTypes, alts), markedDef),
       @RJump(
         _,
         _
@@ -90,7 +130,13 @@ mutual {
 insertMarkShared: CirRcProgram -> CirRcProgram
 insertMarkShared = prog => {
   ...prog,
-  fns = map(prog.fns, fn => { ...fn, body = markSharedBlock(fn.body) })
+  fns = map(
+    prog.fns,
+    fn => {
+      ...fn,
+      body = markSharedBlock(insertParamTypes(fn.params, Maps.empty()), fn.body)
+    }
+  )
 }
 
 export { insertMarkShared }

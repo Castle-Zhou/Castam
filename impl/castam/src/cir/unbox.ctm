@@ -1418,47 +1418,53 @@ mutual {
         ),
       @EBox(ty, atom) =>
         let promotedInner = promoteType(ctx.unboxedStructs, ty) in
-        let boxTargetTy = if isUnboxedRepr(param.ty) then
-          baseTargetTy
+        if !isUnboxedRepr(promotedInner) then
+          rewriteLet(ctx, param, EAtom(atom), next, nextVar)
         else
-          boxedTypeOf(baseTargetTy) in
-        let finalParam: CirParam = { ...param, ty = boxTargetTy } in
-        let nextCtx: UnboxCtx = {
-          ...ctx,
-          varTypes = Maps.insert(ctx.varTypes, finalParam.id, boxTargetTy)
-        } in
-        let aRes = coerceAtom(ctx.varTypes, atom, promotedInner, nextVar) in
-        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
-        emitCoercedLet(
-          aRes.bindings,
-          finalParam,
-          boxedTypeOf(promotedInner),
-          EBox(promotedInner, aRes.atom),
-          nextRes.block,
-          nextRes.nextVar
-        ),
+          let boxTargetTy = if isUnboxedRepr(param.ty) then
+            baseTargetTy
+          else
+            boxedTypeOf(baseTargetTy) in
+          let finalParam: CirParam = { ...param, ty = boxTargetTy } in
+          let nextCtx: UnboxCtx = {
+            ...ctx,
+            varTypes = Maps.insert(ctx.varTypes, finalParam.id, boxTargetTy)
+          } in
+          let aRes = coerceAtom(ctx.varTypes, atom, promotedInner, nextVar) in
+          let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+          emitCoercedLet(
+            aRes.bindings,
+            finalParam,
+            boxedTypeOf(promotedInner),
+            EBox(promotedInner, aRes.atom),
+            nextRes.block,
+            nextRes.nextVar
+          ),
       @EUnbox(ty, atom) =>
         let promotedInner = promoteType(ctx.unboxedStructs, ty) in
-        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
-        let nextCtx: UnboxCtx = {
-          ...ctx,
-          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
-        } in
-        let aRes = coerceAtom(
-          ctx.varTypes,
-          atom,
-          boxedTypeOf(promotedInner),
-          nextVar
-        ) in
-        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
-        emitCoercedLet(
-          aRes.bindings,
-          finalParam,
-          promotedInner,
-          EUnbox(promotedInner, aRes.atom),
-          nextRes.block,
-          nextRes.nextVar
-        )
+        if !isUnboxedRepr(promotedInner) then
+          rewriteLet(ctx, param, EAtom(atom), next, nextVar)
+        else
+          let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+          let nextCtx: UnboxCtx = {
+            ...ctx,
+            varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+          } in
+          let aRes = coerceAtom(
+            ctx.varTypes,
+            atom,
+            boxedTypeOf(promotedInner),
+            nextVar
+          ) in
+          let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+          emitCoercedLet(
+            aRes.bindings,
+            finalParam,
+            promotedInner,
+            EUnbox(promotedInner, aRes.atom),
+            nextRes.block,
+            nextRes.nextVar
+          )
     }
 
   rewriteBlock: (UnboxCtx, CirBlock, VarId) -> RewriteBlockRes
@@ -1467,7 +1473,10 @@ mutual {
       @BLet(param, expr, next) => rewriteLet(ctx, param, expr, next, nextVar),
       @BRelease(varId, next) =>
         let nextRes = rewriteBlock(ctx, next, nextVar) in
-        { block = BRelease(varId, nextRes.block), nextVar = nextRes.nextVar },
+        if isUnboxedRepr(atomType(ctx.varTypes, AVar(varId))) then
+          nextRes
+        else
+          { block = BRelease(varId, nextRes.block), nextVar = nextRes.nextVar },
       @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
         let promotedParams = map(
           params,
@@ -1646,7 +1655,9 @@ unboxProgram = prog =>
 
 export {
   UnboxedStructInfo,
+  OracleSig,
   collectUnboxedStructs,
   hasNonSelfTailCall,
+  oracleUnboxedSig,
   unboxProgram
 }

@@ -865,6 +865,155 @@ tests: List(Test) = [
                   <| _ => False
                 ]
               )
+          ),
+          test(
+            "rejects RInc, RDec, RMarkShared, and RRelease on statically immediate and unboxed vars",
+            () =>
+              let fn: RcFn = {
+                id = "imm_rc_ops",
+                name = None,
+                params = [
+                  mkParam(
+                    0,
+                    Some("f"),
+                    TyScalar(SFloat64),
+                    Unrestricted,
+                    Owned
+                  ),
+                  mkParam(1, Some("v"), TySimd(Simd4f32), Unrestricted, Owned),
+                  mkParam(
+                    2,
+                    Some("pt"),
+                    TyUnboxedStruct("Pt"),
+                    Unrestricted,
+                    Owned
+                  ),
+                  mkParam(3, Some("c"), TyChoice(None), Unrestricted, Owned)
+                ],
+                retType = TyInt,
+                body = RInc(
+                  0,
+                  1,
+                  RDec(
+                    1,
+                    RMarkShared(
+                      2,
+                      RLet(
+                        mkParam(4, Some("b"), TyBool, Unrestricted, Owned),
+                        RAtom(ALit(LitBool(True))),
+                        RRelease(
+                          4,
+                          RJoinDecl(
+                            1,
+                            False,
+                            [
+                              mkParam(5, Some("u"), TyUnit, Unrestricted, Owned)
+                            ],
+                            RDec(5, RReturn(ALit(LitInt(0)))),
+                            RCase(
+                              AVar(3),
+                              [
+                                {
+                                  tag = IntTag(0),
+                                  ctorName = Some("Wrap"),
+                                  uniqueId = None,
+                                  binders = [
+                                    mkParam(
+                                      6,
+                                      Some("alt_f"),
+                                      TyScalar(SFloat64),
+                                      Unrestricted,
+                                      Borrowed
+                                    )
+                                  ],
+                                  body = RMarkShared(
+                                    6,
+                                    RJump(1, [ALit(LitUnit)])
+                                  )
+                                }
+                              ],
+                              Some(RJump(1, [ALit(LitUnit)]))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              expectErrCount(
+                mkEmptyProgram([fn], None),
+                6,
+                [
+                  @ImmediateRcOp("imm_rc_ops", 0, "inc") => True
+                  <| _ => False,
+                  @ImmediateRcOp("imm_rc_ops", 1, "dec") => True
+                  <| _ => False,
+                  @ImmediateRcOp("imm_rc_ops", 2, "mark-shared") => True
+                  <| _ => False,
+                  @ImmediateRcOp("imm_rc_ops", 4, "release") => True
+                  <| _ => False,
+                  @ImmediateRcOp("imm_rc_ops", 5, "dec") => True
+                  <| _ => False,
+                  @ImmediateRcOp("imm_rc_ops", 6, "mark-shared") => True
+                  <| _ => False
+                ]
+              )
+          ),
+          test(
+            "rejects RBox and RUnbox with non-unboxed representation types and accepts unboxed ones",
+            () =>
+              let badFn: RcFn = {
+                id = "bad_box_repr",
+                name = None,
+                params = [mkOwnedInt(0, "x")],
+                retType = TyInt,
+                body = RLet(
+                  mkParam(1, Some("b"), TyUnknown, Unrestricted, Owned),
+                  RBox(TyUnknown, AVar(0)),
+                  RLet(
+                    mkOwnedInt(2, "u"),
+                    RUnbox(TyInt, AVar(1)),
+                    RReturn(AVar(2))
+                  )
+                )
+              } in
+              let okFn: RcFn = {
+                id = "ok_box_repr",
+                name = None,
+                params = [
+                  mkParam(0, Some("f"), TyScalar(SFloat64), Unrestricted, Owned)
+                ],
+                retType = TyScalar(SFloat64),
+                body = RLet(
+                  mkParam(1, Some("b"), TyUnknown, Unrestricted, Owned),
+                  RBox(TyScalar(SFloat64), AVar(0)),
+                  RLet(
+                    mkParam(
+                      2,
+                      Some("u"),
+                      TyScalar(SFloat64),
+                      Unrestricted,
+                      Owned
+                    ),
+                    RUnbox(TyScalar(SFloat64), AVar(1)),
+                    RDec(1, RReturn(AVar(2)))
+                  )
+                )
+              } in
+              expectAll([
+                expectOkRc(mkEmptyProgram([okFn], Some("ok_box_repr"))),
+                expectErrCount(
+                  mkEmptyProgram([badFn], None),
+                  2,
+                  [
+                    @InvalidBoxRepr("bad_box_repr", @TyUnknown, "box") => True
+                    <| _ => False,
+                    @InvalidBoxRepr("bad_box_repr", @TyInt, "unbox") => True
+                    <| _ => False
+                  ]
+                )
+              ])
           )
         ]
       ),

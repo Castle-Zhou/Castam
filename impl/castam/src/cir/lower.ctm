@@ -1793,10 +1793,17 @@ mutual {
 
   unwrapZeroArgOracleHead: (ProgInfo, ErasedTerm) -> Maybe(String)
   unwrapZeroArgOracleHead <- (info, term) =>
-    let @MkProgInfo(_, globalConstIds, _, oracleArities, _, _) = info in
+    let @MkProgInfo(
+      topFnArities,
+      globalConstIds,
+      _,
+      oracleArities,
+      _,
+      _
+    ) = info in
     match (term) {
       @EGlobal(id) =>
-        if Sets.member(globalConstIds, id) then
+        if Sets.member(globalConstIds, id) || Maps.member(topFnArities, id) then
           None
         else
           match (Maps.lookup(oracleArities, id)) {

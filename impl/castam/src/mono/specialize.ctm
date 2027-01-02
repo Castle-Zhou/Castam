@@ -1429,7 +1429,7 @@ runWorklistLoop <- st =>
               let devirtedBody = devirtTermWithIndex(
                 st0.globalEnv,
                 st0.globalIndex,
-                specId,
+                origFnId,
                 inst.body
               ) in
               let r = rewriteTerm(devirtedBody, depth, st0) in

@@ -2967,6 +2967,55 @@ static void test_packed_arrays_and_fusion(void) {
     ctm_dec(f16);
   }
 
+  /* 5. COW mutArraySwap on shared packed array + ctm_mark_immortal on packed array. */
+  {
+    ctm_val_t init_swap = ctm_box_i64(100);
+    ctm_val_t shared_arr = ctm_op_mutArrayNew_packed(ctm_make_small_nat(3), init_swap, CTM_ARR_I64);
+    ctm_dec(init_swap);
+    shared_arr = ctm_mutArraySet_u_i64(shared_arr, ctm_make_small_fin(1), 200);
+    shared_arr = ctm_mutArraySet_u_i64(shared_arr, ctm_make_small_fin(2), 300);
+
+    ctm_inc(shared_arr, 1);
+    ctm_arr_pair_i64_t sw1 = ctm_mutArraySwap_pair_u_i64(shared_arr, ctm_make_small_fin(1), 999);
+    assert(sw1.elem == 200);
+    assert(sw1.arr != shared_arr);
+    assert(ctm_as_ptr(sw1.arr)->subkind == CTM_ARR_I64);
+    ctm_arr_pair_i64_t chk_orig = ctm_mutArrayGet_pair_i64(shared_arr, ctm_make_small_fin(1));
+    assert(chk_orig.elem == 200);
+    ctm_arr_pair_i64_t chk_new = ctm_mutArrayGet_pair_i64(sw1.arr, ctm_make_small_fin(1));
+    assert(chk_new.elem == 999);
+
+    ctm_inc(chk_orig.arr, 1);
+    ctm_val_t sw2_rec = ctm_op_mutArraySwap(chk_orig.arr, ctm_make_small_fin(2), ctm_box_i64(-777));
+    assert(ctm_unbox_i64(ctm_proj(sw2_rec, 0)) == 300);
+    ctm_val_t sw2_arr = ctm_proj(sw2_rec, 1);
+    ctm_inc(sw2_arr, 1);
+    ctm_dec(sw2_rec);
+    assert(sw2_arr != chk_orig.arr);
+    assert(ctm_as_ptr(sw2_arr)->subkind == CTM_ARR_I64);
+    ctm_arr_pair_i64_t chk_orig2 = ctm_mutArrayGet_pair_i64(chk_orig.arr, ctm_make_small_fin(2));
+    assert(chk_orig2.elem == 300);
+    ctm_arr_pair_i64_t chk_sw2 = ctm_mutArrayGet_pair_i64(sw2_arr, ctm_make_small_fin(2));
+    assert(chk_sw2.elem == -777);
+
+    assert(ctm_op_mutArrayDispose(chk_new.arr) == CTM_UNIT);
+    assert(ctm_op_mutArrayDispose(chk_sw2.arr) == CTM_UNIT);
+
+    ctm_val_t frozen_imm = ctm_op_mutArrayFreeze(chk_orig2.arr);
+    assert(ctm_as_ptr(frozen_imm)->subkind == CTM_ARR_I64);
+    ctm_mark_immortal(frozen_imm);
+    assert((atomic_load_explicit(&ctm_as_ptr(frozen_imm)->rc_flags, memory_order_relaxed) & CTM_FLAG_IMMORTAL) != 0ULL);
+    ctm_dec(frozen_imm);
+    ctm_dec(frozen_imm);
+    assert(ctm_arrayAt_u_i64(frozen_imm, ctm_make_small_fin(0)) == 100);
+    assert(ctm_arrayAt_u_i64(frozen_imm, ctm_make_small_fin(1)) == 200);
+    assert(ctm_arrayAt_u_i64(frozen_imm, ctm_make_small_fin(2)) == 300);
+    /* Keep immortal packed array reachable via a static root for LeakSanitizer. */
+    static ctm_val_t anchored_imm_packed = CTM_NULL_SLOT;
+    anchored_imm_packed = frozen_imm;
+    (void)anchored_imm_packed;
+  }
+
   int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
   assert(live_after == live_before);
 }
