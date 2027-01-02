@@ -39,6 +39,7 @@ import impl "core/ast"
 @{
   MetaStatus,
   SemLevel,
+  SemTypeSource,
   SemNeutralHead,
   SemSpineFrame,
   SemVal,
@@ -1723,6 +1724,56 @@ tests: List(Test) = [
             expectTrue(isCoreZ),
             expectTrue(isCoreTwo)
           ])
+      ),
+      test(
+        "substSem does not short-circuit sourced value when head.groups contains solved SemMeta",
+        () =>
+          let ctx0 = makeEvalCtx(standardCoreEnv()) in
+          let target = 7 in
+          let targetVal = makeSemNeutralVar(target) in
+          let rep = makeSemNeutralVar(99) in
+          let mEntry: MetaEntry = {
+            id = 1,
+            depth = 0,
+            typeCore = Some(typeZero),
+            typeSemantic = None,
+            status = MetaUnsolved,
+            solutionCore = None,
+            solutionValue = None,
+            rigidLevels = [],
+            globals = None,
+            span = None,
+            reason = None
+          } in
+          let ctx1 = evalCtxInsertMeta(ctx0, mEntry) in
+          let ctx2 = evalCtxSolveMeta(ctx1, 1, None, targetVal) in
+          let boxSrc: SemTypeSource = {
+            globalId = "test:Box",
+            groups = [[SemMeta(1, [], None, None)]],
+            projections = [],
+            expandableP = True,
+            kind = Some(DefNominal),
+            span = None
+          } in
+          let boxVal = SemNewtypeType(
+            Newtype(Some("test:Box"), Var(0, None), None),
+            [targetVal],
+            ctx2.globals,
+            Some("test:Box"),
+            targetVal,
+            [boxSrc],
+            None
+          ) in
+          let sub = substSem(ctx2, boxVal, target, rep) in
+          let underSubstituted = match (sub.value) {
+            @SemNewtypeType(_, _, _, _, under, _, _) =>
+              match (under) {
+                @SemNeutral(_, @NeutralVar(lvl), @[], _, _) => lvl == 99,
+                _ => False
+              },
+            _ => False
+          } in
+          expectTrue(underSubstituted)
       )
     ]
   )

@@ -24,6 +24,7 @@ import impl "frontend/span"
   CoreDef,
   GlobalEnv,
   makeBinder,
+  makeKey,
   makeEqualTypeApplication,
   registerCoreDef
 } = import("core/ast")
@@ -33,6 +34,7 @@ import impl "core/ast"
   MetaStatus,
   SemVal,
   EvalCtx,
+  evalCtxWithGlobals,
   evalCtxLookupMeta,
   metaEntrySolved,
   makeSemNeutralVar
@@ -60,6 +62,8 @@ import impl "core/nbe"
   freshMeta,
   freshMetaWithRigidLevels,
   metaSemanticValue,
+  semanticContainsMetaId,
+  semanticHasUnsolvedMeta,
   solveMeta,
   trySolveMetaPattern,
   unifyElabTypes,
@@ -725,6 +729,71 @@ testSourcedEtaRejectsOutOfScopeNonPositionArg = () =>
     expectTrue(goodRes.ok)
   ])
 
+testTransitiveMetaAliasDetection: () -> TestResult
+testTransitiveMetaAliasDetection = () =>
+  let st0 = makeElabState("test", standardCoreEnv(), False) in
+  let ctx = emptyKernelContext() in
+  let @Ok(t0) = evalInState(st0, typeZero) else! @Err(m) => fail(m) in
+  let @Ok(fm) = freshMeta(t0.state, t0.val, ctx, None, Some("alias-meta"))
+    else! @Err(e) => fail(e.message) in
+  let defA: CoreDef = {
+    id = "test:AliasA",
+    kind = DefAlias,
+    signature = typeZero,
+    body = Some(
+      RecordType([makeKey("x", Meta(fm.id, None), Default, None)], None)
+    ),
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprNone,
+    mutualGroupId = None,
+    span = None
+  } in
+  let defB: CoreDef = {
+    id = "test:AliasB",
+    kind = DefAlias,
+    signature = typeZero,
+    body = Some(Global("test:AliasA", None)),
+    totalP = True,
+    pureP = True,
+    coverageCompleteP = True,
+    valueMultiplicity = Default,
+    unrestrictedP = True,
+    runtimeRepresentation = ReprNone,
+    mutualGroupId = None,
+    span = None
+  } in
+  let @Ok(g1) = registerCoreDef(fm.state.evalCtx.globals, defA)
+    else! @Err(e) => fail(e.message) in
+  let @Ok(g2) = registerCoreDef(g1, defB) else! @Err(e) => fail(e.message) in
+  let stG = stateWithEvalCtx(
+    fm.state,
+    evalCtxWithGlobals(fm.state.evalCtx, g2)
+  ) in
+  let @Ok(bRes) = evalInState(stG, Global("test:AliasB", None))
+    else! @Err(m) => fail(m) in
+  let cRes = semanticContainsMetaId(bRes.state.evalCtx, bRes.val, fm.id) in
+  let uRes = semanticHasUnsolvedMeta(cRes.ctx, bRes.val) in
+  let occRes = solveMeta(
+    stateWithEvalCtx(bRes.state, uRes.ctx),
+    fm.id,
+    bRes.val,
+    ctx,
+    0,
+    None,
+    None
+  ) in
+  expectAll([
+    expectEq<Int>(g2.metaDefCount, 1),
+    expectTrue(cRes.found),
+    expectTrue(uRes.hasMeta),
+    expectFalse(occRes.ok),
+    expectEq<String>(occRes.reason, "occurs-check")
+  ])
+
 tests: List(Test) = [
   suite(
     "elaborate/meta",
@@ -769,6 +838,10 @@ tests: List(Test) = [
       test(
         "sourced eta meta pattern rejects out-of-scope non-position argument",
         testSourcedEtaRejectsOutOfScopeNonPositionArg
+      ),
+      test(
+        "transitive 2-hop meta alias is detected by occurs check and unsolved meta scan",
+        testTransitiveMetaAliasDetection
       )
     ]
   )

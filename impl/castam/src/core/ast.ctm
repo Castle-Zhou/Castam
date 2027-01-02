@@ -213,7 +213,8 @@ GlobalEnv = {
   h1: UInt64,
   h2: UInt64,
   hasOverwrite: Bool,
-  placeholderCount: Int
+  placeholderCount: Int,
+  metaDefCount: Int
 }
 
 impl Eq(GlobalEnvKey) = {
@@ -896,7 +897,8 @@ emptyGlobalEnv = () => {
   h1 = u64Zero,
   h2 = u64Zero,
   hasOverwrite = False,
-  placeholderCount = 0
+  placeholderCount = 0,
+  metaDefCount = 0
 }
 
 lookupCoreDef: (GlobalEnv, String) -> Maybe(CoreDef)
@@ -915,93 +917,6 @@ globalEnvToList = env =>
     M.toList<String, GlobalEnvEntry>(env.defs),
     p => { first = p.first, second = p.second.def }
   )
-
-setGlobalDef: (GlobalEnv, CoreDef) -> GlobalEnv
-setGlobalDef = (env, def) =>
-  let newH = hashCoreDef(def) in
-  match (M.lookup<String, GlobalEnvEntry>(env.defs, def.id)) {
-    @None =>
-      let newPh = isPlaceholderCoreDef(def) in
-      let nextPhCount = env.placeholderCount + (if newPh then 1 else 0) in
-      let entry: GlobalEnvEntry = {
-        def = def,
-        h1 = newH.h1,
-        h2 = newH.h2,
-        defEnvH1 = env.h1,
-        defEnvH2 = env.h2,
-        defEnvSize = env.size,
-        closed = !newPh && !env.hasOverwrite && env.placeholderCount == 0
-      } in
-      {
-        defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
-        size = env.size + 1,
-        h1 = env.h1 + newH.h1,
-        h2 = Bits.u64Xor(env.h2, newH.h2),
-        hasOverwrite = env.hasOverwrite,
-        placeholderCount = nextPhCount
-      },
-    @Some(oldEntry) =>
-      if oldEntry.h1 == newH.h1 && oldEntry.h2 == newH.h2 then
-        env
-      else
-        let oldPh = isPlaceholderCoreDef(oldEntry.def) in
-        let newPh = isPlaceholderCoreDef(def) in
-        let nextPhCount = env.placeholderCount
-          + (if newPh then 1 else 0)
-          - (if oldPh then 1 else 0) in
-        let nextOverwrite = env.hasOverwrite || !oldPh in
-        let entry: GlobalEnvEntry = {
-          def = def,
-          h1 = newH.h1,
-          h2 = newH.h2,
-          defEnvH1 = env.h1,
-          defEnvH2 = env.h2,
-          defEnvSize = env.size,
-          closed = !newPh && !nextOverwrite && nextPhCount == 0
-        } in
-        {
-          defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
-          size = env.size,
-          h1 = env.h1 + -oldEntry.h1 + newH.h1,
-          h2 = Bits.u64Xor(Bits.u64Xor(env.h2, oldEntry.h2), newH.h2),
-          hasOverwrite = nextOverwrite,
-          placeholderCount = nextPhCount
-        }
-  }
-
-registerCoreDef: (GlobalEnv, CoreDef) -> Result(GlobalEnv, Diagnostic)
-registerCoreDef = (env, def) =>
-  if M.member<String, GlobalEnvEntry>(env.defs, def.id) then
-    Err(
-      makeDiag(
-        PhaseKernel,
-        "duplicate-definition",
-        "duplicate global definition: " + def.id,
-        def.span,
-        None
-      )
-    )
-  else
-    let newH = hashCoreDef(def) in
-    let newPh = isPlaceholderCoreDef(def) in
-    let nextPhCount = env.placeholderCount + (if newPh then 1 else 0) in
-    let entry: GlobalEnvEntry = {
-      def = def,
-      h1 = newH.h1,
-      h2 = newH.h2,
-      defEnvH1 = env.h1,
-      defEnvH2 = env.h2,
-      defEnvSize = env.size,
-      closed = !newPh && !env.hasOverwrite && env.placeholderCount == 0
-    } in
-    Ok({
-      defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
-      size = env.size + 1,
-      h1 = env.h1 + newH.h1,
-      h2 = Bits.u64Xor(env.h2, newH.h2),
-      hasOverwrite = env.hasOverwrite,
-      placeholderCount = nextPhCount
-    })
 
 WalkVarFn = (Int, Maybe(Span), Int) -> CoreTerm
 
@@ -1680,6 +1595,112 @@ coreTermHasMeta = term =>
           _ => False
         }
   )
+
+defBodyHasMeta: CoreDef -> Bool
+defBodyHasMeta = def =>
+  match (def.body) {
+    @None => False,
+    @Some(body) => coreTermHasMeta(body)
+  }
+
+setGlobalDef: (GlobalEnv, CoreDef) -> GlobalEnv
+setGlobalDef = (env, def) =>
+  let newH = hashCoreDef(def) in
+  match (M.lookup<String, GlobalEnvEntry>(env.defs, def.id)) {
+    @None =>
+      let newPh = isPlaceholderCoreDef(def) in
+      let nextPhCount = env.placeholderCount + (if newPh then 1 else 0) in
+      let newHasMeta = defBodyHasMeta(def) in
+      let nextMetaCount = env.metaDefCount + (if newHasMeta then 1 else 0) in
+      let entry: GlobalEnvEntry = {
+        def = def,
+        h1 = newH.h1,
+        h2 = newH.h2,
+        defEnvH1 = env.h1,
+        defEnvH2 = env.h2,
+        defEnvSize = env.size,
+        closed = !newPh && !env.hasOverwrite && env.placeholderCount == 0
+      } in
+      {
+        defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
+        size = env.size + 1,
+        h1 = env.h1 + newH.h1,
+        h2 = Bits.u64Xor(env.h2, newH.h2),
+        hasOverwrite = env.hasOverwrite,
+        placeholderCount = nextPhCount,
+        metaDefCount = nextMetaCount
+      },
+    @Some(oldEntry) =>
+      if oldEntry.h1 == newH.h1 && oldEntry.h2 == newH.h2 then
+        env
+      else
+        let oldPh = isPlaceholderCoreDef(oldEntry.def) in
+        let newPh = isPlaceholderCoreDef(def) in
+        let nextPhCount = env.placeholderCount
+          + (if newPh then 1 else 0)
+          - (if oldPh then 1 else 0) in
+        let oldHasMeta = defBodyHasMeta(oldEntry.def) in
+        let newHasMeta = defBodyHasMeta(def) in
+        let nextMetaCount = env.metaDefCount
+          + (if newHasMeta then 1 else 0)
+          - (if oldHasMeta then 1 else 0) in
+        let nextOverwrite = env.hasOverwrite || !oldPh in
+        let entry: GlobalEnvEntry = {
+          def = def,
+          h1 = newH.h1,
+          h2 = newH.h2,
+          defEnvH1 = env.h1,
+          defEnvH2 = env.h2,
+          defEnvSize = env.size,
+          closed = !newPh && !nextOverwrite && nextPhCount == 0
+        } in
+        {
+          defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
+          size = env.size,
+          h1 = env.h1 + -oldEntry.h1 + newH.h1,
+          h2 = Bits.u64Xor(Bits.u64Xor(env.h2, oldEntry.h2), newH.h2),
+          hasOverwrite = nextOverwrite,
+          placeholderCount = nextPhCount,
+          metaDefCount = nextMetaCount
+        }
+  }
+
+registerCoreDef: (GlobalEnv, CoreDef) -> Result(GlobalEnv, Diagnostic)
+registerCoreDef = (env, def) =>
+  if M.member<String, GlobalEnvEntry>(env.defs, def.id) then
+    Err(
+      makeDiag(
+        PhaseKernel,
+        "duplicate-definition",
+        "duplicate global definition: " + def.id,
+        def.span,
+        None
+      )
+    )
+  else
+    let newH = hashCoreDef(def) in
+    let newPh = isPlaceholderCoreDef(def) in
+    let nextPhCount = env.placeholderCount + (if newPh then 1 else 0) in
+    let newHasMeta = defBodyHasMeta(def) in
+    let nextMetaCount = env.metaDefCount + (if newHasMeta then 1 else 0) in
+    let entry: GlobalEnvEntry = {
+      def = def,
+      h1 = newH.h1,
+      h2 = newH.h2,
+      defEnvH1 = env.h1,
+      defEnvH2 = env.h2,
+      defEnvSize = env.size,
+      closed = !newPh && !env.hasOverwrite && env.placeholderCount == 0
+    } in
+    Ok({
+      defs = M.insert<String, GlobalEnvEntry>(env.defs, def.id, entry),
+      size = env.size + 1,
+      h1 = env.h1 + newH.h1,
+      h2 = Bits.u64Xor(env.h2, newH.h2),
+      hasOverwrite = env.hasOverwrite,
+      placeholderCount = nextPhCount,
+      metaDefCount = nextMetaCount
+    })
 
 binderRoleTagToSexpr: BinderRole -> Sexpr
 binderRoleTagToSexpr =

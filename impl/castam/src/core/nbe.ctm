@@ -154,9 +154,37 @@ UnifyResult = {
 
 RefineEntry = { type: SemVal, definition: Maybe(SemVal) }
 
-SubstMemoEntry = { value: SemVal, changed: Bool }
+SubstMemoEntry = { value: SemVal, changed: Bool, sawMeta: Bool }
 
-SubstMemo = M.Map(Int, SubstMemoEntry)
+SubstMemo = { entries: M.Map(Int, SubstMemoEntry), sawMeta: Bool }
+
+emptySubstMemo: () -> SubstMemo
+emptySubstMemo = () => {
+  entries = M.empty<Int, SubstMemoEntry>(),
+  sawMeta = False
+}
+
+substMemoMarkMeta: (SubstMemo, Bool) -> SubstMemo
+substMemoMarkMeta = (memo, hasMeta) =>
+  if hasMeta && !memo.sawMeta then { ...memo, sawMeta = True } else memo
+
+semSourcedGlobalsMetaFree: (EvalCtx, SemVal) -> Bool
+semSourcedGlobalsMetaFree = (ctx, val) =>
+  match (val) {
+    @SemPiGroup(_, _, g, _, _) => g.metaDefCount == 0,
+    @SemRecordType(_, _, g, _, _) => g.metaDefCount == 0,
+    @SemChoiceType(_, _, g, _, _, _) => g.metaDefCount == 0,
+    @SemNewtypeType(_, _, g, _, _, _, _) => g.metaDefCount == 0,
+    @SemLamGroup(_, _, _, g, _, _) => g.metaDefCount == 0,
+    @SemMultiplicityType(_, _, _, _, _) => False,
+    @SemUniverse(_, _, _, _) =>
+      ctx.globals.metaDefCount == 0 && !ctx.globals.hasOverwrite,
+    @SemEqualType(_, _, _, _, _, _) =>
+      ctx.globals.metaDefCount == 0 && !ctx.globals.hasOverwrite,
+    @SemAccType(_, _, _, _, _, _) =>
+      ctx.globals.metaDefCount == 0 && !ctx.globals.hasOverwrite,
+    _ => False
+  }
 
 FamilySchema = {
   slotValues: List(SemVal),
@@ -972,38 +1000,40 @@ semNeutralBareEqual = (a, b) =>
     _ => False
   }
 
-semLevelSimpleLeqR: (SemLevel, SemLevel) -> Bool
-semLevelSimpleLeqR <- (a, b) =>
-  match (b) {
-    @SemLevelOmega => True,
-    @SemLevelMax(b1, b2) =>
-      semLevelSimpleLeqR(a, b1) || semLevelSimpleLeqR(a, b2),
-    @SemLevelSucc(b1) =>
-      match (a) {
-        @SemLevelZero => True,
-        @SemLevelSucc(a1) => semLevelSimpleLeqR(a1, b1),
-        _ => semLevelSimpleLeqR(a, b1)
-      },
-    @SemLevelZero =>
-      match (a) {
-        @SemLevelZero => True,
-        _ => False
-      },
-    @SemLevelNeutral(vb) =>
-      match (a) {
-        @SemLevelZero => True,
-        @SemLevelNeutral(va) => semNeutralBareEqual(va, vb),
-        _ => False
-      }
-  }
+mutual {
+  semLevelSimpleLeqR: (SemLevel, SemLevel) -> Bool
+  semLevelSimpleLeqR <- (a, b) =>
+    match (b) {
+      @SemLevelOmega => True,
+      @SemLevelMax(b1, b2) =>
+        semLevelSimpleLeqR(a, b1) || semLevelSimpleLeqR(a, b2),
+      @SemLevelSucc(b1) =>
+        match (a) {
+          @SemLevelZero => True,
+          @SemLevelSucc(a1) => semLevelSimpleLeq(a1, b1),
+          _ => semLevelSimpleLeqR(a, b1)
+        },
+      @SemLevelZero =>
+        match (a) {
+          @SemLevelZero => True,
+          _ => False
+        },
+      @SemLevelNeutral(vb) =>
+        match (a) {
+          @SemLevelZero => True,
+          @SemLevelNeutral(va) => semNeutralBareEqual(va, vb),
+          _ => False
+        }
+    }
 
-semLevelSimpleLeq: (SemLevel, SemLevel) -> Bool
-semLevelSimpleLeq <- (a, b) =>
-  match (a) {
-    @SemLevelMax(a1, a2) =>
-      semLevelSimpleLeq(a1, b) && semLevelSimpleLeq(a2, b),
-    _ => semLevelSimpleLeqR(a, b)
-  }
+  semLevelSimpleLeq: (SemLevel, SemLevel) -> Bool
+  semLevelSimpleLeq <- (a, b) =>
+    match (a) {
+      @SemLevelMax(a1, a2) =>
+        semLevelSimpleLeq(a1, b) && semLevelSimpleLeq(a2, b),
+      _ => semLevelSimpleLeqR(a, b)
+    }
+}
 
 makeSemLevelMax: (SemLevel, SemLevel) -> SemLevel
 makeSemLevelMax = (l, r) =>
@@ -6976,7 +7006,7 @@ mutual {
             val,
           changed = r.changed,
           ctx = r.ctx,
-          memo = r.memo
+          memo = substMemoMarkMeta(r.memo, coreTermHasMeta(term))
         },
       @SemRecordType(term, env, g, src, span) =>
         let r = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
@@ -6987,7 +7017,7 @@ mutual {
             val,
           changed = r.changed,
           ctx = r.ctx,
-          memo = r.memo
+          memo = substMemoMarkMeta(r.memo, coreTermHasMeta(term))
         },
       @SemChoiceType(term, env, g, nid, src, span) =>
         let r = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
@@ -6998,7 +7028,7 @@ mutual {
             val,
           changed = r.changed,
           ctx = r.ctx,
-          memo = r.memo
+          memo = substMemoMarkMeta(r.memo, coreTermHasMeta(term))
         },
       @SemNewtypeType(term, env, g, nid, under, src, span) =>
         let r1 = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
@@ -7011,7 +7041,7 @@ mutual {
             val,
           changed = ch,
           ctx = r2.ctx,
-          memo = r2.memo
+          memo = substMemoMarkMeta(r2.memo, coreTermHasMeta(term))
         },
       @SemMultiplicityType(m, inner, term, src, span) =>
         let r = substSemTracked(ctx, inner, target, rep, memo) in
@@ -7046,7 +7076,13 @@ mutual {
           memo = r2.memo
         },
       @SemBlockedCase(term, scr, env, g, span) =>
-        let sRes = substSemTracked(ctx, scr, target, rep, memo) in
+        let sRes = substSemTracked(
+          ctx,
+          scr,
+          target,
+          rep,
+          substMemoMarkMeta(memo, coreTermHasMeta(term))
+        ) in
         let eRes = substSemEnvForTerm(
           sRes.ctx,
           term,
@@ -7169,6 +7205,10 @@ mutual {
         },
       @SemRecRef(recGroupId, entries, index, baseEnv, g, srcId, srcDef, span) =>
         let r = substSemList(ctx, baseEnv, target, rep, memo) in
+        let hasMeta = any<RecEntry>(
+          entries,
+          e => coreTermHasMeta(e.type) || coreTermHasMeta(e.body)
+        ) in
         {
           value = if r.changed then
             SemRecRef(
@@ -7185,10 +7225,11 @@ mutual {
             val,
           changed = r.changed,
           ctx = r.ctx,
-          memo = r.memo
+          memo = substMemoMarkMeta(r.memo, hasMeta)
         },
       @SemLazy(_, body, env, g, name, srcId, srcDef, span) =>
         let r = substSemEnvForTerm(ctx, body, env, target, rep, memo) in
+        let nextMemo = substMemoMarkMeta(r.memo, coreTermHasMeta(body)) in
         if r.changed then
           let alloc = allocateLazyId(r.ctx) in
           {
@@ -7204,27 +7245,21 @@ mutual {
             ),
             changed = True,
             ctx = alloc.ctx,
-            memo = r.memo
+            memo = nextMemo
           }
         else
-          { value = val, changed = False, ctx = r.ctx, memo = r.memo },
+          { value = val, changed = False, ctx = r.ctx, memo = nextMemo },
       @SemMeta(id, args, term, span) =>
         let r = substSemList(ctx, args, target, rep, memo) in
         {
           value = if r.changed then SemMeta(id, r.values, term, span) else val,
           changed = r.changed,
           ctx = r.ctx,
-          memo = r.memo
+          memo = { ...r.memo, sawMeta = True }
         },
       @SemLamGroup(binders, body, env, g, src, span) =>
-        let r = substSemEnvForTerm(
-          ctx,
-          LamGroup(binders, body, None),
-          env,
-          target,
-          rep,
-          memo
-        ) in
+        let lamTerm = LamGroup(binders, body, None) in
+        let r = substSemEnvForTerm(ctx, lamTerm, env, target, rep, memo) in
         {
           value = if r.changed then
             SemLamGroup(binders, body, r.values, g, src, span)
@@ -7232,7 +7267,7 @@ mutual {
             val,
           changed = r.changed,
           ctx = r.ctx,
-          memo = r.memo
+          memo = substMemoMarkMeta(r.memo, coreTermHasMeta(lamTerm))
         },
       @SemRecordValue(entries, term, span) =>
         let r = substSemRecordEntries(ctx, entries, target, rep, memo) in
@@ -7539,11 +7574,11 @@ mutual {
     match (origSrc) {
       @[] => substSemStructure(ctx, val, target, rep, memo),
       @[head, ...restSrc] =>
-        let isNeutral = match (val) {
-          @SemNeutral(_, _, _, _, _) => True,
-          _ => False
+        let canShortCircuit = match (val) {
+          @SemNeutral(_, _, _, _, _) => False,
+          _ => semSourcedGlobalsMetaFree(ctx, val)
         } in
-        if isNeutral then
+        if !canShortCircuit then
           let res = substSemStructure(ctx, val, target, rep, memo) in
           let sRes = substSemSources(res.ctx, origSrc, target, rep, res.memo) in
           let ch = res.changed || sRes.changed in
@@ -7568,28 +7603,37 @@ mutual {
           else
             { value = val, changed = False, ctx = sRes.ctx, memo = sRes.memo }
         else
+          let savedSawMeta = memo.sawMeta in
           let headGroupsRes = substSemGroups(
             ctx,
             head.groups,
             target,
             rep,
-            memo
+            { ...memo, sawMeta = False }
           ) in
-          if !headGroupsRes.changed then
+          let headSawMeta = headGroupsRes.memo.sawMeta in
+          let mergedMemo: SubstMemo = {
+            ...headGroupsRes.memo,
+            sawMeta = savedSawMeta || headSawMeta
+          } in
+          if !headGroupsRes.changed && !headSawMeta then
             {
               value = val,
               changed = False,
               ctx = headGroupsRes.ctx,
-              memo = headGroupsRes.memo
+              memo = mergedMemo
             }
           else
-            let newHead = { ...head, groups = headGroupsRes.groups } in
+            let newHead = if headGroupsRes.changed then
+              { ...head, groups = headGroupsRes.groups }
+            else
+              head in
             let restSrcRes = substSemSources(
               headGroupsRes.ctx,
               restSrc,
               target,
               rep,
-              headGroupsRes.memo
+              mergedMemo
             ) in
             let structRes = substSemStructure(
               restSrcRes.ctx,
@@ -7598,26 +7642,37 @@ mutual {
               rep,
               restSrcRes.memo
             ) in
-            let copied = semTypeCopyWithSource(
-              structRes.value,
-              [newHead, ...restSrcRes.sources]
-            ) in
-            match (copied) {
-              @SemNeutral(0, h, sp, g, src) =>
-                let fr = makeSemNeutralFresh(structRes.ctx, h, sp, g, src) in
-                {
-                  value = fr.value,
+            let ch = headGroupsRes.changed
+              || restSrcRes.changed
+              || structRes.changed in
+            if ch then
+              let copied = semTypeCopyWithSource(
+                structRes.value,
+                [newHead, ...restSrcRes.sources]
+              ) in
+              match (copied) {
+                @SemNeutral(0, h, sp, g, src) =>
+                  let fr = makeSemNeutralFresh(structRes.ctx, h, sp, g, src) in
+                  {
+                    value = fr.value,
+                    changed = True,
+                    ctx = fr.ctx,
+                    memo = structRes.memo
+                  },
+                _ => {
+                  value = copied,
                   changed = True,
-                  ctx = fr.ctx,
+                  ctx = structRes.ctx,
                   memo = structRes.memo
-                },
-              _ => {
-                value = copied,
-                changed = True,
+                }
+              }
+            else
+              {
+                value = val,
+                changed = False,
                 ctx = structRes.ctx,
                 memo = structRes.memo
               }
-            }
     }
 
   substSemTracked: (EvalCtx, SemVal, Int, SemVal, SubstMemo) -> {
@@ -7634,25 +7689,40 @@ mutual {
     } in
     match (keyOpt) {
       @Some(key) =>
-        match (M.lookup<Int, SubstMemoEntry>(memo, key)) {
+        match (M.lookup<Int, SubstMemoEntry>(memo.entries, key)) {
           @Some(hit) => {
             value = hit.value,
             changed = hit.changed,
             ctx = ctx,
-            memo = memo
+            memo = substMemoMarkMeta(memo, hit.sawMeta)
           },
           @None =>
-            let res = substSemTrackedUncached(ctx, val, target, rep, memo) in
-            let nextMemo = M.insert<Int, SubstMemoEntry>(
-              res.memo,
+            let savedSawMeta = memo.sawMeta in
+            let res = substSemTrackedUncached(
+              ctx,
+              val,
+              target,
+              rep,
+              { ...memo, sawMeta = False }
+            ) in
+            let entrySawMeta = res.memo.sawMeta in
+            let nextEntries = M.insert<Int, SubstMemoEntry>(
+              res.memo.entries,
               key,
-              { value = res.value, changed = res.changed }
+              {
+                value = res.value,
+                changed = res.changed,
+                sawMeta = entrySawMeta
+              }
             ) in
             {
               value = res.value,
               changed = res.changed,
               ctx = res.ctx,
-              memo = nextMemo
+              memo = {
+                entries = nextEntries,
+                sawMeta = savedSawMeta || entrySawMeta
+              }
             }
         },
       @None => substSemTrackedUncached(ctx, val, target, rep, memo)
@@ -7660,13 +7730,7 @@ mutual {
 
   substSem: (EvalCtx, SemVal, Int, SemVal) -> { value: SemVal, ctx: EvalCtx }
   substSem <- (ctx, val, target, rep) =>
-    let res = substSemTracked(
-      ctx,
-      val,
-      target,
-      rep,
-      M.empty<Int, SubstMemoEntry>()
-    ) in
+    let res = substSemTracked(ctx, val, target, rep, emptySubstMemo()) in
     { value = res.value, ctx = res.ctx }
 
   semNeutralVarLevel: (EvalCtx, SemVal) -> { level: Maybe(Int), ctx: EvalCtx }
@@ -9001,15 +9065,7 @@ refineContext: (EvalCtx, List(RefineEntry), Int, Int, SemVal) -> {
   ctx: EvalCtx
 }
 refineContext = (ctx, entries, depth, targetLevel, rep) =>
-  refineContextLoop(
-    ctx,
-    entries,
-    depth,
-    0,
-    targetLevel,
-    rep,
-    M.empty<Int, SubstMemoEntry>()
-  )
+  refineContextLoop(ctx, entries, depth, 0, targetLevel, rep, emptySubstMemo())
 
 familyContextRefine: (
   EvalCtx,
