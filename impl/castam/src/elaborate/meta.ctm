@@ -17,10 +17,12 @@ import impl "frontend/span"
   listLenInt,
   listGetInt,
   sameSourcedGlobalDef,
+  lookupCoreDef,
   coreTermSpan,
   coreWalk,
   coreVisit,
-  coreShift
+  coreShift,
+  coreTermHasMeta
 } = import("core/ast")
 import impl "core/ast"
 @{
@@ -46,6 +48,7 @@ import impl "core/ast"
   semEnvExtend,
   unwrapSemMultiplicity,
   semTypeSource,
+  semTypeSourceHead,
   semTypeSourceArgs,
   semTypeMapSourceArgs,
   semChoiceSourceGlobalId,
@@ -61,6 +64,7 @@ import impl "core/value"
   findChoiceConstructorSpecByKey,
   forceSem,
   evalCore,
+  semEnvForTerm,
   evalChoicePayloadTypes,
   evalChoiceProofTypes,
   levelLeq,
@@ -224,20 +228,42 @@ assocIntLookup <- (key, pairs) =>
       if p.first == key then Some(p.second) else assocIntLookup(key, rest)
   }
 
-mutual {
-  semContainsMetaList: (EvalCtx, List(SemVal), Int, M.Map(Int, Bool), Int) -> {
-    found: Bool,
-    ctx: EvalCtx
+semTypeSourceHeadArgs: SemVal -> List(SemVal)
+semTypeSourceHeadArgs = val =>
+  match (semTypeSourceHead(val)) {
+    @None => [],
+    @Some(head) => concat<SemVal>(head.groups)
   }
+
+semSourceHeadIsMetaFree: (EvalCtx, List(SemTypeSource)) -> Bool
+semSourceHeadIsMetaFree = (ctx, src) =>
+  match (src) {
+    @[] => False,
+    @[head, ..._] =>
+      match (lookupCoreDef(ctx.globals, head.globalId)) {
+        @None => False,
+        @Some(def) =>
+          match (def.body) {
+            @None => True,
+            @Some(body) => !coreTermHasMeta(body)
+          }
+      }
+  }
+
+SemContainsMetaOut = { found: Bool, ctx: EvalCtx, seen: M.Map(Int, Bool) }
+
+mutual {
+  semContainsMetaList: (EvalCtx, List(SemVal), Int, M.Map(Int, Bool), Int) ->
+    SemContainsMetaOut
   semContainsMetaList <- (ctx, vals, targetId, seenMetas, fuel) =>
     match (vals) {
-      @[] => { found = False, ctx = ctx },
+      @[] => { found = False, ctx = ctx, seen = seenMetas },
       @[v, ...rest] =>
         let r = semContainsMetaLoop(ctx, v, targetId, seenMetas, fuel) in
         if r.found then
           r
         else
-          semContainsMetaList(r.ctx, rest, targetId, seenMetas, fuel)
+          semContainsMetaList(r.ctx, rest, targetId, r.seen, fuel)
     }
 
   semContainsMetaSpine: (
@@ -246,10 +272,10 @@ mutual {
     Int,
     M.Map(Int, Bool),
     Int
-  ) -> { found: Bool, ctx: EvalCtx }
+  ) -> SemContainsMetaOut
   semContainsMetaSpine <- (ctx, spine, targetId, seenMetas, fuel) =>
     match (spine) {
-      @[] => { found = False, ctx = ctx },
+      @[] => { found = False, ctx = ctx, seen = seenMetas },
       @[frame, ...rest] =>
         match (frame) {
           @SpineApp(args) =>
@@ -257,7 +283,7 @@ mutual {
             if r.found then
               r
             else
-              semContainsMetaSpine(r.ctx, rest, targetId, seenMetas, fuel),
+              semContainsMetaSpine(r.ctx, rest, targetId, r.seen, fuel),
           @SpineProj(_) =>
             semContainsMetaSpine(ctx, rest, targetId, seenMetas, fuel)
         }
@@ -292,7 +318,7 @@ mutual {
     Int,
     M.Map(Int, Bool),
     Int
-  ) -> { found: Bool, ctx: EvalCtx }
+  ) -> SemContainsMetaOut
   semContainsMetaChoiceSpecs <- (
     ctx,
     choiceVal,
@@ -302,10 +328,10 @@ mutual {
     fuel
   ) =>
     match (specs) {
-      @[] => { found = False, ctx = ctx },
+      @[] => { found = False, ctx = ctx, seen = seenMetas },
       @[spec, ...rest] =>
         if semContainsMetaBinders(spec.proofBinders, targetId) then
-          { found = True, ctx = ctx }
+          { found = True, ctx = ctx, seen = seenMetas }
         else
           match (evalChoicePayloadTypes(ctx, choiceVal, spec)) {
             @Err(_) =>
@@ -333,7 +359,7 @@ mutual {
                   choiceVal,
                   rest,
                   targetId,
-                  seenMetas,
+                  r.seen,
                   fuel
                 )
           }
@@ -345,25 +371,23 @@ mutual {
     Int,
     M.Map(Int, Bool),
     Int
-  ) -> { found: Bool, ctx: EvalCtx }
+  ) -> SemContainsMetaOut
   semContainsMetaEntries <- (ctx, entries, targetId, seenMetas, fuel) =>
     match (entries) {
-      @[] => { found = False, ctx = ctx },
+      @[] => { found = False, ctx = ctx, seen = seenMetas },
       @[e, ...rest] =>
         let r = semContainsMetaLoop(ctx, e.value, targetId, seenMetas, fuel) in
         if r.found then
           r
         else
-          semContainsMetaEntries(r.ctx, rest, targetId, seenMetas, fuel)
+          semContainsMetaEntries(r.ctx, rest, targetId, r.seen, fuel)
     }
 
-  semContainsMetaLoop: (EvalCtx, SemVal, Int, M.Map(Int, Bool), Int) -> {
-    found: Bool,
-    ctx: EvalCtx
-  }
+  semContainsMetaLoop: (EvalCtx, SemVal, Int, M.Map(Int, Bool), Int) ->
+    SemContainsMetaOut
   semContainsMetaLoop <- (ctx, rawVal, targetId, seenMetas, fuel) =>
     if fuel <= 0 then
-      { found = False, ctx = ctx }
+      { found = False, ctx = ctx, seen = seenMetas }
     else
       let forcedRes: { val: SemVal, ctx: EvalCtx } = match (
         forceSem(ctx, rawVal)
@@ -375,7 +399,7 @@ mutual {
       let ctx1 = forcedRes.ctx in
       let srcRes = semContainsMetaList(
         ctx1,
-        semTypeSourceArgs(val),
+        semTypeSourceHeadArgs(val),
         targetId,
         seenMetas,
         fuel - 1
@@ -384,18 +408,18 @@ mutual {
         srcRes
       else
         let ctx2 = srcRes.ctx in
+        let seen2 = srcRes.seen in
         match (val) {
           @SemMeta(id, args, _, _) =>
             if id == targetId then
-              { found = True, ctx = ctx2 }
-            else if M.member<Int, Bool>(seenMetas, id) then
-              semContainsMetaList(ctx2, args, targetId, seenMetas, fuel - 1)
+              { found = True, ctx = ctx2, seen = seen2 }
+            else if M.member<Int, Bool>(seen2, id) then
+              semContainsMetaList(ctx2, args, targetId, seen2, fuel - 1)
             else
-              let nextSeen = M.insert<Int, Bool>(seenMetas, id, True) in
-              let solRes: {
-                found: Bool,
-                ctx: EvalCtx
-              } = match (evalCtxLookupMeta(ctx2, id)) {
+              let nextSeen = M.insert<Int, Bool>(seen2, id, True) in
+              let solRes: SemContainsMetaOut = match (
+                evalCtxLookupMeta(ctx2, id)
+              ) {
                 @Some(entry) =>
                   if metaEntrySolved(entry) then
                     match (entry.solutionValue) {
@@ -407,11 +431,11 @@ mutual {
                           nextSeen,
                           fuel - 1
                         ),
-                      @None => { found = False, ctx = ctx2 }
+                      @None => { found = False, ctx = ctx2, seen = nextSeen }
                     }
                   else
-                    { found = False, ctx = ctx2 },
-                @None => { found = False, ctx = ctx2 }
+                    { found = False, ctx = ctx2, seen = nextSeen },
+                @None => { found = False, ctx = ctx2, seen = nextSeen }
               } in
               if solRes.found then
                 solRes
@@ -420,95 +444,125 @@ mutual {
                   solRes.ctx,
                   args,
                   targetId,
-                  nextSeen,
+                  solRes.seen,
                   fuel - 1
                 ),
-          @SemPiGroup(piTerm, env, _, _, _) =>
-            let inBinders = match (piTerm) {
-              @PiGroup(bs, _, _, _, _, _) =>
-                semContainsMetaBinders(bs, targetId),
-              _ => False
-            } in
-            if inBinders then
-              { found = True, ctx = ctx2 }
+          @SemPiGroup(piTerm, env, _, src, _) =>
+            if semSourceHeadIsMetaFree(ctx2, src) then
+              { found = False, ctx = ctx2, seen = seen2 }
+            else if coreTermContainsMetaId(piTerm, targetId) then
+              { found = True, ctx = ctx2, seen = seen2 }
             else
-              semContainsMetaList(ctx2, env, targetId, seenMetas, fuel - 1),
-          @SemRecordType(recTerm, env, _, _, _) =>
-            let inFields = match (recTerm) {
-              @RecordType(ks, _) => semContainsMetaKeys(ks, targetId),
-              _ => False
-            } in
-            if inFields then
-              { found = True, ctx = ctx2 }
+              semContainsMetaList(
+                ctx2,
+                semEnvForTerm(piTerm, env),
+                targetId,
+                seen2,
+                fuel - 1
+              ),
+          @SemRecordType(recTerm, env, _, src, _) =>
+            if semSourceHeadIsMetaFree(ctx2, src) then
+              { found = False, ctx = ctx2, seen = seen2 }
+            else if coreTermContainsMetaId(recTerm, targetId) then
+              { found = True, ctx = ctx2, seen = seen2 }
             else
-              semContainsMetaList(ctx2, env, targetId, seenMetas, fuel - 1),
-          @SemChoiceType(_, env, _, _, _, _) =>
-            let envRes = semContainsMetaList(
-              ctx2,
-              env,
-              targetId,
-              seenMetas,
-              fuel - 1
-            ) in
-            if envRes.found then
-              envRes
+              semContainsMetaList(
+                ctx2,
+                semEnvForTerm(recTerm, env),
+                targetId,
+                seen2,
+                fuel - 1
+              ),
+          @SemChoiceType(choiceTerm, env, _, _, src, _) =>
+            if semSourceHeadIsMetaFree(ctx2, src) then
+              { found = False, ctx = ctx2, seen = seen2 }
+            else if coreTermContainsMetaId(choiceTerm, targetId) then
+              { found = True, ctx = ctx2, seen = seen2 }
             else
-              match (semChoiceSourceGlobalId(val)) {
-                @Some(_) => envRes,
-                @None =>
-                  semContainsMetaChoiceSpecs(
-                    envRes.ctx,
-                    val,
-                    semChoiceConstructorSpecs(val),
-                    targetId,
-                    seenMetas,
-                    fuel - 1
-                  )
-              },
-          @SemNewtypeType(_, env, _, _, underlying, _, _) =>
-            let r1 = semContainsMetaLoop(
-              ctx2,
-              underlying,
-              targetId,
-              seenMetas,
-              fuel - 1
-            ) in
-            if r1.found then
-              r1
+              let envRes = semContainsMetaList(
+                ctx2,
+                semEnvForTerm(choiceTerm, env),
+                targetId,
+                seen2,
+                fuel - 1
+              ) in
+              if envRes.found then
+                envRes
+              else
+                match (semChoiceSourceGlobalId(val)) {
+                  @Some(_) => envRes,
+                  @None =>
+                    semContainsMetaChoiceSpecs(
+                      envRes.ctx,
+                      val,
+                      semChoiceConstructorSpecs(val),
+                      targetId,
+                      envRes.seen,
+                      fuel - 1
+                    )
+                },
+          @SemNewtypeType(ntTerm, env, _, _, underlying, src, _) =>
+            if semSourceHeadIsMetaFree(ctx2, src) then
+              { found = False, ctx = ctx2, seen = seen2 }
+            else if coreTermContainsMetaId(ntTerm, targetId) then
+              { found = True, ctx = ctx2, seen = seen2 }
             else
-              semContainsMetaList(r1.ctx, env, targetId, seenMetas, fuel - 1),
-          @SemMultiplicityType(_, inner, _, _, _) =>
-            semContainsMetaLoop(ctx2, inner, targetId, seenMetas, fuel - 1),
-          @SemLamGroup(bs, _, env, _, _, _) =>
-            if semContainsMetaBinders(bs, targetId) then
-              { found = True, ctx = ctx2 }
+              let r1 = semContainsMetaLoop(
+                ctx2,
+                underlying,
+                targetId,
+                seen2,
+                fuel - 1
+              ) in
+              if r1.found then
+                r1
+              else
+                semContainsMetaList(
+                  r1.ctx,
+                  semEnvForTerm(ntTerm, env),
+                  targetId,
+                  r1.seen,
+                  fuel - 1
+                ),
+          @SemMultiplicityType(_, inner, _, src, _) =>
+            if semSourceHeadIsMetaFree(ctx2, src) then
+              { found = False, ctx = ctx2, seen = seen2 }
             else
-              semContainsMetaList(ctx2, env, targetId, seenMetas, fuel - 1),
+              semContainsMetaLoop(ctx2, inner, targetId, seen2, fuel - 1),
+          @SemLamGroup(bs, body, env, _, src, _) =>
+            if semSourceHeadIsMetaFree(ctx2, src) then
+              { found = False, ctx = ctx2, seen = seen2 }
+            else
+              let lamTerm = LamGroup(bs, body, None) in
+              if coreTermContainsMetaId(lamTerm, targetId) then
+                { found = True, ctx = ctx2, seen = seen2 }
+              else
+                semContainsMetaList(
+                  ctx2,
+                  semEnvForTerm(lamTerm, env),
+                  targetId,
+                  seen2,
+                  fuel - 1
+                ),
           @SemConstructor(owner, _, _, _, args, _, _) =>
             let r1 = semContainsMetaLoop(
               ctx2,
               owner,
               targetId,
-              seenMetas,
+              seen2,
               fuel - 1
             ) in
             if r1.found then
               r1
             else
-              semContainsMetaList(r1.ctx, args, targetId, seenMetas, fuel - 1),
+              semContainsMetaList(r1.ctx, args, targetId, r1.seen, fuel - 1),
           @SemRecordValue(entries, _, _) =>
-            semContainsMetaEntries(
-              ctx2,
-              entries,
-              targetId,
-              seenMetas,
-              fuel - 1
-            ),
+            semContainsMetaEntries(ctx2, entries, targetId, seen2, fuel - 1),
           @SemNeutral(_, head, spine, _, _) =>
-            let headRes: { found: Bool, ctx: EvalCtx } = match (head) {
+            let headRes: SemContainsMetaOut = match (head) {
               @NeutralBlocked(inner) =>
-                semContainsMetaLoop(ctx2, inner, targetId, seenMetas, fuel - 1),
-              _ => { found = False, ctx = ctx2 }
+                semContainsMetaLoop(ctx2, inner, targetId, seen2, fuel - 1),
+              _ => { found = False, ctx = ctx2, seen = seen2 }
             } in
             if headRes.found then
               headRes
@@ -517,42 +571,42 @@ mutual {
                 headRes.ctx,
                 spine,
                 targetId,
-                seenMetas,
+                headRes.seen,
                 fuel - 1
               ),
           @SemBlockedCase(term, scr, env, _, _) =>
             if coreTermContainsMetaId(term, targetId) then
-              { found = True, ctx = ctx2 }
+              { found = True, ctx = ctx2, seen = seen2 }
             else
               let r1 = semContainsMetaLoop(
                 ctx2,
                 scr,
                 targetId,
-                seenMetas,
+                seen2,
                 fuel - 1
               ) in
               if r1.found then
                 r1
               else
-                semContainsMetaList(r1.ctx, env, targetId, seenMetas, fuel - 1),
+                semContainsMetaList(
+                  r1.ctx,
+                  semEnvForTerm(term, env),
+                  targetId,
+                  r1.seen,
+                  fuel - 1
+                ),
           @SemEqualType(ty, l, r, _, _, _) =>
-            semContainsMetaList(
-              ctx2,
-              [ty, l, r],
-              targetId,
-              seenMetas,
-              fuel - 1
-            ),
+            semContainsMetaList(ctx2, [ty, l, r], targetId, seen2, fuel - 1),
           @SemRefl(ty, v, _, _) =>
-            semContainsMetaList(ctx2, [ty, v], targetId, seenMetas, fuel - 1),
+            semContainsMetaList(ctx2, [ty, v], targetId, seen2, fuel - 1),
           @SemBlockedRewrite(m, p, v, _, _) =>
-            semContainsMetaList(ctx2, [m, p, v], targetId, seenMetas, fuel - 1),
+            semContainsMetaList(ctx2, [m, p, v], targetId, seen2, fuel - 1),
           @SemAccType(tys, rel, idxs, _, _, _) =>
             let r1 = semContainsMetaList(
               ctx2,
               tys,
               targetId,
-              seenMetas,
+              seen2,
               fuel - 1
             ) in
             if r1.found then
@@ -562,25 +616,19 @@ mutual {
                 r1.ctx,
                 rel,
                 targetId,
-                seenMetas,
+                r1.seen,
                 fuel - 1
               ) in
               if r2.found then
                 r2
               else
-                semContainsMetaList(
-                  r2.ctx,
-                  idxs,
-                  targetId,
-                  seenMetas,
-                  fuel - 1
-                ),
+                semContainsMetaList(r2.ctx, idxs, targetId, r2.seen, fuel - 1),
           @SemAccIntro(tys, rel, idxs, below, _, _) =>
             semContainsMetaList(
               ctx2,
               appendList<SemVal>(tys, [rel, below, ...idxs]),
               targetId,
-              seenMetas,
+              seen2,
               fuel - 1
             ),
           @SemBlockedWfRec(ev, step, idxs, _, _) =>
@@ -588,16 +636,17 @@ mutual {
               ctx2,
               [ev, step, ...idxs],
               targetId,
-              seenMetas,
+              seen2,
               fuel - 1
             ),
-          _ => { found = False, ctx = ctx2 }
+          _ => { found = False, ctx = ctx2, seen = seen2 }
         }
 }
 
 semanticContainsMetaId: (EvalCtx, SemVal, Int) -> { found: Bool, ctx: EvalCtx }
 semanticContainsMetaId = (ctx, val, targetId) =>
-  semContainsMetaLoop(ctx, val, targetId, M.empty<Int, Bool>(), 64)
+  let r = semContainsMetaLoop(ctx, val, targetId, M.empty<Int, Bool>(), 64) in
+  { found = r.found, ctx = r.ctx }
 
 anyBinderHasUnsolvedMeta: (List(Binder), EvalCtx) -> Bool
 anyBinderHasUnsolvedMeta <- (bs, ctx) =>
@@ -621,28 +670,24 @@ anyKeyHasUnsolvedMeta <- (ks, ctx) =>
         anyKeyHasUnsolvedMeta(rest, ctx)
   }
 
+SemHasUnsolvedOut = { hasMeta: Bool, ctx: EvalCtx, seen: M.Map(Int, Bool) }
+
 mutual {
-  semHasUnsolvedList: (EvalCtx, List(SemVal), M.Map(Int, Bool), Int) -> {
-    hasMeta: Bool,
-    ctx: EvalCtx
-  }
+  semHasUnsolvedList: (EvalCtx, List(SemVal), M.Map(Int, Bool), Int) ->
+    SemHasUnsolvedOut
   semHasUnsolvedList <- (ctx, vals, seen, fuel) =>
     match (vals) {
-      @[] => { hasMeta = False, ctx = ctx },
+      @[] => { hasMeta = False, ctx = ctx, seen = seen },
       @[v, ...rest] =>
         let r = semHasUnsolvedLoop(ctx, v, seen, fuel) in
-        if r.hasMeta then r else semHasUnsolvedList(r.ctx, rest, seen, fuel)
+        if r.hasMeta then r else semHasUnsolvedList(r.ctx, rest, r.seen, fuel)
     }
 
-  semHasUnsolvedSpine: (
-    EvalCtx,
-    List(SemSpineFrame),
-    M.Map(Int, Bool),
-    Int
-  ) -> { hasMeta: Bool, ctx: EvalCtx }
+  semHasUnsolvedSpine: (EvalCtx, List(SemSpineFrame), M.Map(Int, Bool), Int) ->
+    SemHasUnsolvedOut
   semHasUnsolvedSpine <- (ctx, spine, seen, fuel) =>
     match (spine) {
-      @[] => { hasMeta = False, ctx = ctx },
+      @[] => { hasMeta = False, ctx = ctx, seen = seen },
       @[frame, ...rest] =>
         match (frame) {
           @SpineApp(args) =>
@@ -650,7 +695,7 @@ mutual {
             if r.hasMeta then
               r
             else
-              semHasUnsolvedSpine(r.ctx, rest, seen, fuel),
+              semHasUnsolvedSpine(r.ctx, rest, r.seen, fuel),
           @SpineProj(_) => semHasUnsolvedSpine(ctx, rest, seen, fuel)
         }
     }
@@ -660,13 +705,16 @@ mutual {
     List(SemRecordEntry),
     M.Map(Int, Bool),
     Int
-  ) -> { hasMeta: Bool, ctx: EvalCtx }
+  ) -> SemHasUnsolvedOut
   semHasUnsolvedEntries <- (ctx, entries, seen, fuel) =>
     match (entries) {
-      @[] => { hasMeta = False, ctx = ctx },
+      @[] => { hasMeta = False, ctx = ctx, seen = seen },
       @[e, ...rest] =>
         let r = semHasUnsolvedLoop(ctx, e.value, seen, fuel) in
-        if r.hasMeta then r else semHasUnsolvedEntries(r.ctx, rest, seen, fuel)
+        if r.hasMeta then
+          r
+        else
+          semHasUnsolvedEntries(r.ctx, rest, r.seen, fuel)
     }
 
   semHasUnsolvedChoiceSpecs: (
@@ -675,10 +723,10 @@ mutual {
     List(ConstructorSpec),
     M.Map(Int, Bool),
     Int
-  ) -> { hasMeta: Bool, ctx: EvalCtx }
+  ) -> SemHasUnsolvedOut
   semHasUnsolvedChoiceSpecs <- (ctx, choiceVal, specs, seen, fuel) =>
     match (specs) {
-      @[] => { hasMeta = False, ctx = ctx },
+      @[] => { hasMeta = False, ctx = ctx, seen = seen },
       @[spec, ...rest] =>
         match (evalChoicePayloadTypes(ctx, choiceVal, spec)) {
           @Err(_) =>
@@ -688,17 +736,15 @@ mutual {
             if r.hasMeta then
               r
             else
-              semHasUnsolvedChoiceSpecs(r.ctx, choiceVal, rest, seen, fuel)
+              semHasUnsolvedChoiceSpecs(r.ctx, choiceVal, rest, r.seen, fuel)
         }
     }
 
-  semHasUnsolvedLoop: (EvalCtx, SemVal, M.Map(Int, Bool), Int) -> {
-    hasMeta: Bool,
-    ctx: EvalCtx
-  }
+  semHasUnsolvedLoop: (EvalCtx, SemVal, M.Map(Int, Bool), Int) ->
+    SemHasUnsolvedOut
   semHasUnsolvedLoop <- (ctx, rawVal, seen, fuel) =>
     if fuel <= 0 then
-      { hasMeta = False, ctx = ctx }
+      { hasMeta = False, ctx = ctx, seen = seen }
     else
       let forcedRes: { val: SemVal, ctx: EvalCtx } = match (
         forceSem(ctx, rawVal)
@@ -717,33 +763,28 @@ mutual {
                   semHasUnsolvedList(ctx1, args, seen, fuel - 1)
                 else
                   let nextSeen = M.insert<Int, Bool>(seen, id, True) in
-                  let r1: {
-                    hasMeta: Bool,
-                    ctx: EvalCtx
-                  } = match (entry.solutionValue) {
+                  let r1: SemHasUnsolvedOut = match (entry.solutionValue) {
                     @Some(sv) =>
                       semHasUnsolvedLoop(ctx1, sv, nextSeen, fuel - 1),
-                    @None => { hasMeta = True, ctx = ctx1 }
+                    @None => { hasMeta = True, ctx = ctx1, seen = nextSeen }
                   } in
                   if r1.hasMeta then
                     r1
                   else
-                    semHasUnsolvedList(r1.ctx, args, nextSeen, fuel - 1)
+                    semHasUnsolvedList(r1.ctx, args, r1.seen, fuel - 1)
               else
-                { hasMeta = True, ctx = ctx1 },
-            @None => { hasMeta = True, ctx = ctx1 }
+                { hasMeta = True, ctx = ctx1, seen = seen },
+            @None => { hasMeta = True, ctx = ctx1, seen = seen }
           },
         _ => semHasUnsolvedNonMeta(ctx1, val, seen, fuel)
       }
 
-  semHasUnsolvedNonMeta: (EvalCtx, SemVal, M.Map(Int, Bool), Int) -> {
-    hasMeta: Bool,
-    ctx: EvalCtx
-  }
+  semHasUnsolvedNonMeta: (EvalCtx, SemVal, M.Map(Int, Bool), Int) ->
+    SemHasUnsolvedOut
   semHasUnsolvedNonMeta <- (ctx1, val, seen, fuel) =>
     let srcRes = semHasUnsolvedList(
       ctx1,
-      semTypeSourceArgs(val),
+      semTypeSourceHeadArgs(val),
       seen,
       fuel - 1
     ) in
@@ -751,91 +792,148 @@ mutual {
       srcRes
     else
       let ctx2 = srcRes.ctx in
+      let seen2 = srcRes.seen in
       match (val) {
         @SemNeutral(_, head, spine, _, _) =>
-          let hRes: { hasMeta: Bool, ctx: EvalCtx } = match (head) {
+          let hRes: SemHasUnsolvedOut = match (head) {
             @NeutralBlocked(inner) =>
-              semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
-            _ => { hasMeta = False, ctx = ctx2 }
+              semHasUnsolvedLoop(ctx2, inner, seen2, fuel - 1),
+            _ => { hasMeta = False, ctx = ctx2, seen = seen2 }
           } in
           if hRes.hasMeta then
             hRes
           else
-            semHasUnsolvedSpine(hRes.ctx, spine, seen, fuel - 1),
-        @SemPiGroup(piTerm, env, _, _, _) =>
-          let hasInBinders = match (piTerm) {
-            @PiGroup(bs, _, _, _, _, _) => anyBinderHasUnsolvedMeta(bs, ctx2),
-            _ => False
-          } in
-          if hasInBinders then
-            { hasMeta = True, ctx = ctx2 }
+            semHasUnsolvedSpine(hRes.ctx, spine, hRes.seen, fuel - 1),
+        @SemPiGroup(piTerm, env, _, src, _) =>
+          if semSourceHeadIsMetaFree(ctx2, src) then
+            { hasMeta = False, ctx = ctx2, seen = seen2 }
+          else if coreTermHasUnsolvedMeta(piTerm, ctx2.metas) then
+            { hasMeta = True, ctx = ctx2, seen = seen2 }
           else
-            semHasUnsolvedList(ctx2, env, seen, fuel - 1),
-        @SemRecordType(recTerm, env, _, _, _) =>
-          let hasInFields = match (recTerm) {
-            @RecordType(ks, _) => anyKeyHasUnsolvedMeta(ks, ctx2),
-            _ => False
-          } in
-          if hasInFields then
-            { hasMeta = True, ctx = ctx2 }
+            semHasUnsolvedList(
+              ctx2,
+              semEnvForTerm(piTerm, env),
+              seen2,
+              fuel - 1
+            ),
+        @SemRecordType(recTerm, env, _, src, _) =>
+          if semSourceHeadIsMetaFree(ctx2, src) then
+            { hasMeta = False, ctx = ctx2, seen = seen2 }
+          else if coreTermHasUnsolvedMeta(recTerm, ctx2.metas) then
+            { hasMeta = True, ctx = ctx2, seen = seen2 }
           else
-            semHasUnsolvedList(ctx2, env, seen, fuel - 1),
-        @SemChoiceType(_, env, _, _, _, _) =>
-          let envRes = semHasUnsolvedList(ctx2, env, seen, fuel - 1) in
-          if envRes.hasMeta then
-            envRes
+            semHasUnsolvedList(
+              ctx2,
+              semEnvForTerm(recTerm, env),
+              seen2,
+              fuel - 1
+            ),
+        @SemChoiceType(choiceTerm, env, _, _, src, _) =>
+          if semSourceHeadIsMetaFree(ctx2, src) then
+            { hasMeta = False, ctx = ctx2, seen = seen2 }
+          else if coreTermHasUnsolvedMeta(choiceTerm, ctx2.metas) then
+            { hasMeta = True, ctx = ctx2, seen = seen2 }
           else
-            match (semChoiceSourceGlobalId(val)) {
-              @Some(_) => envRes,
-              @None =>
-                semHasUnsolvedChoiceSpecs(
-                  envRes.ctx,
-                  val,
-                  semChoiceConstructorSpecs(val),
-                  seen,
-                  fuel - 1
-                )
-            },
-        @SemMultiplicityType(_, inner, _, _, _) =>
-          semHasUnsolvedLoop(ctx2, inner, seen, fuel - 1),
-        @SemNewtypeType(_, env, _, _, underlying, _, _) =>
-          let r1 = semHasUnsolvedLoop(ctx2, underlying, seen, fuel - 1) in
-          if r1.hasMeta then
-            r1
+            let envRes = semHasUnsolvedList(
+              ctx2,
+              semEnvForTerm(choiceTerm, env),
+              seen2,
+              fuel - 1
+            ) in
+            if envRes.hasMeta then
+              envRes
+            else
+              match (semChoiceSourceGlobalId(val)) {
+                @Some(_) => envRes,
+                @None =>
+                  semHasUnsolvedChoiceSpecs(
+                    envRes.ctx,
+                    val,
+                    semChoiceConstructorSpecs(val),
+                    envRes.seen,
+                    fuel - 1
+                  )
+              },
+        @SemMultiplicityType(_, inner, _, src, _) =>
+          if semSourceHeadIsMetaFree(ctx2, src) then
+            { hasMeta = False, ctx = ctx2, seen = seen2 }
           else
-            semHasUnsolvedList(r1.ctx, env, seen, fuel - 1),
-        @SemLamGroup(_, _, env, _, _, _) =>
-          semHasUnsolvedList(ctx2, env, seen, fuel - 1),
+            semHasUnsolvedLoop(ctx2, inner, seen2, fuel - 1),
+        @SemNewtypeType(ntTerm, env, _, _, underlying, src, _) =>
+          if semSourceHeadIsMetaFree(ctx2, src) then
+            { hasMeta = False, ctx = ctx2, seen = seen2 }
+          else if coreTermHasUnsolvedMeta(ntTerm, ctx2.metas) then
+            { hasMeta = True, ctx = ctx2, seen = seen2 }
+          else
+            let r1 = semHasUnsolvedLoop(ctx2, underlying, seen2, fuel - 1) in
+            if r1.hasMeta then
+              r1
+            else
+              semHasUnsolvedList(
+                r1.ctx,
+                semEnvForTerm(ntTerm, env),
+                r1.seen,
+                fuel - 1
+              ),
+        @SemLamGroup(bs, body, env, _, src, _) =>
+          if semSourceHeadIsMetaFree(ctx2, src) then
+            { hasMeta = False, ctx = ctx2, seen = seen2 }
+          else
+            let lamTerm = LamGroup(bs, body, None) in
+            if coreTermHasUnsolvedMeta(lamTerm, ctx2.metas) then
+              { hasMeta = True, ctx = ctx2, seen = seen2 }
+            else
+              semHasUnsolvedList(
+                ctx2,
+                semEnvForTerm(lamTerm, env),
+                seen2,
+                fuel - 1
+              ),
+        @SemBlockedCase(term, scr, env, _, _) =>
+          if coreTermHasUnsolvedMeta(term, ctx2.metas) then
+            { hasMeta = True, ctx = ctx2, seen = seen2 }
+          else
+            let r1 = semHasUnsolvedLoop(ctx2, scr, seen2, fuel - 1) in
+            if r1.hasMeta then
+              r1
+            else
+              semHasUnsolvedList(
+                r1.ctx,
+                semEnvForTerm(term, env),
+                r1.seen,
+                fuel - 1
+              ),
         @SemConstructor(owner, _, _, _, args, _, _) =>
-          let r1 = semHasUnsolvedLoop(ctx2, owner, seen, fuel - 1) in
+          let r1 = semHasUnsolvedLoop(ctx2, owner, seen2, fuel - 1) in
           if r1.hasMeta then
             r1
           else
-            semHasUnsolvedList(r1.ctx, args, seen, fuel - 1),
+            semHasUnsolvedList(r1.ctx, args, r1.seen, fuel - 1),
         @SemRecordValue(entries, _, _) =>
-          semHasUnsolvedEntries(ctx2, entries, seen, fuel - 1),
+          semHasUnsolvedEntries(ctx2, entries, seen2, fuel - 1),
         @SemEqualType(ty, l, r, _, _, _) =>
-          semHasUnsolvedList(ctx2, [ty, l, r], seen, fuel - 1),
+          semHasUnsolvedList(ctx2, [ty, l, r], seen2, fuel - 1),
         @SemRefl(ty, v, _, _) =>
-          semHasUnsolvedList(ctx2, [ty, v], seen, fuel - 1),
+          semHasUnsolvedList(ctx2, [ty, v], seen2, fuel - 1),
         @SemBlockedRewrite(m, p, v, _, _) =>
-          semHasUnsolvedList(ctx2, [m, p, v], seen, fuel - 1),
+          semHasUnsolvedList(ctx2, [m, p, v], seen2, fuel - 1),
         @SemAccType(tys, rel, idxs, _, _, _) =>
           semHasUnsolvedList(
             ctx2,
             appendList<SemVal>(tys, [rel, ...idxs]),
-            seen,
+            seen2,
             fuel - 1
           ),
         @SemBlockedWfRec(ev, step, idxs, _, _) =>
-          semHasUnsolvedList(ctx2, [ev, step, ...idxs], seen, fuel - 1),
-        _ => { hasMeta = False, ctx = ctx2 }
+          semHasUnsolvedList(ctx2, [ev, step, ...idxs], seen2, fuel - 1),
+        _ => { hasMeta = False, ctx = ctx2, seen = seen2 }
       }
 }
 
 semanticHasUnsolvedMeta: (EvalCtx, SemVal) -> { hasMeta: Bool, ctx: EvalCtx }
 semanticHasUnsolvedMeta = (ctx, val) =>
-  semHasUnsolvedLoop(ctx, val, M.empty<Int, Bool>(), 64)
+  let r = semHasUnsolvedLoop(ctx, val, M.empty<Int, Bool>(), 64) in
+  { hasMeta = r.hasMeta, ctx = r.ctx }
 
 TermScopeAcc = { bad: Bool, ctx: EvalCtx }
 
@@ -1567,7 +1665,7 @@ mutual {
   ) =>
     let srcRes = semOutOfScopeList(
       ctx1,
-      semTypeSourceArgs(val),
+      semTypeSourceHeadArgs(val),
       limit,
       localAllowed,
       forbiddenRigid,
@@ -1647,24 +1745,32 @@ mutual {
                 fuel - 1
               )
           },
-        @SemNewtypeType(_, _, _, _, underlying, _, _) =>
-          semOutOfScopeLoop(
-            ctx2,
-            underlying,
-            limit,
-            localAllowed,
-            forbiddenRigid,
-            fuel - 1
-          ),
-        @SemMultiplicityType(_, inner, _, _, _) =>
-          semOutOfScopeLoop(
-            ctx2,
-            inner,
-            limit,
-            localAllowed,
-            forbiddenRigid,
-            fuel - 1
-          ),
+        @SemNewtypeType(_, _, _, _, underlying, src, _) =>
+          match (src) {
+            @[] =>
+              semOutOfScopeLoop(
+                ctx2,
+                underlying,
+                limit,
+                localAllowed,
+                forbiddenRigid,
+                fuel - 1
+              ),
+            _ => { outOfScope = False, ctx = ctx2 }
+          },
+        @SemMultiplicityType(_, inner, _, src, _) =>
+          match (src) {
+            @[] =>
+              semOutOfScopeLoop(
+                ctx2,
+                inner,
+                limit,
+                localAllowed,
+                forbiddenRigid,
+                fuel - 1
+              ),
+            _ => { outOfScope = False, ctx = ctx2 }
+          },
         @SemLamGroup(bs, body, env, _, _, _) =>
           let r1 = semOutOfScopeLamBinders(
             ctx2,

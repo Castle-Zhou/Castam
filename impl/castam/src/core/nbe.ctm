@@ -948,6 +948,74 @@ closedLevelValue <- lvl =>
     _ => None
   }
 
+semNeutralBareEqual: (SemVal, SemVal) -> Bool
+semNeutralBareEqual = (a, b) =>
+  match (a) {
+    @SemNeutral(_, ha, @[], _, _) =>
+      match (b) {
+        @SemNeutral(_, hb, @[], _, _) =>
+          match (ha) {
+            @NeutralVar(la) =>
+              match (hb) {
+                @NeutralVar(lb) => la == lb,
+                _ => False
+              },
+            @NeutralGlobal(ida) =>
+              match (hb) {
+                @NeutralGlobal(idb) => ida == idb,
+                _ => False
+              },
+            _ => False
+          },
+        _ => False
+      },
+    _ => False
+  }
+
+semLevelSimpleLeqR: (SemLevel, SemLevel) -> Bool
+semLevelSimpleLeqR <- (a, b) =>
+  match (b) {
+    @SemLevelOmega => True,
+    @SemLevelMax(b1, b2) =>
+      semLevelSimpleLeqR(a, b1) || semLevelSimpleLeqR(a, b2),
+    @SemLevelSucc(b1) =>
+      match (a) {
+        @SemLevelZero => True,
+        @SemLevelSucc(a1) => semLevelSimpleLeqR(a1, b1),
+        _ => semLevelSimpleLeqR(a, b1)
+      },
+    @SemLevelZero =>
+      match (a) {
+        @SemLevelZero => True,
+        _ => False
+      },
+    @SemLevelNeutral(vb) =>
+      match (a) {
+        @SemLevelZero => True,
+        @SemLevelNeutral(va) => semNeutralBareEqual(va, vb),
+        _ => False
+      }
+  }
+
+semLevelSimpleLeq: (SemLevel, SemLevel) -> Bool
+semLevelSimpleLeq <- (a, b) =>
+  match (a) {
+    @SemLevelMax(a1, a2) =>
+      semLevelSimpleLeq(a1, b) && semLevelSimpleLeq(a2, b),
+    _ => semLevelSimpleLeqR(a, b)
+  }
+
+makeSemLevelMax: (SemLevel, SemLevel) -> SemLevel
+makeSemLevelMax = (l, r) =>
+  if semLevelHasOmega(l) || semLevelHasOmega(r) then
+    SemLevelOmega
+  else if semLevelSimpleLeq(l, r) then
+    r
+  else if semLevelSimpleLeq(r, l) then
+    l
+  else
+    SemLevelMax(l, r)
+
 semValueToLevel: SemVal -> SemLevel
 semValueToLevel <- val =>
   match (val) {
@@ -964,7 +1032,7 @@ semValueToLevel <- val =>
           else if id == "std:levelMax" then
             match (spine) {
               @[@SpineApp(@[l, r])] =>
-                SemLevelMax(semValueToLevel(l), semValueToLevel(r)),
+                makeSemLevelMax(semValueToLevel(l), semValueToLevel(r)),
               _ => SemLevelNeutral(val)
             }
           else
@@ -996,8 +1064,65 @@ kernelLevelMaxList = levels =>
         foldl<SemLevel, SemLevel>(
           rest,
           first,
-          (acc, lvl) => SemLevelMax(acc, lvl)
+          (acc, lvl) => makeSemLevelMax(acc, lvl)
         )
+  }
+
+intListHas: (List(Int), Int) -> Bool
+intListHas <- (xs, target) =>
+  match (xs) {
+    @[] => False,
+    @[x, ...rest] => if x == target then True else intListHas(rest, target)
+  }
+
+collectFreeEnvIndex: (List(Int), Int) -> List(Int)
+collectFreeEnvIndex <- (acc, idx) =>
+  match (acc) {
+    @[] => [idx],
+    @[x, ...rest] =>
+      if x == idx then acc else [x, ...collectFreeEnvIndex(rest, idx)]
+  }
+
+coreFreeEnvIndices: (CoreTerm, Int) -> List(Int)
+coreFreeEnvIndices = (term, envLen) =>
+  if envLen <= 0 then
+    []
+  else
+    coreVisit<List(Int)>(
+      term,
+      [],
+      0,
+      True,
+      (acc, node, depth) =>
+        match (node) {
+          @Var(idx, _) =>
+            let envIdx = idx - depth in
+            if envIdx >= 0 && envIdx < envLen then
+              collectFreeEnvIndex(acc, envIdx)
+            else
+              acc,
+          _ => acc
+        }
+    )
+
+semEnvLookupIndices: (List(SemVal), List(Int)) -> List(SemVal)
+semEnvLookupIndices <- (env, idxs) =>
+  match (idxs) {
+    @[] => [],
+    @[i, ...rest] =>
+      match (listGetInt<SemVal>(env, i)) {
+        @Some(v) => [v, ...semEnvLookupIndices(env, rest)],
+        @None => semEnvLookupIndices(env, rest)
+      }
+  }
+
+semEnvForTerm: (CoreTerm, List(SemVal)) -> List(SemVal)
+semEnvForTerm = (term, env) =>
+  match (env) {
+    @[] => [],
+    _ =>
+      let envLen = listLenInt<SemVal>(env) in
+      semEnvLookupIndices(env, coreFreeEnvIndices(term, envLen))
   }
 
 recordFieldDependsOnPrior: (Key, Int) -> Bool
@@ -2370,11 +2495,23 @@ mutual {
 
   evalLevel: (EvalCtx, CoreTerm, SemEnv) -> EvalOut(SemLevel)
   evalLevel <- (ctx, term, env) =>
-    let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, term, env)
-      else! @Err(e) => Err(e) in
-    let @Ok(@{ forced = value, ctx2 = ctx }) = forceSem(ctx1, val)
-      else! @Err(e) => Err(e) in
-    Ok({ value = semValueToLevel(forced), ctx = ctx2 })
+    match (term) {
+      @Global(id, _) =>
+        if id == "std:Z" then
+          Ok({ value = SemLevelZero, ctx = ctx })
+        else
+          let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, term, env)
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ forced = value, ctx2 = ctx }) = forceSem(ctx1, val)
+            else! @Err(e) => Err(e) in
+          Ok({ value = semValueToLevel(forced), ctx = ctx2 }),
+      _ =>
+        let @Ok(@{ val = value, ctx1 = ctx }) = evalCore(ctx, term, env)
+          else! @Err(e) => Err(e) in
+        let @Ok(@{ forced = value, ctx2 = ctx }) = forceSem(ctx1, val)
+          else! @Err(e) => Err(e) in
+        Ok({ value = semValueToLevel(forced), ctx = ctx2 })
+    }
 
   levelEqualInternal: (EvalCtx, SemLevel, SemLevel, CompareCtx) -> {
     ok: Bool,
@@ -2515,14 +2652,35 @@ mutual {
           ctx = ctx1
         }),
       @SemLevelMax(l, r) =>
-        let @Ok(@{ lCore = value, ctx1 = ctx }) = levelToCoreAt(ctx, l, depth)
-          else! @Err(e) => Err(e) in
-        let @Ok(@{ rCore = value, ctx2 = ctx }) = levelToCoreAt(ctx1, r, depth)
-          else! @Err(e) => Err(e) in
-        Ok({
-          value = AppGroup(Global("std:levelMax", None), [lCore, rCore], None),
-          ctx = ctx2
-        }),
+        if semLevelHasOmega(l) || semLevelHasOmega(r) then
+          Err(
+            evalErr(
+              "invalid-level",
+              "cannot read back omega universe level to core term",
+              None
+            )
+          )
+        else if semLevelSimpleLeq(l, r) then
+          levelToCoreAt(ctx, r, depth)
+        else if semLevelSimpleLeq(r, l) then
+          levelToCoreAt(ctx, l, depth)
+        else
+          let @Ok(@{ lCore = value, ctx1 = ctx }) = levelToCoreAt(ctx, l, depth)
+            else! @Err(e) => Err(e) in
+          let @Ok(@{ rCore = value, ctx2 = ctx }) = levelToCoreAt(
+            ctx1,
+            r,
+            depth
+          )
+            else! @Err(e) => Err(e) in
+          Ok({
+            value = AppGroup(
+              Global("std:levelMax", None),
+              [lCore, rCore],
+              None
+            ),
+            ctx = ctx2
+          }),
       @SemLevelNeutral(v) => readbackValue(ctx, v, depth),
       @SemLevelOmega =>
         Err(
@@ -6536,6 +6694,74 @@ mutual {
         }
     }
 
+  substSemEnvAtLoop: (
+    EvalCtx,
+    List(SemVal),
+    Int,
+    List(Int),
+    Int,
+    SemVal,
+    SubstMemo
+  ) -> { values: List(SemVal), changed: Bool, ctx: EvalCtx, memo: SubstMemo }
+  substSemEnvAtLoop <- (ctx, env, idx, freeIdxs, target, rep, memo) =>
+    match (env) {
+      @[] => { values = [], changed = False, ctx = ctx, memo = memo },
+      @[v, ...rest] =>
+        if intListHas(freeIdxs, idx) then
+          let r = substSemTracked(ctx, v, target, rep, memo) in
+          let t = substSemEnvAtLoop(
+            r.ctx,
+            rest,
+            idx + 1,
+            freeIdxs,
+            target,
+            rep,
+            r.memo
+          ) in
+          let ch = r.changed || t.changed in
+          {
+            values = if ch then [r.value, ...t.values] else env,
+            changed = ch,
+            ctx = t.ctx,
+            memo = t.memo
+          }
+        else
+          let t = substSemEnvAtLoop(
+            ctx,
+            rest,
+            idx + 1,
+            freeIdxs,
+            target,
+            rep,
+            memo
+          ) in
+          {
+            values = if t.changed then [v, ...t.values] else env,
+            changed = t.changed,
+            ctx = t.ctx,
+            memo = t.memo
+          }
+    }
+
+  substSemEnvForTerm: (
+    EvalCtx,
+    CoreTerm,
+    List(SemVal),
+    Int,
+    SemVal,
+    SubstMemo
+  ) -> { values: List(SemVal), changed: Bool, ctx: EvalCtx, memo: SubstMemo }
+  substSemEnvForTerm <- (ctx, term, env, target, rep, memo) =>
+    match (env) {
+      @[] => { values = [], changed = False, ctx = ctx, memo = memo },
+      _ =>
+        let freeIdxs = coreFreeEnvIndices(term, listLenInt<SemVal>(env)) in
+        match (freeIdxs) {
+          @[] => { values = env, changed = False, ctx = ctx, memo = memo },
+          _ => substSemEnvAtLoop(ctx, env, 0, freeIdxs, target, rep, memo)
+        }
+    }
+
   substSemSources: (EvalCtx, List(SemTypeSource), Int, SemVal, SubstMemo) -> {
     sources: List(SemTypeSource),
     changed: Bool,
@@ -6588,7 +6814,7 @@ mutual {
         let r1 = substSemLevel(ctx, l, target, rep, memo) in
         let r2 = substSemLevel(r1.ctx, r, target, rep, r1.memo) in
         {
-          level = SemLevelMax(r1.level, r2.level),
+          level = makeSemLevelMax(r1.level, r2.level),
           changed = r1.changed || r2.changed,
           ctx = r2.ctx,
           memo = r2.memo
@@ -6742,7 +6968,7 @@ mutual {
           memo = r.memo
         },
       @SemPiGroup(term, env, g, src, span) =>
-        let r = substSemList(ctx, env, target, rep, memo) in
+        let r = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
         {
           value = if r.changed then
             SemPiGroup(term, r.values, g, src, span)
@@ -6753,7 +6979,7 @@ mutual {
           memo = r.memo
         },
       @SemRecordType(term, env, g, src, span) =>
-        let r = substSemList(ctx, env, target, rep, memo) in
+        let r = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
         {
           value = if r.changed then
             SemRecordType(term, r.values, g, src, span)
@@ -6764,7 +6990,7 @@ mutual {
           memo = r.memo
         },
       @SemChoiceType(term, env, g, nid, src, span) =>
-        let r = substSemList(ctx, env, target, rep, memo) in
+        let r = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
         {
           value = if r.changed then
             SemChoiceType(term, r.values, g, nid, src, span)
@@ -6775,7 +7001,7 @@ mutual {
           memo = r.memo
         },
       @SemNewtypeType(term, env, g, nid, under, src, span) =>
-        let r1 = substSemList(ctx, env, target, rep, memo) in
+        let r1 = substSemEnvForTerm(ctx, term, env, target, rep, memo) in
         let r2 = substSemTracked(r1.ctx, under, target, rep, r1.memo) in
         let ch = r1.changed || r2.changed in
         {
@@ -6821,7 +7047,14 @@ mutual {
         },
       @SemBlockedCase(term, scr, env, g, span) =>
         let sRes = substSemTracked(ctx, scr, target, rep, memo) in
-        let eRes = substSemList(sRes.ctx, env, target, rep, sRes.memo) in
+        let eRes = substSemEnvForTerm(
+          sRes.ctx,
+          term,
+          env,
+          target,
+          rep,
+          sRes.memo
+        ) in
         let ch = sRes.changed || eRes.changed in
         match (sRes.value) {
           @SemConstructor(_, _, ctorName, ctorUid, ctorArgs, _, _) =>
@@ -6955,7 +7188,7 @@ mutual {
           memo = r.memo
         },
       @SemLazy(_, body, env, g, name, srcId, srcDef, span) =>
-        let r = substSemList(ctx, env, target, rep, memo) in
+        let r = substSemEnvForTerm(ctx, body, env, target, rep, memo) in
         if r.changed then
           let alloc = allocateLazyId(r.ctx) in
           {
@@ -6984,7 +7217,14 @@ mutual {
           memo = r.memo
         },
       @SemLamGroup(binders, body, env, g, src, span) =>
-        let r = substSemList(ctx, env, target, rep, memo) in
+        let r = substSemEnvForTerm(
+          ctx,
+          LamGroup(binders, body, None),
+          env,
+          target,
+          rep,
+          memo
+        ) in
         {
           value = if r.changed then
             SemLamGroup(binders, body, r.values, g, src, span)
@@ -7296,32 +7536,88 @@ mutual {
   }
   substSemTrackedUncached <- (ctx, val, target, rep, memo) =>
     let origSrc = semTypeSource(val) in
-    let res = substSemStructure(ctx, val, target, rep, memo) in
     match (origSrc) {
-      @[] => res,
-      _ =>
-        let sRes = substSemSources(res.ctx, origSrc, target, rep, res.memo) in
-        let ch = res.changed || sRes.changed in
-        if ch then
-          let copied = semTypeCopyWithSource(res.value, sRes.sources) in
-          match (copied) {
-            @SemNeutral(0, h, sp, g, src) =>
-              let fr = makeSemNeutralFresh(sRes.ctx, h, sp, g, src) in
-              {
-                value = fr.value,
+      @[] => substSemStructure(ctx, val, target, rep, memo),
+      @[head, ...restSrc] =>
+        let isNeutral = match (val) {
+          @SemNeutral(_, _, _, _, _) => True,
+          _ => False
+        } in
+        if isNeutral then
+          let res = substSemStructure(ctx, val, target, rep, memo) in
+          let sRes = substSemSources(res.ctx, origSrc, target, rep, res.memo) in
+          let ch = res.changed || sRes.changed in
+          if ch then
+            let copied = semTypeCopyWithSource(res.value, sRes.sources) in
+            match (copied) {
+              @SemNeutral(0, h, sp, g, src) =>
+                let fr = makeSemNeutralFresh(sRes.ctx, h, sp, g, src) in
+                {
+                  value = fr.value,
+                  changed = True,
+                  ctx = fr.ctx,
+                  memo = sRes.memo
+                },
+              _ => {
+                value = copied,
                 changed = True,
-                ctx = fr.ctx,
+                ctx = sRes.ctx,
                 memo = sRes.memo
-              },
-            _ => {
-              value = copied,
-              changed = True,
-              ctx = sRes.ctx,
-              memo = sRes.memo
+              }
             }
-          }
+          else
+            { value = val, changed = False, ctx = sRes.ctx, memo = sRes.memo }
         else
-          { value = val, changed = False, ctx = sRes.ctx, memo = sRes.memo }
+          let headGroupsRes = substSemGroups(
+            ctx,
+            head.groups,
+            target,
+            rep,
+            memo
+          ) in
+          if !headGroupsRes.changed then
+            {
+              value = val,
+              changed = False,
+              ctx = headGroupsRes.ctx,
+              memo = headGroupsRes.memo
+            }
+          else
+            let newHead = { ...head, groups = headGroupsRes.groups } in
+            let restSrcRes = substSemSources(
+              headGroupsRes.ctx,
+              restSrc,
+              target,
+              rep,
+              headGroupsRes.memo
+            ) in
+            let structRes = substSemStructure(
+              restSrcRes.ctx,
+              val,
+              target,
+              rep,
+              restSrcRes.memo
+            ) in
+            let copied = semTypeCopyWithSource(
+              structRes.value,
+              [newHead, ...restSrcRes.sources]
+            ) in
+            match (copied) {
+              @SemNeutral(0, h, sp, g, src) =>
+                let fr = makeSemNeutralFresh(structRes.ctx, h, sp, g, src) in
+                {
+                  value = fr.value,
+                  changed = True,
+                  ctx = fr.ctx,
+                  memo = structRes.memo
+                },
+              _ => {
+                value = copied,
+                changed = True,
+                ctx = structRes.ctx,
+                memo = structRes.memo
+              }
+            }
     }
 
   substSemTracked: (EvalCtx, SemVal, Int, SemVal, SubstMemo) -> {
@@ -7481,20 +7777,52 @@ mutual {
             else
               let r2 = semContainsLevel(r1.ctx, p, level) in
               if r2.found then r2 else semContainsLevel(r2.ctx, v, level),
-          @SemBlockedCase(_, scr, env, _, _) =>
+          @SemBlockedCase(term, scr, env, _, _) =>
             let r1 = semContainsLevel(ctx1, scr, level) in
-            if r1.found then r1 else semListContainsLevel(r1.ctx, env, level),
-          @SemLamGroup(_, _, env, _, _, _) =>
-            semListContainsLevel(ctx1, env, level),
-          @SemPiGroup(_, env, _, _, _) =>
-            semListContainsLevel(ctx1, env, level),
-          @SemChoiceType(_, env, _, _, _, _) =>
-            semListContainsLevel(ctx1, env, level),
-          @SemRecordType(_, env, _, _, _) =>
-            semListContainsLevel(ctx1, env, level),
-          @SemNewtypeType(_, env, _, _, under, _, _) =>
-            let r1 = semContainsLevel(ctx1, under, level) in
-            if r1.found then r1 else semListContainsLevel(r1.ctx, env, level),
+            if r1.found then
+              r1
+            else
+              semListContainsLevel(r1.ctx, semEnvForTerm(term, env), level),
+          @SemLamGroup(bs, body, env, _, src, _) =>
+            match (src) {
+              @[head, ..._] =>
+                semListContainsLevel(ctx1, concat<SemVal>(head.groups), level),
+              @[] =>
+                semListContainsLevel(
+                  ctx1,
+                  semEnvForTerm(LamGroup(bs, body, None), env),
+                  level
+                )
+            },
+          @SemPiGroup(term, env, _, src, _) =>
+            match (src) {
+              @[head, ..._] =>
+                semListContainsLevel(ctx1, concat<SemVal>(head.groups), level),
+              @[] => semListContainsLevel(ctx1, semEnvForTerm(term, env), level)
+            },
+          @SemChoiceType(term, env, _, _, src, _) =>
+            match (src) {
+              @[head, ..._] =>
+                semListContainsLevel(ctx1, concat<SemVal>(head.groups), level),
+              @[] => semListContainsLevel(ctx1, semEnvForTerm(term, env), level)
+            },
+          @SemRecordType(term, env, _, src, _) =>
+            match (src) {
+              @[head, ..._] =>
+                semListContainsLevel(ctx1, concat<SemVal>(head.groups), level),
+              @[] => semListContainsLevel(ctx1, semEnvForTerm(term, env), level)
+            },
+          @SemNewtypeType(term, env, _, _, under, src, _) =>
+            match (src) {
+              @[head, ..._] =>
+                semListContainsLevel(ctx1, concat<SemVal>(head.groups), level),
+              @[] =>
+                let r1 = semContainsLevel(ctx1, under, level) in
+                if r1.found then
+                  r1
+                else
+                  semListContainsLevel(r1.ctx, semEnvForTerm(term, env), level)
+            },
           @SemUniverse(lvl, _, _, _) => semLevelContainsLevel(ctx1, lvl, level),
           @SemMeta(_, args, _, _) => semListContainsLevel(ctx1, args, level),
           _ => { found = False, ctx = ctx1 }
@@ -8776,6 +9104,7 @@ export {
   typeCompat,
   substSem,
   semNeutralVarLevel,
+  semEnvForTerm,
   semContainsLevel,
   reversibleUnify,
   refineContext,

@@ -64,8 +64,10 @@ import impl "core/value"
   evalCore,
   instantiateRecordFieldTypeLazy,
   evalLevel,
+  kernelLevelMaxList,
   levelEqual,
   levelLeq,
+  levelToCore,
   readbackValue,
   readbackEta,
   normalizeCore,
@@ -1659,6 +1661,67 @@ tests: List(Test) = [
             expectFalse(hasZeroRec.found),
             expectTrue(hasOuterFn.found),
             expectTrue(hasOuterRec.found)
+          ])
+      ),
+      test(
+        "kernelLevelMaxList and levelToCore simplify redundant SemLevelMax trees",
+        () =>
+          let ctx = makeEvalCtx(standardCoreEnv()) in
+          let l0 = SemLevelZero in
+          let l1 = SemLevelSucc(l0) in
+          let l2 = SemLevelSucc(l1) in
+          let lv = SemLevelNeutral(makeSemNeutralVar(0)) in
+          let lw = SemLevelNeutral(makeSemNeutralVar(1)) in
+          let maxZeros = kernelLevelMaxList([l0, l0, l0, l0]) in
+          let maxClosed = kernelLevelMaxList([l0, l1, l2, l1]) in
+          let maxVarDup = kernelLevelMaxList([l0, lv, SemLevelSucc(lv), lv]) in
+          let maxDistinct = kernelLevelMaxList([lv, lw, lv]) in
+          let @Ok(@{ coreZeros = value, ctx1 = ctx }) = levelToCore(
+            ctx,
+            SemLevelMax(l0, SemLevelMax(l0, l0))
+          )
+            else! @Err(e) => fail(show(e)) in
+          let @Ok(@{ coreClosed = value, ctx2 = ctx }) = levelToCore(
+            ctx1,
+            maxClosed
+          )
+            else! @Err(e) => fail(show(e)) in
+          let isZero = match (maxZeros) {
+            @SemLevelZero => True,
+            _ => False
+          } in
+          let isTwo = match (maxClosed) {
+            @SemLevelSucc(@SemLevelSucc(@SemLevelZero)) => True,
+            _ => False
+          } in
+          let isSuccV = match (maxVarDup) {
+            @SemLevelSucc(@SemLevelNeutral(_)) => True,
+            _ => False
+          } in
+          let isDistinctMax = match (maxDistinct) {
+            @SemLevelMax(@SemLevelNeutral(_), @SemLevelNeutral(_)) => True,
+            _ => False
+          } in
+          let isCoreZ = match (coreZeros) {
+            @Global(id, _) => id == "std:Z",
+            _ => False
+          } in
+          let isCoreTwo = match (coreClosed) {
+            @AppGroup(
+              @Global(s1, _),
+              @[@AppGroup(@Global(s2, _), @[@Global(z, _)], _)],
+              _
+            ) =>
+              s1 == "std:S" && s2 == "std:S" && z == "std:Z",
+            _ => False
+          } in
+          expectAll([
+            expectTrue(isZero),
+            expectTrue(isTwo),
+            expectTrue(isSuccV),
+            expectTrue(isDistinctMax),
+            expectTrue(isCoreZ),
+            expectTrue(isCoreTwo)
           ])
       )
     ]
