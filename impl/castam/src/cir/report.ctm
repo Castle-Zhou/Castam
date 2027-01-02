@@ -9,7 +9,7 @@ Strings = import("std:string")
   MultHint,
   ReprHint
 } = import("erased/ast")
-@{ CirType } = import("cir/ast")
+@{ CirType, ScalarKind } = import("cir/ast")
 @{
   CirRcProgram,
   RcAlt,
@@ -244,68 +244,211 @@ collectLayoutLines <- (table, layouts, acc) =>
       }
   }
 
+scalarKindPackedInfo: ScalarKind -> {
+  typeName: String,
+  subkind: String,
+  size: Int,
+  align: Int
+}
+scalarKindPackedInfo =
+  @SInt8 => { typeName = "Int8", subkind = "i8", size = 1, align = 1 }
+  <| @SInt16 => { typeName = "Int16", subkind = "i16", size = 2, align = 2 }
+  <| @SInt32 => { typeName = "Int32", subkind = "i32", size = 4, align = 4 }
+  <| @SInt64 => { typeName = "Int64", subkind = "i64", size = 8, align = 8 }
+  <| @SUInt8 => { typeName = "UInt8", subkind = "u8", size = 1, align = 1 }
+  <| @SUInt16 => { typeName = "UInt16", subkind = "u16", size = 2, align = 2 }
+  <| @SUInt32 => { typeName = "UInt32", subkind = "u32", size = 4, align = 4 }
+  <| @SUInt64 => { typeName = "UInt64", subkind = "u64", size = 8, align = 8 }
+  <| @SFloat32 => { typeName = "Float32", subkind = "f32", size = 4, align = 4 }
+  <| @SFloat64 => { typeName = "Float64", subkind = "f64", size = 8, align = 8 }
+
+reprHintPackedScalar: ReprHint -> Maybe(ScalarKind)
+reprHintPackedScalar =
+  @ReprInt8 => Some(SInt8)
+  <| @ReprInt16 => Some(SInt16)
+  <| @ReprInt32 => Some(SInt32)
+  <| @ReprInt64 => Some(SInt64)
+  <| @ReprUInt8 => Some(SUInt8)
+  <| @ReprUInt16 => Some(SUInt16)
+  <| @ReprUInt32 => Some(SUInt32)
+  <| @ReprUInt64 => Some(SUInt64)
+  <| @ReprFloat32 => Some(SFloat32)
+  <| @ReprFloat64 => Some(SFloat64)
+  <| _ => None
+
+formatPackedArrayLine: (String, ScalarKind) -> String
+formatPackedArrayLine = (container, k) =>
+  let info = scalarKindPackedInfo(k) in
+  "layout packed "
+    + container
+    + "("
+    + info.typeName
+    + "): subkind="
+    + info.subkind
+    + " elem_size="
+    + show(info.size)
+    + " align="
+    + show(info.align)
+
+addPackedFromRepr: (ReprHint, Sets.Set(String)) -> Sets.Set(String)
+addPackedFromRepr = (repr, acc) =>
+  match (repr) {
+    @ReprMutArray(@Some(elem)) =>
+      match (reprHintPackedScalar(elem)) {
+        @Some(k) => Sets.insert(acc, formatPackedArrayLine("MutArray", k)),
+        @None => acc
+      },
+    @ReprArray(@Some(elem)) =>
+      match (reprHintPackedScalar(elem)) {
+        @Some(k) => Sets.insert(acc, formatPackedArrayLine("Array", k)),
+        @None => acc
+      },
+    @ReprReadSlice(@Some(elem)) =>
+      match (reprHintPackedScalar(elem)) {
+        @Some(k) => Sets.insert(acc, formatPackedArrayLine("ReadSlice", k)),
+        @None => acc
+      },
+    _ => acc
+  }
+
+collectPackedFromFields: (List(FieldLayout), Sets.Set(String)) ->
+  Sets.Set(String)
+collectPackedFromFields <- (fields, acc) =>
+  match (fields) {
+    @[] => acc,
+    @[f, ...rest] =>
+      collectPackedFromFields(rest, addPackedFromRepr(f.repr, acc))
+  }
+
+collectPackedFromLayouts: (List(LayoutDef), Sets.Set(String)) ->
+  Sets.Set(String)
+collectPackedFromLayouts <- (layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[def, ...rest] =>
+      let nextAcc = match (def) {
+        @RecordLayout(_, fields) => collectPackedFromFields(fields, acc),
+        @NewtypeLayout(_, repr) => addPackedFromRepr(repr, acc),
+        _ => acc
+      } in
+      collectPackedFromLayouts(rest, nextAcc)
+  }
+
+addPackedFromCirType: (CirType, Sets.Set(String)) -> Sets.Set(String)
+addPackedFromCirType = (ty, acc) =>
+  match (ty) {
+    @TyMutArray(@Some(@TyScalar(k))) =>
+      Sets.insert(acc, formatPackedArrayLine("MutArray", k)),
+    @TyArray(@Some(@TyScalar(k))) =>
+      Sets.insert(acc, formatPackedArrayLine("Array", k)),
+    @TyReadSlice(@Some(@TyScalar(k))) =>
+      Sets.insert(acc, formatPackedArrayLine("ReadSlice", k)),
+    _ => acc
+  }
+
+collectPackedFromParams: (List(RcParam), Sets.Set(String)) -> Sets.Set(String)
+collectPackedFromParams <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] =>
+      collectPackedFromParams(rest, addPackedFromCirType(p.ty, acc))
+  }
+
+mutual {
+  collectPackedFromAlts: (List(RcAlt), Sets.Set(String)) -> Sets.Set(String)
+  collectPackedFromAlts <- (alts, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let a1 = collectPackedFromParams(alt.binders, acc) in
+        collectPackedFromAlts(rest, collectPackedFromBlock(alt.body, a1))
+    }
+
+  collectPackedFromBlock: (RcBlock, Sets.Set(String)) -> Sets.Set(String)
+  collectPackedFromBlock <- (block, acc) =>
+    match (block) {
+      @RLet(param, _, next) =>
+        collectPackedFromBlock(next, addPackedFromCirType(param.ty, acc)),
+      @RInc(
+        _,
+        _,
+        next
+      ) | @RDec(_, next) | @RMarkShared(_, next) | @RRelease(_, next) =>
+        collectPackedFromBlock(next, acc),
+      @RJoinDecl(_, _, params, jpBody, next) =>
+        let a1 = collectPackedFromParams(params, acc) in
+        let a2 = collectPackedFromBlock(jpBody, a1) in
+        collectPackedFromBlock(next, a2),
+      @RCase(_, alts, default) =>
+        let a1 = collectPackedFromAlts(alts, acc) in
+        match (default) {
+          @None => a1,
+          @Some(defBlk) => collectPackedFromBlock(defBlk, a1)
+        },
+      _ => acc
+    }
+}
+
+collectPackedFromFns: (List(RcFn), Sets.Set(String)) -> Sets.Set(String)
+collectPackedFromFns <- (fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] =>
+      let a0 = addPackedFromCirType(
+        fn.retType,
+        collectPackedFromParams(fn.params, acc)
+      ) in
+      collectPackedFromFns(rest, collectPackedFromBlock(fn.body, a0))
+  }
+
 formatLayoutReport: CirRcProgram -> String
 formatLayoutReport = prog =>
   let table = buildLayoutTable(prog.layouts, Maps.empty()) in
-  Strings.join(collectLayoutLines(table, prog.layouts, []), "\n")
+  let baseLines = collectLayoutLines(table, prog.layouts, []) in
+  let packedSet = collectPackedFromFns(
+    prog.fns,
+    collectPackedFromLayouts(prog.layouts, Sets.empty())
+  ) in
+  let packedLines = Sets.toList(packedSet) in
+  Strings.join(append(baseLines, packedLines), "\n")
 
-countExpr: (RcExpr, FnAllocCounts) -> FnAllocCounts
-countExpr = (expr, c) =>
+isHeapAllocatingBox: CirType -> Bool
+isHeapAllocatingBox =
+  @TyScalar(
+    @SFloat32
+  ) | @TyScalar(
+    @SFloat64
+  ) | @TyScalar(
+    @SInt64
+  ) | @TyScalar(@SUInt64) | @TySimd(_) | @TyUnboxedStruct(_) =>
+    True
+  <| _ => False
+
+countExpr: (CirType, RcExpr, FnAllocCounts) -> FnAllocCounts
+countExpr = (targetTy, expr, c) =>
   match (expr) {
     @RMakeCtor(tag, _, uniqueId, _) =>
       if isPrimitiveCtor(tag, uniqueId) then
         c
       else
-        {
-          allocs = c.allocs + 1,
-          reuses = c.reuses,
-          resets = c.resets,
-          incs = c.incs,
-          decs = c.decs,
-          calls = c.calls,
-          tailCalls = c.tailCalls,
-          loops = c.loops
-        },
-    @RMakeRecord(_) | @RMakeClosure(_, _) => {
-      allocs = c.allocs + 1,
-      reuses = c.reuses,
-      resets = c.resets,
-      incs = c.incs,
-      decs = c.decs,
-      calls = c.calls,
-      tailCalls = c.tailCalls,
-      loops = c.loops
-    },
+        { ...c, allocs = c.allocs + 1 },
+    @RMakeRecord(_) =>
+      match (targetTy) {
+        @TyUnboxedStruct(_) => c,
+        _ => { ...c, allocs = c.allocs + 1 }
+      },
+    @RMakeClosure(_, _) => { ...c, allocs = c.allocs + 1 },
+    @RBox(innerTy, _) =>
+      if isHeapAllocatingBox(innerTy) then
+        { ...c, allocs = c.allocs + 1 }
+      else
+        c,
     @RReuse(_, _, _, _, _) | @RReuseRecord(_, _) => {
-      allocs = c.allocs,
-      reuses = c.reuses + 1,
-      resets = c.resets,
-      incs = c.incs,
-      decs = c.decs,
-      calls = c.calls,
-      tailCalls = c.tailCalls,
-      loops = c.loops
+      ...c,
+      reuses = c.reuses + 1
     },
-    @RReset(_, _) | @RResetRecord(_, _) => {
-      allocs = c.allocs,
-      reuses = c.reuses,
-      resets = c.resets + 1,
-      incs = c.incs,
-      decs = c.decs,
-      calls = c.calls,
-      tailCalls = c.tailCalls,
-      loops = c.loops
-    },
-    @RCallDirect(_, _) | @RCallIndirect(_, _) => {
-      allocs = c.allocs,
-      reuses = c.reuses,
-      resets = c.resets,
-      incs = c.incs,
-      decs = c.decs,
-      calls = c.calls + 1,
-      tailCalls = c.tailCalls,
-      loops = c.loops
-    },
+    @RReset(_, _) | @RResetRecord(_, _) => { ...c, resets = c.resets + 1 },
+    @RCallDirect(_, _) | @RCallIndirect(_, _) => { ...c, calls = c.calls + 1 },
     _ => c
   }
 
@@ -320,7 +463,8 @@ mutual {
   countBlock: (RcBlock, FnAllocCounts) -> FnAllocCounts
   countBlock <- (block, c) =>
     match (block) {
-      @RLet(_, expr, next) => countBlock(next, countExpr(expr, c)),
+      @RLet(param, expr, next) =>
+        countBlock(next, countExpr(param.ty, expr, c)),
       @RInc(_, _, next) =>
         countBlock(
           next,

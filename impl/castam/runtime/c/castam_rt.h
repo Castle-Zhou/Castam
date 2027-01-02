@@ -146,6 +146,20 @@ enum ctm_handle_subkind {
   CTM_HANDLE_WRITER = 1
 };
 
+enum ctm_array_subkind {
+  CTM_ARR_BOXED = 0,
+  CTM_ARR_U8    = 1,
+  CTM_ARR_U32   = 2,
+  CTM_ARR_U64   = 3,
+  CTM_ARR_I64   = 4,
+  CTM_ARR_F32   = 5,
+  CTM_ARR_F64   = 6,
+  CTM_ARR_I8    = 7,
+  CTM_ARR_I16   = 8,
+  CTM_ARR_I32   = 9,
+  CTM_ARR_U16   = 10
+};
+
 typedef struct {
   _Atomic uint64_t rc_flags;
   uint8_t kind;
@@ -757,6 +771,7 @@ ctm_val_t ctm_op_arrayModify(ctm_val_t arr, ctm_val_t idx, ctm_val_t val);
 ctm_val_t ctm_op_arraySlice(ctm_val_t bound, ctm_val_t arr, ctm_val_t start, ctm_val_t count);
 ctm_val_t ctm_op_prefetchArray(ctm_val_t arr, ctm_val_t idx);
 ctm_val_t ctm_op_mutArrayNew(ctm_val_t n, ctm_val_t init);
+ctm_val_t ctm_op_mutArrayNew_packed(ctm_val_t n, ctm_val_t init, uint8_t subkind);
 ctm_val_t ctm_op_mutArrayThaw(ctm_val_t arr);
 ctm_val_t ctm_op_mutArrayFreeze(ctm_val_t arr);
 ctm_val_t ctm_op_mutArrayDispose(ctm_val_t arr);
@@ -781,7 +796,7 @@ static inline ctm_val_t ctm_op_mutArrayGet(ctm_val_t arr_val, ctm_val_t idx_val)
   if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
     ctm_obj_t* obj = ctm_as_ptr(arr_val);
     uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
-    if (obj->kind == CTM_OBJ_MUT_ARRAY && rf == 1ULL) {
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == CTM_ARR_BOXED && rf == 1ULL) {
       uint64_t idx = ctm_small_fin_val(idx_val);
       if (idx < (uint64_t)obj->size) {
         ctm_array_t* arr = (ctm_array_t*)obj;
@@ -801,7 +816,7 @@ static inline ctm_val_t ctm_op_mutArraySet(ctm_val_t arr_val, ctm_val_t idx_val,
   if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
     ctm_obj_t* obj = ctm_as_ptr(arr_val);
     uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
-    if (obj->kind == CTM_OBJ_MUT_ARRAY && rf == 1ULL) {
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == CTM_ARR_BOXED && rf == 1ULL) {
       uint64_t idx = ctm_small_fin_val(idx_val);
       if (idx < (uint64_t)obj->size) {
         ctm_array_t* arr = (ctm_array_t*)obj;
@@ -821,7 +836,7 @@ static inline ctm_val_t ctm_op_mutArraySwap(ctm_val_t arr_val, ctm_val_t idx_val
   if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
     ctm_obj_t* obj = ctm_as_ptr(arr_val);
     uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
-    if (obj->kind == CTM_OBJ_MUT_ARRAY && rf == 1ULL) {
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == CTM_ARR_BOXED && rf == 1ULL) {
       uint64_t idx = ctm_small_fin_val(idx_val);
       if (idx < (uint64_t)obj->size) {
         ctm_array_t* arr = (ctm_array_t*)obj;
@@ -843,7 +858,7 @@ static inline ctm_val_t ctm_op_readSliceAt(ctm_val_t slice_val, ctm_val_t idx_va
       const ctm_read_slice_t* rs = (const ctm_read_slice_t*)sobj;
       if (ctm_is_ptr(rs->backing)) {
         const ctm_obj_t* bobj = ctm_as_ptr(rs->backing);
-        if (bobj->kind == CTM_OBJ_MUT_ARRAY) {
+        if (bobj->kind == CTM_OBJ_MUT_ARRAY && bobj->subkind == CTM_ARR_BOXED) {
           uint64_t idx = ctm_small_fin_val(idx_val);
           if (idx < (uint64_t)bobj->size) {
             const ctm_array_t* backing = (const ctm_array_t*)bobj;
@@ -2649,6 +2664,279 @@ static inline int32_t ctm_u_vec4i32ReduceAdd(ctm_v4i32_t v) {
   memcpy(&out, &s, sizeof(out));
   return out;
 }
+
+/* Packed array layout helpers and zero-record-alloc fused MutArray operations */
+
+static inline size_t ctm_arr_elem_size(uint8_t subkind) {
+  switch (subkind) {
+    case CTM_ARR_BOXED: return sizeof(ctm_val_t);
+    case CTM_ARR_U8:
+    case CTM_ARR_I8:    return 1U;
+    case CTM_ARR_U16:
+    case CTM_ARR_I16:   return 2U;
+    case CTM_ARR_U32:
+    case CTM_ARR_I32:
+    case CTM_ARR_F32:   return 4U;
+    case CTM_ARR_U64:
+    case CTM_ARR_I64:
+    case CTM_ARR_F64:   return 8U;
+    default: ctm_trap("corrupt array subkind");
+  }
+}
+
+static inline uint8_t* ctm_arr_raw_data(ctm_array_t* arr) {
+  return (uint8_t*)(void*)arr->elems;
+}
+
+static inline const uint8_t* ctm_arr_raw_cdata(const ctm_array_t* arr) {
+  return (const uint8_t*)(const void*)arr->elems;
+}
+
+static inline ctm_val_t ctm_arr_load_boxed(const ctm_array_t* arr, uint32_t idx) {
+  uint8_t sk = arr->hdr.subkind;
+  if (sk == CTM_ARR_BOXED) {
+    ctm_val_t elem = arr->elems[idx];
+    ctm_inc(elem, 1);
+    return elem;
+  }
+  const uint8_t* data = ctm_arr_raw_cdata(arr);
+  switch (sk) {
+    case CTM_ARR_U8:  return ctm_box_u8(data[idx]);
+    case CTM_ARR_I8:  { int8_t x = 0; memcpy(&x, data + (size_t)idx, 1U); return ctm_box_i8(x); }
+    case CTM_ARR_U16: { uint16_t x = 0; memcpy(&x, data + (size_t)idx * 2U, 2U); return ctm_box_u16(x); }
+    case CTM_ARR_I16: { int16_t x = 0; memcpy(&x, data + (size_t)idx * 2U, 2U); return ctm_box_i16(x); }
+    case CTM_ARR_U32: { uint32_t x = 0; memcpy(&x, data + (size_t)idx * 4U, 4U); return ctm_box_u32(x); }
+    case CTM_ARR_I32: { int32_t x = 0; memcpy(&x, data + (size_t)idx * 4U, 4U); return ctm_box_i32(x); }
+    case CTM_ARR_U64: { uint64_t x = 0; memcpy(&x, data + (size_t)idx * 8U, 8U); return ctm_box_u64(x); }
+    case CTM_ARR_I64: { int64_t x = 0; memcpy(&x, data + (size_t)idx * 8U, 8U); return ctm_box_i64(x); }
+    case CTM_ARR_F32: { float x = 0.0f; memcpy(&x, data + (size_t)idx * 4U, 4U); return ctm_box_f32(x); }
+    case CTM_ARR_F64: { double x = 0.0; memcpy(&x, data + (size_t)idx * 8U, 8U); return ctm_box_f64(x); }
+    default: ctm_trap("corrupt array subkind");
+  }
+}
+
+static inline void ctm_arr_store_packed_val(ctm_array_t* arr, uint32_t idx, ctm_val_t val) {
+  uint8_t* data = ctm_arr_raw_data(arr);
+  switch (arr->hdr.subkind) {
+    case CTM_ARR_U8:  { uint8_t x = ctm_unbox_u8(val); data[idx] = x; return; }
+    case CTM_ARR_I8:  { int8_t x = ctm_unbox_i8(val); memcpy(data + (size_t)idx, &x, 1U); return; }
+    case CTM_ARR_U16: { uint16_t x = ctm_unbox_u16(val); memcpy(data + (size_t)idx * 2U, &x, 2U); return; }
+    case CTM_ARR_I16: { int16_t x = ctm_unbox_i16(val); memcpy(data + (size_t)idx * 2U, &x, 2U); return; }
+    case CTM_ARR_U32: { uint32_t x = ctm_unbox_u32(val); memcpy(data + (size_t)idx * 4U, &x, 4U); return; }
+    case CTM_ARR_I32: { int32_t x = ctm_unbox_i32(val); memcpy(data + (size_t)idx * 4U, &x, 4U); return; }
+    case CTM_ARR_U64: { uint64_t x = ctm_unbox_u64(val); memcpy(data + (size_t)idx * 8U, &x, 8U); return; }
+    case CTM_ARR_I64: { int64_t x = ctm_unbox_i64(val); memcpy(data + (size_t)idx * 8U, &x, 8U); return; }
+    case CTM_ARR_F32: { float x = ctm_unbox_f32(val); memcpy(data + (size_t)idx * 4U, &x, 4U); return; }
+    case CTM_ARR_F64: { double x = ctm_unbox_f64(val); memcpy(data + (size_t)idx * 8U, &x, 8U); return; }
+    default: ctm_trap("corrupt array subkind");
+  }
+}
+
+typedef struct {
+  ctm_val_t elem;
+  ctm_val_t arr;
+} ctm_arr_pair_val_t;
+
+ctm_arr_pair_val_t ctm_mutArrayGet_pair_slow(ctm_val_t arr_val, ctm_val_t idx_val);
+ctm_arr_pair_val_t ctm_mutArraySwap_pair_slow(ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val);
+
+static inline ctm_arr_pair_val_t ctm_mutArrayGet_pair(ctm_val_t arr_val, ctm_val_t idx_val) {
+  if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
+    ctm_obj_t* obj = ctm_as_ptr(arr_val);
+    uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == CTM_ARR_BOXED && rf == 1ULL) {
+      uint64_t idx = ctm_small_fin_val(idx_val);
+      if (idx < (uint64_t)obj->size) {
+        ctm_array_t* arr = (ctm_array_t*)obj;
+        const ctm_val_t* restrict elems = arr->elems;
+        ctm_val_t elem = elems[idx];
+        ctm_inc(elem, 1);
+        ctm_arr_pair_val_t pair = { elem, arr_val };
+        return pair;
+      }
+    }
+  }
+  return ctm_mutArrayGet_pair_slow(arr_val, idx_val);
+}
+
+static inline ctm_arr_pair_val_t ctm_mutArraySwap_pair(ctm_val_t arr_val, ctm_val_t idx_val,
+                                                       ctm_val_t new_val) {
+  if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) {
+    ctm_obj_t* obj = ctm_as_ptr(arr_val);
+    uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed);
+    if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == CTM_ARR_BOXED && rf == 1ULL) {
+      uint64_t idx = ctm_small_fin_val(idx_val);
+      if (idx < (uint64_t)obj->size) {
+        ctm_array_t* arr = (ctm_array_t*)obj;
+        ctm_val_t* restrict elems = arr->elems;
+        ctm_val_t old = elems[idx];
+        elems[idx] = new_val;
+        ctm_arr_pair_val_t pair = { old, arr_val };
+        return pair;
+      }
+    }
+  }
+  return ctm_mutArraySwap_pair_slow(arr_val, idx_val, new_val);
+}
+
+#define CTM_DEFINE_PACKED_ARRAY_OPS(TAG, CTYPE, SUBKIND, BOX_FN, UNBOX_FN) \
+  typedef struct { \
+    CTYPE elem; \
+    ctm_val_t arr; \
+  } ctm_arr_pair_##TAG##_t; \
+  static inline ctm_arr_pair_##TAG##_t ctm_mutArrayGet_pair_##TAG( \
+      ctm_val_t arr_val, ctm_val_t idx_val) { \
+    if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) { \
+      ctm_obj_t* obj = ctm_as_ptr(arr_val); \
+      uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed); \
+      if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == (SUBKIND) && rf == 1ULL) { \
+        uint64_t idx = ctm_small_fin_val(idx_val); \
+        if (idx < (uint64_t)obj->size) { \
+          CTYPE elem; \
+          memcpy(&elem, ctm_arr_raw_cdata((const ctm_array_t*)obj) + (size_t)idx * sizeof(CTYPE), sizeof(CTYPE)); \
+          ctm_arr_pair_##TAG##_t pair = { elem, arr_val }; \
+          return pair; \
+        } \
+      } \
+    } \
+    ctm_arr_pair_val_t bp = ctm_mutArrayGet_pair_slow(arr_val, idx_val); \
+    CTYPE elem = UNBOX_FN(bp.elem); \
+    ctm_dec(bp.elem); \
+    ctm_arr_pair_##TAG##_t pair = { elem, bp.arr }; \
+    return pair; \
+  } \
+  static inline ctm_val_t ctm_mutArraySet_u_##TAG( \
+      ctm_val_t arr_val, ctm_val_t idx_val, CTYPE new_val) { \
+    if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) { \
+      ctm_obj_t* obj = ctm_as_ptr(arr_val); \
+      uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed); \
+      if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == (SUBKIND) && rf == 1ULL) { \
+        uint64_t idx = ctm_small_fin_val(idx_val); \
+        if (idx < (uint64_t)obj->size) { \
+          memcpy(ctm_arr_raw_data((ctm_array_t*)obj) + (size_t)idx * sizeof(CTYPE), &new_val, sizeof(CTYPE)); \
+          return arr_val; \
+        } \
+      } \
+    } \
+    return ctm_op_mutArraySet_slow(arr_val, idx_val, BOX_FN(new_val)); \
+  } \
+  static inline ctm_val_t ctm_mutArraySet_b_##TAG( \
+      ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) { \
+    if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) { \
+      ctm_obj_t* obj = ctm_as_ptr(arr_val); \
+      uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed); \
+      if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == (SUBKIND) && rf == 1ULL) { \
+        uint64_t idx = ctm_small_fin_val(idx_val); \
+        if (idx < (uint64_t)obj->size) { \
+          CTYPE nv = UNBOX_FN(new_val); \
+          ctm_dec(new_val); \
+          memcpy(ctm_arr_raw_data((ctm_array_t*)obj) + (size_t)idx * sizeof(CTYPE), &nv, sizeof(CTYPE)); \
+          return arr_val; \
+        } \
+      } \
+    } \
+    return ctm_op_mutArraySet_slow(arr_val, idx_val, new_val); \
+  } \
+  static inline ctm_arr_pair_##TAG##_t ctm_mutArraySwap_pair_u_##TAG( \
+      ctm_val_t arr_val, ctm_val_t idx_val, CTYPE new_val) { \
+    if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) { \
+      ctm_obj_t* obj = ctm_as_ptr(arr_val); \
+      uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed); \
+      if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == (SUBKIND) && rf == 1ULL) { \
+        uint64_t idx = ctm_small_fin_val(idx_val); \
+        if (idx < (uint64_t)obj->size) { \
+          uint8_t* ptr = ctm_arr_raw_data((ctm_array_t*)obj) + (size_t)idx * sizeof(CTYPE); \
+          CTYPE old; \
+          memcpy(&old, ptr, sizeof(CTYPE)); \
+          memcpy(ptr, &new_val, sizeof(CTYPE)); \
+          ctm_arr_pair_##TAG##_t pair = { old, arr_val }; \
+          return pair; \
+        } \
+      } \
+    } \
+    ctm_arr_pair_val_t bp = ctm_mutArraySwap_pair_slow(arr_val, idx_val, BOX_FN(new_val)); \
+    CTYPE old = UNBOX_FN(bp.elem); \
+    ctm_dec(bp.elem); \
+    ctm_arr_pair_##TAG##_t pair = { old, bp.arr }; \
+    return pair; \
+  } \
+  static inline ctm_arr_pair_##TAG##_t ctm_mutArraySwap_pair_b_##TAG( \
+      ctm_val_t arr_val, ctm_val_t idx_val, ctm_val_t new_val) { \
+    if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) { \
+      ctm_obj_t* obj = ctm_as_ptr(arr_val); \
+      uint64_t rf = atomic_load_explicit(&obj->rc_flags, memory_order_relaxed); \
+      if (obj->kind == CTM_OBJ_MUT_ARRAY && obj->subkind == (SUBKIND) && rf == 1ULL) { \
+        uint64_t idx = ctm_small_fin_val(idx_val); \
+        if (idx < (uint64_t)obj->size) { \
+          uint8_t* ptr = ctm_arr_raw_data((ctm_array_t*)obj) + (size_t)idx * sizeof(CTYPE); \
+          CTYPE old; \
+          memcpy(&old, ptr, sizeof(CTYPE)); \
+          CTYPE nv = UNBOX_FN(new_val); \
+          ctm_dec(new_val); \
+          memcpy(ptr, &nv, sizeof(CTYPE)); \
+          ctm_arr_pair_##TAG##_t pair = { old, arr_val }; \
+          return pair; \
+        } \
+      } \
+    } \
+    ctm_arr_pair_val_t bp = ctm_mutArraySwap_pair_slow(arr_val, idx_val, new_val); \
+    CTYPE old = UNBOX_FN(bp.elem); \
+    ctm_dec(bp.elem); \
+    ctm_arr_pair_##TAG##_t pair = { old, bp.arr }; \
+    return pair; \
+  } \
+  static inline CTYPE ctm_readSliceAt_u_##TAG(ctm_val_t slice_val, ctm_val_t idx_val) { \
+    if (ctm_is_ptr(slice_val) && ctm_is_small_fin(idx_val)) { \
+      const ctm_obj_t* sobj = ctm_as_ptr(slice_val); \
+      if (sobj->kind == CTM_OBJ_READ_SLICE) { \
+        const ctm_read_slice_t* rs = (const ctm_read_slice_t*)sobj; \
+        if (ctm_is_ptr(rs->backing)) { \
+          const ctm_obj_t* bobj = ctm_as_ptr(rs->backing); \
+          if (bobj->kind == CTM_OBJ_MUT_ARRAY && bobj->subkind == (SUBKIND)) { \
+            uint64_t idx = ctm_small_fin_val(idx_val); \
+            if (idx < (uint64_t)bobj->size) { \
+              CTYPE elem; \
+              memcpy(&elem, ctm_arr_raw_cdata((const ctm_array_t*)bobj) + (size_t)idx * sizeof(CTYPE), sizeof(CTYPE)); \
+              return elem; \
+            } \
+          } \
+        } \
+      } \
+    } \
+    ctm_val_t bv = ctm_op_readSliceAt_slow(slice_val, idx_val); \
+    CTYPE elem = UNBOX_FN(bv); \
+    ctm_dec(bv); \
+    return elem; \
+  } \
+  static inline CTYPE ctm_arrayAt_u_##TAG(ctm_val_t arr_val, ctm_val_t idx_val) { \
+    if (ctm_is_ptr(arr_val) && ctm_is_small_fin(idx_val)) { \
+      const ctm_obj_t* obj = ctm_as_ptr(arr_val); \
+      if (obj->kind == CTM_OBJ_ARRAY && obj->subkind == (SUBKIND)) { \
+        uint64_t idx = ctm_small_fin_val(idx_val); \
+        if (idx < (uint64_t)obj->size) { \
+          CTYPE elem; \
+          memcpy(&elem, ctm_arr_raw_cdata((const ctm_array_t*)obj) + (size_t)idx * sizeof(CTYPE), sizeof(CTYPE)); \
+          return elem; \
+        } \
+      } \
+    } \
+    ctm_val_t bv = ctm_op_arrayAt(arr_val, idx_val); \
+    CTYPE elem = UNBOX_FN(bv); \
+    ctm_dec(bv); \
+    return elem; \
+  }
+
+CTM_DEFINE_PACKED_ARRAY_OPS(u8,  uint8_t,  CTM_ARR_U8,  ctm_box_u8,  ctm_unbox_u8)
+CTM_DEFINE_PACKED_ARRAY_OPS(i8,  int8_t,   CTM_ARR_I8,  ctm_box_i8,  ctm_unbox_i8)
+CTM_DEFINE_PACKED_ARRAY_OPS(u16, uint16_t, CTM_ARR_U16, ctm_box_u16, ctm_unbox_u16)
+CTM_DEFINE_PACKED_ARRAY_OPS(i16, int16_t,  CTM_ARR_I16, ctm_box_i16, ctm_unbox_i16)
+CTM_DEFINE_PACKED_ARRAY_OPS(u32, uint32_t, CTM_ARR_U32, ctm_box_u32, ctm_unbox_u32)
+CTM_DEFINE_PACKED_ARRAY_OPS(i32, int32_t,  CTM_ARR_I32, ctm_box_i32, ctm_unbox_i32)
+CTM_DEFINE_PACKED_ARRAY_OPS(u64, uint64_t, CTM_ARR_U64, ctm_box_u64, ctm_unbox_u64)
+CTM_DEFINE_PACKED_ARRAY_OPS(i64, int64_t,  CTM_ARR_I64, ctm_box_i64, ctm_unbox_i64)
+CTM_DEFINE_PACKED_ARRAY_OPS(f32, float,    CTM_ARR_F32, ctm_box_f32, ctm_unbox_f32)
+CTM_DEFINE_PACKED_ARRAY_OPS(f64, double,   CTM_ARR_F64, ctm_box_f64, ctm_unbox_f64)
+#undef CTM_DEFINE_PACKED_ARRAY_OPS
 
 #ifdef __cplusplus
 }

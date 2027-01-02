@@ -1070,7 +1070,8 @@ tests: List(Test) = [
               expectAll([
                 expectEq(
                   formatLayoutReport(rc),
-                  "layout m:SimdPair: unboxed size=32 align=16 fields=2"
+                  "layout m:SimdPair: unboxed size=32 align=16 fields=2\n"
+                    + "layout packed MutArray(UInt8): subkind=u8 elem_size=1 align=1"
                 ),
                 expectEq(
                   formatTypeReport(rc),
@@ -1080,6 +1081,7 @@ tests: List(Test) = [
                   formatProgramReport(rc, "layout,types"),
                   Ok(
                     "layout m:SimdPair: unboxed size=32 align=16 fields=2\n"
+                      + "layout packed MutArray(UInt8): subkind=u8 elem_size=1 align=1\n"
                       + "types m:f: known=4 unknown=0 scalar=2 simd=1 arrays=1"
                   )
                 )

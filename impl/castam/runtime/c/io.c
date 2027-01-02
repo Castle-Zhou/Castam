@@ -267,9 +267,11 @@ void ctm_release(ctm_val_t v) {
     }
     case CTM_OBJ_ARRAY:
     case CTM_OBJ_MUT_ARRAY: {
-      ctm_array_t* a = (ctm_array_t*)obj;
-      for (uint32_t i = 0; i < obj->size; i++) {
-        ctm_release(a->elems[i]);
+      if (obj->subkind == CTM_ARR_BOXED) {
+        ctm_array_t* a = (ctm_array_t*)obj;
+        for (uint32_t i = 0; i < obj->size; i++) {
+          ctm_release(a->elems[i]);
+        }
       }
       return;
     }

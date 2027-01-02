@@ -1217,8 +1217,8 @@ ctm_val_t ctm_op_mutSliceGet(ctm_val_t slice_val, ctm_val_t idx_val) {
   if (!ctm_fin_to_u64_checked(idx_val, &idx) || idx >= (uint64_t)ms->len) {
     ctm_trap("slice index is out of bounds");
   }
-  ctm_val_t elem = backing->elems[ms->offset + (uint32_t)idx];
-  ctm_inc(elem, 1);
+  uint32_t pos = ms->offset + (uint32_t)idx;
+  ctm_val_t elem = ctm_arr_load_boxed(backing, pos);
   ctm_val_t slots[2] = { elem, slice_val };
   return ctm_alloc_record(2, slots);
 }
@@ -1231,9 +1231,14 @@ ctm_val_t ctm_op_mutSliceSet(ctm_val_t slice_val, ctm_val_t idx_val, ctm_val_t n
     ctm_trap("slice index is out of bounds");
   }
   uint32_t pos = ms->offset + (uint32_t)idx;
-  ctm_val_t old = backing->elems[pos];
-  backing->elems[pos] = new_val;
-  ctm_dec(old);
+  if (backing->hdr.subkind == CTM_ARR_BOXED) {
+    ctm_val_t old = backing->elems[pos];
+    backing->elems[pos] = new_val;
+    ctm_dec(old);
+  } else {
+    ctm_arr_store_packed_val(backing, pos, new_val);
+    ctm_dec(new_val);
+  }
   return slice_val;
 }
 
@@ -1245,8 +1250,15 @@ ctm_val_t ctm_op_mutSliceSwap(ctm_val_t slice_val, ctm_val_t idx_val, ctm_val_t 
     ctm_trap("slice index is out of bounds");
   }
   uint32_t pos = ms->offset + (uint32_t)idx;
-  ctm_val_t old = backing->elems[pos];
-  backing->elems[pos] = new_val;
+  ctm_val_t old;
+  if (backing->hdr.subkind == CTM_ARR_BOXED) {
+    old = backing->elems[pos];
+    backing->elems[pos] = new_val;
+  } else {
+    old = ctm_arr_load_boxed(backing, pos);
+    ctm_arr_store_packed_val(backing, pos, new_val);
+    ctm_dec(new_val);
+  }
   ctm_val_t slots[2] = { old, slice_val };
   return ctm_alloc_record(2, slots);
 }

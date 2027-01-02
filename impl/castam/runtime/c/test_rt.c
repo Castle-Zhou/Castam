@@ -2629,6 +2629,348 @@ static void test_unboxed_scalar_and_simd(void) {
   assert(live_after == live_before);
 }
 
+static ctm_val_t par_split_packed_u8_left(const ctm_val_t* argv) {
+  ctm_val_t sl = argv[0];
+  uint64_t sum = 0ULL;
+  for (uint32_t i = 0; i < 17U; i++) {
+    ctm_val_t g = ctm_op_mutSliceGet(sl, ctm_make_small_fin(i));
+    uint8_t cur = ctm_unbox_u8(ctm_proj(g, 0));
+    sl = ctm_proj(g, 1);
+    ctm_inc(sl, 1);
+    ctm_dec(g);
+    uint8_t nv = (uint8_t)(cur + (uint8_t)i);
+    sl = ctm_op_mutSliceSet(sl, ctm_make_small_fin(i), ctm_box_u8(nv));
+    sum += (uint64_t)nv;
+  }
+  ctm_val_t slots[2] = { ctm_make_small_int((int64_t)sum), sl };
+  return ctm_alloc_record(2, slots);
+}
+
+static ctm_val_t par_split_packed_u8_right(const ctm_val_t* argv) {
+  ctm_val_t sl = argv[0];
+  uint64_t sum = 0ULL;
+  for (uint32_t i = 0; i < 15U; i++) {
+    ctm_val_t sw = ctm_op_mutSliceSwap(
+        sl, ctm_make_small_fin(i), ctm_box_u8((uint8_t)(200U + i)));
+    uint8_t old = ctm_unbox_u8(ctm_proj(sw, 0));
+    sl = ctm_proj(sw, 1);
+    ctm_inc(sl, 1);
+    ctm_dec(sw);
+    sum += (uint64_t)old;
+  }
+  ctm_val_t slots[2] = { ctm_make_small_int((int64_t)sum), sl };
+  return ctm_alloc_record(2, slots);
+}
+
+static ctm_val_t par_split_packed_u64_left(const ctm_val_t* argv) {
+  ctm_val_t sl = argv[0];
+  for (uint32_t i = 0; i < 8U; i++) {
+    uint64_t v = UINT64_C(0xF000000000000000) + (uint64_t)i;
+    sl = ctm_op_mutSliceSet(sl, ctm_make_small_fin(i), ctm_box_u64(v));
+  }
+  ctm_val_t slots[2] = { ctm_make_small_int(8), sl };
+  return ctm_alloc_record(2, slots);
+}
+
+static ctm_val_t par_split_packed_u64_right(const ctm_val_t* argv) {
+  ctm_val_t sl = argv[0];
+  uint64_t xor_old = 0ULL;
+  for (uint32_t i = 0; i < 8U; i++) {
+    uint64_t v = UINT64_C(0xE000000000000000) + (uint64_t)i;
+    ctm_val_t sw = ctm_op_mutSliceSwap(sl, ctm_make_small_fin(i), ctm_box_u64(v));
+    xor_old ^= ctm_unbox_u64(ctm_proj(sw, 0));
+    sl = ctm_proj(sw, 1);
+    ctm_inc(sl, 1);
+    ctm_dec(sw);
+  }
+  ctm_val_t slots[2] = { ctm_box_u64(xor_old), sl };
+  return ctm_alloc_record(2, slots);
+}
+
+static ctm_val_t packed_read_view_cb(const ctm_val_t* argv) {
+  ctm_val_t view = argv[0];
+  /* Exercise prefetchRead, typed readSliceAt, boxed readSliceAt, and vec16u8LoadRead. */
+  assert(ctm_op_prefetchRead(view, ctm_make_small_fin(0)) == CTM_UNIT);
+  assert(ctm_op_prefetchRead(view, ctm_make_small_fin(31)) == CTM_UNIT);
+  assert(ctm_readSliceAt_u_u8(view, ctm_make_small_fin(0)) == 10U);
+  assert(ctm_readSliceAt_u_u8(view, ctm_make_small_fin(17)) == 200U);
+  ctm_val_t bv = ctm_op_readSliceAt(view, ctm_make_small_fin(31));
+  assert(ctm_unbox_u8(bv) == 214U);
+  ctm_dec(bv);
+
+  /* Unaligned offset 3 load of 16 bytes via CTM_ARR_U8 memcpy fast path. */
+  ctm_val_t loaded = ctm_op_vec16u8LoadRead(view, ctm_make_small_nat(3));
+  assert(ctm_ctor_matches(loaded, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+  ctm_val_t vec = ctm_ctor_slot(loaded, 0);
+  ctm_v16u8_t uv = ctm_unbox_v16u8(vec);
+  /* Indices 3..16 hold 10 + i; index 17 holds 200; index 18 holds 201. */
+  assert(ctm_u_vec16u8LaneAt(uv, ctm_make_small_fin(0)) == 13U);
+  assert(ctm_u_vec16u8LaneAt(uv, ctm_make_small_fin(13)) == 26U);
+  assert(ctm_u_vec16u8LaneAt(uv, ctm_make_small_fin(14)) == 200U);
+  assert(ctm_u_vec16u8LaneAt(uv, ctm_make_small_fin(15)) == 201U);
+  ctm_dec(loaded);
+  ctm_dec(view);
+  return ctm_make_small_int(42);
+}
+
+static void test_packed_arrays_and_fusion(void) {
+  int64_t live_before = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+
+  /* 1. Exercise all 10 packed subkinds + zero-length packed array. */
+  ctm_val_t init_f64 = ctm_box_f64(-2.5);
+  ctm_val_t empty_f64 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(0), init_f64, CTM_ARR_F64);
+  assert(ctm_as_ptr(empty_f64)->subkind == CTM_ARR_F64);
+  assert(ctm_as_ptr(empty_f64)->size == 0U);
+  assert(ctm_op_mutArrayDispose(empty_f64) == CTM_UNIT);
+  ctm_dec(init_f64);
+
+  /* I8, I16, I32, I64, U16, U32, F32, F64 round-trips & COW & format. */
+  {
+    ctm_val_t a_i8 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(3), ctm_box_i8(-128), CTM_ARR_I8);
+    assert(ctm_as_ptr(a_i8)->subkind == CTM_ARR_I8);
+    a_i8 = ctm_mutArraySet_u_i8(a_i8, ctm_make_small_fin(1), 127);
+    ctm_arr_pair_i8_t p8 = ctm_mutArraySwap_pair_u_i8(a_i8, ctm_make_small_fin(2), -1);
+    assert(p8.elem == -128);
+    ctm_val_t f_i8 = ctm_op_mutArrayFreeze(p8.arr);
+    assert(ctm_as_ptr(f_i8)->subkind == CTM_ARR_I8);
+    assert(ctm_arrayAt_u_i8(f_i8, ctm_make_small_fin(0)) == -128);
+    assert(ctm_arrayAt_u_i8(f_i8, ctm_make_small_fin(1)) == 127);
+    assert(ctm_arrayAt_u_i8(f_i8, ctm_make_small_fin(2)) == -1);
+    ctm_val_t fmt = ctm_format_value(f_i8);
+    assert_str_eq(fmt, "[-128, 127, -1]");
+    ctm_dec(fmt);
+    ctm_dec(f_i8);
+  }
+  {
+    ctm_val_t a_i16 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(2), ctm_box_i16(INT16_MIN), CTM_ARR_I16);
+    a_i16 = ctm_mutArraySet_u_i16(a_i16, ctm_make_small_fin(1), INT16_MAX);
+    ctm_arr_pair_i16_t p16 = ctm_mutArrayGet_pair_i16(a_i16, ctm_make_small_fin(0));
+    assert(p16.elem == INT16_MIN);
+    ctm_val_t f_i16 = ctm_op_mutArrayFreeze(p16.arr);
+    assert(ctm_arrayAt_u_i16(f_i16, ctm_make_small_fin(1)) == INT16_MAX);
+    ctm_dec(f_i16);
+
+    ctm_val_t a_u16 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(2), ctm_box_u16(0U), CTM_ARR_U16);
+    a_u16 = ctm_mutArraySet_u_u16(a_u16, ctm_make_small_fin(1), UINT16_MAX);
+    ctm_arr_pair_u16_t pu16 = ctm_mutArrayGet_pair_u16(a_u16, ctm_make_small_fin(1));
+    assert(pu16.elem == UINT16_MAX);
+    assert(ctm_op_mutArrayDispose(pu16.arr) == CTM_UNIT);
+  }
+  {
+    ctm_val_t a_i32 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(2), ctm_box_i32(INT32_MIN), CTM_ARR_I32);
+    a_i32 = ctm_mutArraySet_b_i32(a_i32, ctm_make_small_fin(1), ctm_box_i32(INT32_MAX));
+    ctm_arr_pair_i32_t pi32 = ctm_mutArrayGet_pair_i32(a_i32, ctm_make_small_fin(1));
+    assert(pi32.elem == INT32_MAX);
+    assert(ctm_op_mutArrayDispose(pi32.arr) == CTM_UNIT);
+
+    ctm_val_t a_u32 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(2), ctm_box_u32(UINT32_MAX), CTM_ARR_U32);
+    ctm_arr_pair_u32_t pu32 = ctm_mutArraySwap_pair_b_u32(a_u32, ctm_make_small_fin(0), ctm_box_u32(77U));
+    assert(pu32.elem == UINT32_MAX);
+    ctm_arr_pair_u32_t pu32_2 = ctm_mutArrayGet_pair_u32(pu32.arr, ctm_make_small_fin(0));
+    assert(pu32_2.elem == 77U);
+    assert(ctm_op_mutArrayDispose(pu32_2.arr) == CTM_UNIT);
+  }
+  {
+    ctm_val_t init_i64 = ctm_box_i64(INT64_MIN);
+    ctm_val_t a_i64 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(3), init_i64, CTM_ARR_I64);
+    ctm_dec(init_i64);
+    a_i64 = ctm_mutArraySet_u_i64(a_i64, ctm_make_small_fin(1), INT64_MAX);
+    a_i64 = ctm_op_mutArraySet(a_i64, ctm_make_small_fin(2), ctm_box_i64(-999));
+    /* Test COW on shared packed array (mutArraySet + mutArraySwap + mutArrayFreeze). */
+    ctm_inc(a_i64, 1);
+    ctm_val_t a_i64_cow = ctm_op_mutArraySet(a_i64, ctm_make_small_fin(0), ctm_box_i64(12345));
+    assert(ctm_as_ptr(a_i64_cow)->subkind == CTM_ARR_I64);
+    assert(a_i64_cow != a_i64);
+    ctm_arr_pair_i64_t p_orig = ctm_mutArrayGet_pair_i64(a_i64, ctm_make_small_fin(0));
+    assert(p_orig.elem == INT64_MIN);
+    ctm_arr_pair_i64_t p_cow = ctm_mutArrayGet_pair_i64(a_i64_cow, ctm_make_small_fin(0));
+    assert(p_cow.elem == 12345);
+
+    /* Shared freeze allocates packed copy; unique freeze converts in place. */
+    ctm_inc(p_orig.arr, 1);
+    ctm_val_t frozen_shared = ctm_op_mutArrayFreeze(p_orig.arr);
+    assert(ctm_as_ptr(frozen_shared)->kind == CTM_OBJ_ARRAY);
+    assert(ctm_as_ptr(frozen_shared)->subkind == CTM_ARR_I64);
+    assert(ctm_arrayAt_u_i64(frozen_shared, ctm_make_small_fin(1)) == INT64_MAX);
+
+    /* arrayModify, arraySlice, arrayToVect, mutArrayThaw, prefetchArray, ctm_release. */
+    ctm_val_t modified = ctm_op_arrayModify(frozen_shared, ctm_make_small_fin(2), ctm_box_i64(555));
+    assert(ctm_as_ptr(modified)->subkind == CTM_ARR_I64);
+    assert(ctm_arrayAt_u_i64(modified, ctm_make_small_fin(2)) == 555);
+    assert(ctm_arrayAt_u_i64(frozen_shared, ctm_make_small_fin(2)) == -999);
+    assert(ctm_op_prefetchArray(modified, ctm_make_small_fin(2)) == CTM_UNIT);
+    ctm_release(modified);
+
+    ctm_val_t sliced_opt = ctm_op_arraySlice(
+        ctm_make_small_nat(3), modified, ctm_make_small_fin(1), ctm_make_small_nat(2));
+    assert(ctm_ctor_matches(sliced_opt, CTM_TAG_KIND_INT, 1, NULL, "Some", NULL));
+    ctm_val_t sliced = ctm_ctor_slot(sliced_opt, 0);
+    assert(ctm_as_ptr(sliced)->subkind == CTM_ARR_I64);
+    assert(ctm_as_ptr(sliced)->size == 2U);
+    assert(ctm_arrayAt_u_i64(sliced, ctm_make_small_fin(0)) == INT64_MAX);
+    assert(ctm_arrayAt_u_i64(sliced, ctm_make_small_fin(1)) == 555);
+
+    ctm_val_t vect = ctm_op_arrayToVect(sliced);
+    assert(ctm_unbox_i64(ctm_ctor_slot(vect, 0)) == INT64_MAX);
+    ctm_dec(vect);
+
+    ctm_val_t thawed = ctm_op_mutArrayThaw(sliced);
+    assert(ctm_as_ptr(thawed)->kind == CTM_OBJ_MUT_ARRAY);
+    assert(ctm_as_ptr(thawed)->subkind == CTM_ARR_I64);
+    ctm_arr_pair_val_t vp = ctm_mutArrayGet_pair(thawed, ctm_make_small_fin(1));
+    assert(ctm_unbox_i64(vp.elem) == 555);
+    ctm_dec(vp.elem);
+    assert(ctm_op_mutArrayDispose(vp.arr) == CTM_UNIT);
+
+    ctm_dec(sliced_opt);
+    ctm_dec(modified);
+    ctm_dec(frozen_shared);
+    assert(ctm_op_mutArrayDispose(p_orig.arr) == CTM_UNIT);
+    assert(ctm_op_mutArrayDispose(p_cow.arr) == CTM_UNIT);
+  }
+  {
+    /* Float32 & Float64 packed arrays + polymorphic boxed fallback on typed helpers. */
+    ctm_val_t init_f32 = ctm_box_f32(-0.0f);
+    ctm_val_t a_f32 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(2), init_f32, CTM_ARR_F32);
+    ctm_dec(init_f32);
+    a_f32 = ctm_mutArraySet_u_f32(a_f32, ctm_make_small_fin(1), 3.5f);
+    ctm_arr_pair_f32_t pf32 = ctm_mutArrayGet_pair_f32(a_f32, ctm_make_small_fin(0));
+    assert(pf32.elem == 0.0f && signbit(pf32.elem));
+    ctm_val_t f_f32 = ctm_op_mutArrayFreeze(pf32.arr);
+    assert(ctm_arrayAt_u_f32(f_f32, ctm_make_small_fin(1)) == 3.5f);
+    ctm_dec(f_f32);
+
+    /* Boxed array passed into typed packed helper (polymorphic fallback soundness + 0 leaks). */
+    ctm_val_t init_d = ctm_box_f64(1.25);
+    ctm_val_t boxed_f64 = ctm_op_mutArrayNew(ctm_make_small_nat(2), init_d);
+    ctm_dec(init_d);
+    assert(ctm_as_ptr(boxed_f64)->subkind == CTM_ARR_BOXED);
+    boxed_f64 = ctm_mutArraySet_u_f64(boxed_f64, ctm_make_small_fin(1), 9.75);
+    ctm_arr_pair_f64_t pd = ctm_mutArrayGet_pair_f64(boxed_f64, ctm_make_small_fin(1));
+    assert(pd.elem == 9.75);
+    ctm_arr_pair_f64_t pd2 = ctm_mutArraySwap_pair_u_f64(pd.arr, ctm_make_small_fin(0), -4.5);
+    assert(pd2.elem == 1.25);
+    ctm_val_t frozen_boxed = ctm_op_mutArrayFreeze(pd2.arr);
+    assert(ctm_arrayAt_u_f64(frozen_boxed, ctm_make_small_fin(0)) == -4.5);
+    ctm_dec(frozen_boxed);
+  }
+
+  /* 2. Cross-subkind copy_range (packed<->packed, boxed->packed, packed->boxed, COW). */
+  {
+    ctm_val_t p_u8 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(4), ctm_box_u8(1U), CTM_ARR_U8);
+    for (uint32_t i = 0; i < 4U; i++) {
+      p_u8 = ctm_mutArraySet_u_u8(p_u8, ctm_make_small_fin(i), (uint8_t)(10U + i));
+    }
+    ctm_val_t f_u8 = ctm_op_mutArrayFreeze(p_u8);
+
+    /* packed -> boxed (unique) */
+    ctm_val_t b_dst = ctm_op_mutArrayNew(ctm_make_small_nat(4), ctm_make_small_int(0));
+    ctm_val_t cp1 = ctm_op_mutArrayCopyFromArray(
+        b_dst, ctm_make_small_nat(1), f_u8, ctm_make_small_nat(1), ctm_make_small_nat(2));
+    assert(ctm_proj(cp1, 0) == CTM_TRUE);
+    b_dst = ctm_proj(cp1, 1);
+    ctm_inc(b_dst, 1);
+    ctm_dec(cp1);
+    ctm_val_t f_boxed = ctm_op_mutArrayFreeze(b_dst);
+    assert(ctm_small_int_val(ctm_op_arrayAt(f_boxed, ctm_make_small_fin(0))) == 0);
+    assert(ctm_small_int_val(ctm_op_arrayAt(f_boxed, ctm_make_small_fin(1))) == 11);
+    assert(ctm_small_int_val(ctm_op_arrayAt(f_boxed, ctm_make_small_fin(2))) == 12);
+    assert(ctm_small_int_val(ctm_op_arrayAt(f_boxed, ctm_make_small_fin(3))) == 0);
+
+    /* boxed -> packed (both unique and shared COW) */
+    ctm_val_t p_dst = ctm_op_mutArrayNew_packed(ctm_make_small_nat(4), ctm_box_u8(99U), CTM_ARR_U8);
+    ctm_inc(p_dst, 1);
+    ctm_val_t cp2 = ctm_op_mutArrayCopyFromArray(
+        p_dst, ctm_make_small_nat(0), f_boxed, ctm_make_small_nat(1), ctm_make_small_nat(2));
+    assert(ctm_proj(cp2, 0) == CTM_TRUE);
+    ctm_val_t p_cow = ctm_proj(cp2, 1);
+    ctm_inc(p_cow, 1);
+    ctm_dec(cp2);
+    assert(ctm_as_ptr(p_cow)->subkind == CTM_ARR_U8);
+    ctm_arr_pair_u8_t g0 = ctm_mutArrayGet_pair_u8(p_cow, ctm_make_small_fin(0));
+    ctm_arr_pair_u8_t g1 = ctm_mutArrayGet_pair_u8(g0.arr, ctm_make_small_fin(1));
+    ctm_arr_pair_u8_t g2 = ctm_mutArrayGet_pair_u8(g1.arr, ctm_make_small_fin(2));
+    assert(g0.elem == 11U && g1.elem == 12U && g2.elem == 99U);
+
+    /* packed -> same packed (unique) */
+    ctm_val_t cp3 = ctm_op_mutArrayCopyFromArray(
+        g2.arr, ctm_make_small_nat(2), f_u8, ctm_make_small_nat(2), ctm_make_small_nat(2));
+    assert(ctm_proj(cp3, 0) == CTM_TRUE);
+    ctm_val_t p_done = ctm_proj(cp3, 1);
+    ctm_inc(p_done, 1);
+    ctm_dec(cp3);
+    ctm_arr_pair_u8_t g3 = ctm_mutArrayGet_pair_u8(p_done, ctm_make_small_fin(3));
+    assert(g3.elem == 13U);
+
+    assert(ctm_op_mutArrayDispose(g3.arr) == CTM_UNIT);
+    assert(ctm_op_mutArrayDispose(p_dst) == CTM_UNIT);
+    ctm_dec(f_boxed);
+    ctm_dec(f_u8);
+  }
+
+  /* 3. Packed U8 vec16u8FromArray + parSplit (odd byte boundary 17/15) + ReadView + vec16u8LoadRead. */
+  {
+    ctm_val_t arr16 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(16), ctm_box_u8(0U), CTM_ARR_U8);
+    for (uint32_t i = 0; i < 16U; i++) {
+      arr16 = ctm_mutArraySet_u_u8(arr16, ctm_make_small_fin(i), (uint8_t)(i * 3U + 1U));
+    }
+    ctm_val_t f16 = ctm_op_mutArrayFreeze(arr16);
+    ctm_v16u8_t uv = ctm_u_vec16u8FromArray(f16);
+    assert(ctm_u_vec16u8LaneAt(uv, ctm_make_small_fin(0)) == 1U);
+    assert(ctm_u_vec16u8LaneAt(uv, ctm_make_small_fin(15)) == 46U);
+    ctm_val_t bv = ctm_op_vec16u8FromArray(f16);
+    assert(ctm_u_mask16All(ctm_u_vec16u8CmpEq(uv, ctm_unbox_v16u8(bv))));
+    ctm_dec(bv);
+    ctm_dec(f16);
+
+    /* parSplit on packed U8 array split at odd offset 17 (tests TSan byte-disjoint writes!). */
+    ctm_val_t arr32 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(32), ctm_box_u8(10U), CTM_ARR_U8);
+    ctm_val_t lfn = ctm_alloc_closure(par_split_packed_u8_left, 1, 0, NULL);
+    ctm_val_t rfn = ctm_alloc_closure(par_split_packed_u8_right, 1, 0, NULL);
+    ctm_val_t sp = ctm_op_parSplit(
+        ctm_make_small_nat(17), ctm_make_small_nat(15), arr32, lfn, rfn, CTM_IO);
+    assert(ctm_small_int_val(ctm_proj(sp, 1)) == 17 * 10 + (16 * 17) / 2);
+    assert(ctm_small_int_val(ctm_proj(sp, 2)) == 15 * 10);
+    ctm_val_t arr32_back = ctm_proj(sp, 0);
+    ctm_inc(arr32_back, 1);
+    ctm_dec(sp);
+    assert((atomic_load_explicit(&ctm_as_ptr(arr32_back)->rc_flags, memory_order_relaxed) & CTM_FLAG_SHARED) == 0ULL);
+
+    ctm_val_t rv_fn = ctm_alloc_closure(packed_read_view_cb, 1, 0, NULL);
+    ctm_val_t rv_rec = ctm_op_mutArrayWithReadView(arr32_back, rv_fn);
+    assert(ctm_small_int_val(ctm_proj(rv_rec, 0)) == 42);
+    ctm_val_t arr32_final = ctm_proj(rv_rec, 1);
+    ctm_inc(arr32_final, 1);
+    ctm_dec(rv_rec);
+    assert(ctm_op_mutArrayDispose(arr32_final) == CTM_UNIT);
+  }
+
+  /* 4. parSplit on packed U64 array (values >= 2^62 exercising bigint box/unbox under TSan). */
+  {
+    ctm_val_t init_u64 = ctm_box_u64(UINT64_C(0xA5A5A5A5A5A5A5A5));
+    ctm_val_t arr16 = ctm_op_mutArrayNew_packed(ctm_make_small_nat(16), init_u64, CTM_ARR_U64);
+    ctm_dec(init_u64);
+    ctm_val_t lfn = ctm_alloc_closure(par_split_packed_u64_left, 1, 0, NULL);
+    ctm_val_t rfn = ctm_alloc_closure(par_split_packed_u64_right, 1, 0, NULL);
+    ctm_val_t sp = ctm_op_parSplit(
+        ctm_make_small_nat(8), ctm_make_small_nat(8), arr16, lfn, rfn, CTM_IO);
+    assert(ctm_small_int_val(ctm_proj(sp, 1)) == 8);
+    assert(ctm_unbox_u64(ctm_proj(sp, 2)) == 0ULL);
+    ctm_val_t arr16_back = ctm_proj(sp, 0);
+    ctm_inc(arr16_back, 1);
+    ctm_dec(sp);
+    ctm_val_t f16 = ctm_op_mutArrayFreeze(arr16_back);
+    assert(ctm_arrayAt_u_u64(f16, ctm_make_small_fin(0)) == UINT64_C(0xF000000000000000));
+    assert(ctm_arrayAt_u_u64(f16, ctm_make_small_fin(7)) == UINT64_C(0xF000000000000007));
+    assert(ctm_arrayAt_u_u64(f16, ctm_make_small_fin(8)) == UINT64_C(0xE000000000000000));
+    assert(ctm_arrayAt_u_u64(f16, ctm_make_small_fin(15)) == UINT64_C(0xE000000000000007));
+    ctm_dec(f16);
+  }
+
+  int64_t live_after = atomic_load_explicit(&ctm_live_objects, memory_order_relaxed);
+  assert(live_after == live_before);
+}
+
 int main(void) {
   test_tagging();
   test_bigint_and_nat();
@@ -2643,6 +2985,7 @@ int main(void) {
   test_mut_arrays();
   test_simd();
   test_unboxed_scalar_and_simd();
+  test_packed_arrays_and_fusion();
   test_io_and_release();
   test_inline_hot_path_parity();
   test_concurrency_and_mt_core();

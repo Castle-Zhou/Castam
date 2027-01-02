@@ -7,7 +7,7 @@
   MultHint,
   ReprHint
 } = import("erased/ast")
-@{ CirAtom, CirLit, CirType, Mult, VarId } = import("cir/ast")
+@{ CirAtom, CirLit, CirType, Mult, ScalarKind, VarId } = import("cir/ast")
 @{
   CirRcProgram,
   RcBlock,
@@ -335,6 +335,77 @@ tests: List(Test) = [
                 expectEq(
                   formatProgramReport(prog, "layout,bogus"),
                   Err("unknown report kind: bogus")
+                )
+              ])
+          )
+        ]
+      ),
+      suite(
+        "unboxed struct, RBox, and packed array reporting",
+        [
+          test(
+            "excludes TyUnboxedStruct RMakeRecord, counts heap-allocating RBox, and reports packed arrays",
+            () =>
+              let mkTypedParam = (id: VarId, name: String, ty: CirType) => {
+                id = id,
+                name = Some(name),
+                ty = ty,
+                mult = Unrestricted,
+                ownership = Owned
+              } in
+              let fn1: RcFn = {
+                id = "m:packed",
+                name = Some("packed"),
+                params = [
+                  mkTypedParam(0, "arr", TyMutArray(Some(TyScalar(SUInt8)))),
+                  mkTypedParam(1, "sl", TyReadSlice(Some(TyScalar(SFloat32))))
+                ],
+                retType = TyArray(Some(TyScalar(SUInt64))),
+                body = RLet(
+                  mkTypedParam(2, "st", TyUnboxedStruct("m:Pt")),
+                  RMakeRecord([ALit(LitInt(1)), ALit(LitInt(2))]),
+                  RLet(
+                    mkTypedParam(3, "b_imm", TyUnknown),
+                    RBox(TyBool, ALit(LitBool(True))),
+                    RLet(
+                      mkTypedParam(4, "b_f64", TyUnknown),
+                      RBox(TyScalar(SFloat64), ALit(LitFloatBits(0))),
+                      RLet(
+                        mkTypedParam(5, "b_st", TyUnknown),
+                        RBox(TyUnboxedStruct("m:Pt"), AVar(2)),
+                        RLet(
+                          mkTypedParam(6, "rec_boxed", TyRecord(None)),
+                          RMakeRecord([AVar(4)]),
+                          RReturn(AVar(6))
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              let prog = mkProg(
+                [
+                  RecordLayout(
+                    "m:Pt",
+                    [
+                      mkField(0, "x", MultDefault, ReprFloat64),
+                      mkField(1, "y", MultDefault, ReprFloat64)
+                    ]
+                  )
+                ],
+                [fn1]
+              ) in
+              expectAll([
+                expectEq(
+                  formatAllocReport(prog),
+                  "alloc m:packed: allocs=3 reuses=0 resets=0 incs=0 decs=0 calls=0 tail_calls=0 loops=0"
+                ),
+                expectEq(
+                  formatLayoutReport(prog),
+                  "layout m:Pt: unboxed size=16 align=8 fields=2\n"
+                    + "layout packed Array(UInt64): subkind=u64 elem_size=8 align=8\n"
+                    + "layout packed MutArray(UInt8): subkind=u8 elem_size=1 align=1\n"
+                    + "layout packed ReadSlice(Float32): subkind=f32 elem_size=4 align=4"
                 )
               ])
           )

@@ -1791,6 +1791,22 @@ mutual {
             lowerIndirectGlobalApp(info, id, args, env, cont, fnSt, modSt)
       }
 
+  unwrapZeroArgOracleHead: (ProgInfo, ErasedTerm) -> Maybe(String)
+  unwrapZeroArgOracleHead <- (info, term) =>
+    let @MkProgInfo(_, globalConstIds, _, oracleArities, _, _) = info in
+    match (term) {
+      @EGlobal(id) =>
+        if Sets.member(globalConstIds, id) then
+          None
+        else
+          match (Maps.lookup(oracleArities, id)) {
+            @Some(arity) => if arity > 0 then Some(id) else None,
+            @None => None
+          },
+      @EApp(inner, @[]) => unwrapZeroArgOracleHead(info, inner),
+      _ => None
+    }
+
   lowerApp: (
     ProgInfo,
     ErasedTerm,
@@ -1867,6 +1883,38 @@ mutual {
           @UncapturedBinding => Err(UnboundVar(ownerOf(fnSt), idx))
         },
       @EGlobal(id) => lowerGlobalApp(info, id, args, env, cont, fnSt, modSt),
+      @EApp(inner, @[]) =>
+        match (unwrapZeroArgOracleHead(info, inner)) {
+          @Some(oracleId) =>
+            lowerGlobalApp(info, oracleId, args, env, cont, fnSt, modSt),
+          @None =>
+            lowerTerm(
+              info,
+              fnTerm,
+              env,
+              KBind(
+                (calleeAtom, fnSt1, modSt1) =>
+                  lowerTerms(
+                    info,
+                    args,
+                    env,
+                    [],
+                    (argAtoms, fnSt2, modSt2) =>
+                      emitIndirectCall(
+                        calleeAtom,
+                        argAtoms,
+                        cont,
+                        fnSt2,
+                        modSt2
+                      ),
+                    fnSt1,
+                    modSt1
+                  )
+              ),
+              fnSt,
+              modSt
+            )
+        },
       _ =>
         lowerTerm(
           info,

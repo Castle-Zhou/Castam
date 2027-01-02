@@ -133,8 +133,18 @@ ctm_val_t ctm_op_vec16u8FromArray(ctm_val_t arr_val) {
   }
   const ctm_array_t* arr = (const ctm_array_t*)obj;
   ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_16U8);
-  for (uint32_t i = 0; i < 16U; i++) {
-    out->u.u8[i] = (uint8_t)(ctm_int_to_u64_mod(arr->elems[i]) & 0xFFU);
+  if (obj->subkind == CTM_ARR_U8) {
+    memcpy(out->u.u8, ctm_arr_raw_cdata(arr), 16U);
+  } else if (obj->subkind == CTM_ARR_BOXED) {
+    for (uint32_t i = 0; i < 16U; i++) {
+      out->u.u8[i] = (uint8_t)(ctm_int_to_u64_mod(arr->elems[i]) & 0xFFU);
+    }
+  } else {
+    for (uint32_t i = 0; i < 16U; i++) {
+      ctm_val_t e = ctm_arr_load_boxed(arr, i);
+      out->u.u8[i] = ctm_unbox_u8(e);
+      ctm_dec(e);
+    }
   }
   return ctm_from_ptr(out);
 }
@@ -165,8 +175,18 @@ ctm_val_t ctm_op_vec16u8LoadRead(ctm_val_t slice_val, ctm_val_t offset_val) {
     return ctm_make_none();
   }
   ctm_simd_t* out = ctm_alloc_simd(CTM_SIMD_16U8);
-  for (uint32_t i = 0; i < 16U; i++) {
-    out->u.u8[i] = (uint8_t)(ctm_int_to_u64_mod(backing->elems[off + i]) & 0xFFU);
+  if (bobj->subkind == CTM_ARR_U8) {
+    memcpy(out->u.u8, ctm_arr_raw_cdata(backing) + (size_t)off, 16U);
+  } else if (bobj->subkind == CTM_ARR_BOXED) {
+    for (uint32_t i = 0; i < 16U; i++) {
+      out->u.u8[i] = (uint8_t)(ctm_int_to_u64_mod(backing->elems[off + i]) & 0xFFU);
+    }
+  } else {
+    for (uint32_t i = 0; i < 16U; i++) {
+      ctm_val_t e = ctm_arr_load_boxed(backing, (uint32_t)off + i);
+      out->u.u8[i] = ctm_unbox_u8(e);
+      ctm_dec(e);
+    }
   }
   return ctm_make_some(ctm_from_ptr(out));
 }
@@ -1024,8 +1044,18 @@ ctm_v16u8_t ctm_u_vec16u8FromArray(ctm_val_t arr_val) {
   }
   const ctm_array_t* arr = (const ctm_array_t*)obj;
   uint8_t buf[16];
-  for (uint32_t i = 0; i < 16U; i++) {
-    buf[i] = ctm_unbox_u8(arr->elems[i]);
+  if (obj->subkind == CTM_ARR_U8) {
+    memcpy(buf, ctm_arr_raw_cdata(arr), 16U);
+  } else if (obj->subkind == CTM_ARR_BOXED) {
+    for (uint32_t i = 0; i < 16U; i++) {
+      buf[i] = ctm_unbox_u8(arr->elems[i]);
+    }
+  } else {
+    for (uint32_t i = 0; i < 16U; i++) {
+      ctm_val_t e = ctm_arr_load_boxed(arr, i);
+      buf[i] = ctm_unbox_u8(e);
+      ctm_dec(e);
+    }
   }
   ctm_v16u8_t out;
   memcpy(&out, buf, 16);

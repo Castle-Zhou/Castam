@@ -1225,6 +1225,35 @@ tests: List(Test) = [
                   cir => expectEq(isOracleStubFn(cir, "std:plus", 1), False)
                 )
               ])
+          ),
+          test(
+            "unwraps zero-arg erased implicit applications on positive-arity oracles directly to EOracleCall",
+            () =>
+              let oracles = "(:oracle \"std:mutArrayGet\" 2 nil)" in
+              let defs = "(:def \"getElem\" (:mult :default) (:sig-hint (:params (:param \"a\" :affine :mut-array) (:param \"i\" :default :fin)) (:result :unknown)) (:lam \"getElem\" (\"a\" \"i\") nil nil (:app (:app (:global \"std:mutArrayGet\") ()) ((:var 1) (:var 0)))))" in
+              let src = wrapProg("\"getElem\"", "nil", oracles, defs) in
+              expectLowerOk(
+                src,
+                cir =>
+                  let @Some(f) = findFn(cir.fns, "getElem")
+                    else expectEq("missing", "getElem") in
+                  let hasDirectOracle = blockAny(
+                    f.body,
+                    b =>
+                      match (b) {
+                        @BLet(_, @EOracleCall("std:mutArrayGet", @[_, _]), _) =>
+                          True,
+                        _ => False
+                      }
+                  ) in
+                  let noStub = match (
+                    findFn(cir.fns, "$oracle$std:mutArrayGet")
+                  ) {
+                    @None => True,
+                    @Some(_) => False
+                  } in
+                  expectAll([expectTrue(hasDirectOracle), expectTrue(noStub)])
+              )
           )
         ]
       )

@@ -875,6 +875,46 @@ scalarKindZeroInit =
   <| @SFloat32 => "0.0f"
   <| @SFloat64 => "0.0"
 
+scalarKindToArrSubkind: ScalarKind -> String
+scalarKindToArrSubkind =
+  @SUInt8 => "CTM_ARR_U8"
+  <| @SInt8 => "CTM_ARR_I8"
+  <| @SUInt16 => "CTM_ARR_U16"
+  <| @SInt16 => "CTM_ARR_I16"
+  <| @SUInt32 => "CTM_ARR_U32"
+  <| @SInt32 => "CTM_ARR_I32"
+  <| @SUInt64 => "CTM_ARR_U64"
+  <| @SInt64 => "CTM_ARR_I64"
+  <| @SFloat32 => "CTM_ARR_F32"
+  <| @SFloat64 => "CTM_ARR_F64"
+
+scalarKindToPackedTag: ScalarKind -> String
+scalarKindToPackedTag =
+  @SUInt8 => "u8"
+  <| @SInt8 => "i8"
+  <| @SUInt16 => "u16"
+  <| @SInt16 => "i16"
+  <| @SUInt32 => "u32"
+  <| @SInt32 => "i32"
+  <| @SUInt64 => "u64"
+  <| @SInt64 => "i64"
+  <| @SFloat32 => "f32"
+  <| @SFloat64 => "f64"
+
+mutArrayPackedScalar: CirType -> Maybe(ScalarKind)
+mutArrayPackedScalar = @TyMutArray(@Some(@TyScalar(k))) => Some(k) <| _ => None
+
+arrayPackedScalar: CirType -> Maybe(ScalarKind)
+arrayPackedScalar = @TyArray(@Some(@TyScalar(k))) => Some(k) <| _ => None
+
+readSlicePackedScalar: CirType -> Maybe(ScalarKind)
+readSlicePackedScalar =
+  @TyReadSlice(@Some(@TyScalar(k))) => Some(k)
+  <| _ => None
+
+eqScalarKind: (ScalarKind, ScalarKind) -> Bool
+eqScalarKind = (a, b) => eqCirType(TyScalar(a), TyScalar(b))
+
 simdKindToCType: SimdKind -> String
 simdKindToCType =
   @Simd16u8 => "ctm_v16u8_t"
@@ -1396,7 +1436,24 @@ classifyCaseReachability = (alts, default) =>
   else
     { usesScrut = True, alts = alts, default = default }
 
-// Per-function join-point reachability and local variable analysis
+// Per-function join-point reachability, local variable, and packed/pair fusion analysis
+
+FusedPairKind = choice { FusedValPair, FusedScalarPair(ScalarKind) }
+
+FnFusionInfo = {
+  pairVars: Maps.Map(VarId, FusedPairKind),
+  scalarProjVars: Maps.Map(VarId, ScalarKind),
+  scalarAtVars: Maps.Map(VarId, ScalarKind),
+  boxArgVars: Maps.Map(VarId, ScalarKind)
+}
+
+emptyFnFusionInfo: FnFusionInfo
+emptyFnFusionInfo = {
+  pairVars = Maps.empty(),
+  scalarProjVars = Maps.empty(),
+  scalarAtVars = Maps.empty(),
+  boxArgVars = Maps.empty()
+}
 
 JpTable = {
   bodies: Maps.Map(JpId, RcBlock),
@@ -1407,7 +1464,8 @@ FnAnalysis = {
   usedJps: Sets.Set(JpId),
   jpParams: Maps.Map(JpId, List(RcParam)),
   varTypes: Maps.Map(VarId, CirType),
-  localVars: List(VarId)
+  localVars: List(VarId),
+  fusion: FnFusionInfo
 }
 
 mutual {
@@ -1567,8 +1625,609 @@ mutual {
     }
 }
 
-analyzeFn: RcFn -> FnAnalysis
-analyzeFn = fn =>
+PairCand = { isSwap: Bool, arrScalar: Maybe(ScalarKind) }
+
+BoxCand = { kind: ScalarKind }
+
+BoxUseSite = choice {
+  BoxUseSet(ScalarKind),
+  BoxUseSwap(pairVar: VarId, kind: ScalarKind)
+}
+
+FusionScanAcc = {
+  defCounts: Maps.Map(VarId, Int),
+  pairCands: Maps.Map(VarId, PairCand),
+  atCands: Maps.Map(VarId, ScalarKind),
+  boxCands: Maps.Map(VarId, BoxCand),
+  proj0ByPair: Maps.Map(VarId, List(VarId)),
+  badPairVars: Sets.Set(VarId),
+  badScalarProjVars: Sets.Set(VarId),
+  badAtVars: Sets.Set(VarId),
+  unboxKinds: Maps.Map(VarId, Maybe(ScalarKind)),
+  boxUseCount: Maps.Map(VarId, Int),
+  boxUseSite: Maps.Map(VarId, BoxUseSite),
+  badBoxVars: Sets.Set(VarId)
+}
+
+emptyFusionScanAcc: FusionScanAcc
+emptyFusionScanAcc = {
+  defCounts = Maps.empty(),
+  pairCands = Maps.empty(),
+  atCands = Maps.empty(),
+  boxCands = Maps.empty(),
+  proj0ByPair = Maps.empty(),
+  badPairVars = Sets.empty(),
+  badScalarProjVars = Sets.empty(),
+  badAtVars = Sets.empty(),
+  unboxKinds = Maps.empty(),
+  boxUseCount = Maps.empty(),
+  boxUseSite = Maps.empty(),
+  badBoxVars = Sets.empty()
+}
+
+bumpCount: (Maps.Map(VarId, Int), VarId) -> Maps.Map(VarId, Int)
+bumpCount = (m, id) =>
+  let cur = match (Maps.lookup(m, id)) {
+    @Some(n) => n,
+    @None => 0
+  } in
+  Maps.insert(m, id, cur + 1)
+
+bumpParamDefs: (List(RcParam), Maps.Map(VarId, Int)) -> Maps.Map(VarId, Int)
+bumpParamDefs <- (params, m) =>
+  match (params) {
+    @[] => m,
+    @[p, ...rest] => bumpParamDefs(rest, bumpCount(m, p.id))
+  }
+
+markAllBadVar: (FusionScanAcc, VarId) -> FusionScanAcc
+markAllBadVar = (acc, id) => {
+  ...acc,
+  badPairVars = Sets.insert(acc.badPairVars, id),
+  badScalarProjVars = Sets.insert(acc.badScalarProjVars, id),
+  badAtVars = Sets.insert(acc.badAtVars, id),
+  badBoxVars = Sets.insert(acc.badBoxVars, id)
+}
+
+markAllBadAtom: (FusionScanAcc, CirAtom) -> FusionScanAcc
+markAllBadAtom = (acc, atom) =>
+  match (atom) {
+    @AVar(id) => markAllBadVar(acc, id),
+    @ALit(_) => acc
+  }
+
+markAllBadAtoms: (FusionScanAcc, List(CirAtom)) -> FusionScanAcc
+markAllBadAtoms <- (acc, atoms) =>
+  match (atoms) {
+    @[] => acc,
+    @[a, ...rest] => markAllBadAtoms(markAllBadAtom(acc, a), rest)
+  }
+
+recordUnboxUse: (FusionScanAcc, VarId, CirType) -> FusionScanAcc
+recordUnboxUse = (acc, id, ty) =>
+  let baseAcc: FusionScanAcc = {
+    ...acc,
+    badPairVars = Sets.insert(acc.badPairVars, id),
+    badBoxVars = Sets.insert(acc.badBoxVars, id)
+  } in
+  match (ty) {
+    @TyScalar(k) =>
+      match (Maps.lookup(baseAcc.unboxKinds, id)) {
+        @None => {
+          ...baseAcc,
+          unboxKinds = Maps.insert(baseAcc.unboxKinds, id, Some(k))
+        },
+        @Some(@Some(prevK)) =>
+          if eqScalarKind(prevK, k) then
+            baseAcc
+          else
+            {
+              ...baseAcc,
+              unboxKinds = Maps.insert(baseAcc.unboxKinds, id, None),
+              badScalarProjVars = Sets.insert(baseAcc.badScalarProjVars, id),
+              badAtVars = Sets.insert(baseAcc.badAtVars, id)
+            },
+        @Some(@None) => {
+          ...baseAcc,
+          badScalarProjVars = Sets.insert(baseAcc.badScalarProjVars, id),
+          badAtVars = Sets.insert(baseAcc.badAtVars, id)
+        }
+      },
+    _ => {
+      ...baseAcc,
+      unboxKinds = Maps.insert(baseAcc.unboxKinds, id, None),
+      badScalarProjVars = Sets.insert(baseAcc.badScalarProjVars, id),
+      badAtVars = Sets.insert(baseAcc.badAtVars, id)
+    }
+  }
+
+recordBoxArgUse: (FusionScanAcc, CirAtom, BoxUseSite) -> FusionScanAcc
+recordBoxArgUse = (acc, atom, site) =>
+  match (atom) {
+    @ALit(_) => acc,
+    @AVar(id) =>
+      let prevCount = match (Maps.lookup(acc.boxUseCount, id)) {
+        @Some(n) => n,
+        @None => 0
+      } in
+      let nextCount = prevCount + 1 in
+      {
+        ...acc,
+        badPairVars = Sets.insert(acc.badPairVars, id),
+        badScalarProjVars = Sets.insert(acc.badScalarProjVars, id),
+        badAtVars = Sets.insert(acc.badAtVars, id),
+        boxUseCount = Maps.insert(acc.boxUseCount, id, nextCount),
+        boxUseSite = Maps.insert(acc.boxUseSite, id, site),
+        badBoxVars = if nextCount > 1 then
+          Sets.insert(acc.badBoxVars, id)
+        else
+          acc.badBoxVars
+      }
+  }
+
+addProj0ForPair: (Maps.Map(VarId, List(VarId)), VarId, VarId) ->
+  Maps.Map(VarId, List(VarId))
+addProj0ForPair = (m, pairId, projVarId) =>
+  let prev = match (Maps.lookup(m, pairId)) {
+    @Some(xs) => xs,
+    @None => []
+  } in
+  Maps.insert(m, pairId, [projVarId, ...prev])
+
+scanFusionExpr: (
+  UnboxedStructRegistry,
+  Maps.Map(VarId, CirType),
+  RcParam,
+  RcExpr,
+  FusionScanAcc
+) -> FusionScanAcc
+scanFusionExpr = (structs, varTypes, param, expr, acc0) =>
+  let acc: FusionScanAcc = {
+    ...acc0,
+    defCounts = bumpCount(acc0.defCounts, param.id)
+  } in
+  let targetBoxed = !isKnownUnboxed(structs, param.ty) in
+  match (expr) {
+    @RAtom(a) => markAllBadAtom(acc, a),
+    @RMakeCtor(_, _, _, args) => markAllBadAtoms(acc, args),
+    @RMakeRecord(args) => markAllBadAtoms(acc, args),
+    @RMakeClosure(_, env) => markAllBadAtoms(acc, env),
+    @RCallDirect(_, args) => markAllBadAtoms(acc, args),
+    @RCallIndirect(callee, args) =>
+      markAllBadAtoms(markAllBadAtom(acc, callee), args),
+    @RForeignCall(_, args) => markAllBadAtoms(acc, args),
+    @RGlobalGet(_) => acc,
+    @RReset(id, _) => markAllBadVar(acc, id),
+    @RReuse(slot, _, _, _, args) =>
+      markAllBadAtoms(markAllBadVar(acc, slot), args),
+    @RResetRecord(id, _) => markAllBadVar(acc, id),
+    @RReuseRecord(slot, args) =>
+      markAllBadAtoms(markAllBadVar(acc, slot), args),
+    @RProj(obj, slot, _) =>
+      match (obj) {
+        @AVar(objId) =>
+          if slot == 0 then
+            let base: FusionScanAcc = {
+              ...acc,
+              badScalarProjVars = Sets.insert(acc.badScalarProjVars, objId),
+              badAtVars = Sets.insert(acc.badAtVars, objId),
+              badBoxVars = Sets.insert(acc.badBoxVars, objId)
+            } in
+            {
+              ...base,
+              proj0ByPair = addProj0ForPair(base.proj0ByPair, objId, param.id)
+            }
+          else if slot == 1 then
+            {
+              ...acc,
+              badScalarProjVars = Sets.insert(acc.badScalarProjVars, objId),
+              badAtVars = Sets.insert(acc.badAtVars, objId),
+              badBoxVars = Sets.insert(acc.badBoxVars, objId)
+            }
+          else
+            markAllBadVar(acc, objId),
+        @ALit(_) => acc
+      },
+    @RBox(ty, atom) =>
+      let acc1 = markAllBadAtom(acc, atom) in
+      match (ty) {
+        @TyScalar(k) =>
+          if targetBoxed then
+            {
+              ...acc1,
+              boxCands = Maps.insert(acc1.boxCands, param.id, { kind = k })
+            }
+          else
+            acc1,
+        _ => acc1
+      },
+    @RUnbox(ty, atom) =>
+      match (atom) {
+        @AVar(id) => recordUnboxUse(acc, id, ty),
+        @ALit(_) => acc
+      },
+    @ROracleCall(oracleId, args) =>
+      if oracleId == "std:mutArrayGet" then
+        match (args) {
+          @[a0, a1] =>
+            let acc1 = markAllBadAtom(markAllBadAtom(acc, a0), a1) in
+            if targetBoxed then
+              let elemOpt = mutArrayPackedScalar(atomTypeOf(varTypes, a0)) in
+              {
+                ...acc1,
+                pairCands = Maps.insert(
+                  acc1.pairCands,
+                  param.id,
+                  { isSwap = False, arrScalar = elemOpt }
+                )
+              }
+            else
+              acc1,
+          _ => markAllBadAtoms(acc, args)
+        }
+      else if oracleId == "std:mutArraySwap" then
+        match (args) {
+          @[a0, a1, a2] =>
+            let elemOpt = mutArrayPackedScalar(atomTypeOf(varTypes, a0)) in
+            let acc1 = markAllBadAtom(markAllBadAtom(acc, a0), a1) in
+            let acc2: FusionScanAcc = match (elemOpt) {
+              @Some(k) =>
+                if targetBoxed then
+                  recordBoxArgUse(acc1, a2, BoxUseSwap(param.id, k))
+                else
+                  markAllBadAtom(acc1, a2),
+              @None => markAllBadAtom(acc1, a2)
+            } in
+            if targetBoxed then
+              {
+                ...acc2,
+                pairCands = Maps.insert(
+                  acc2.pairCands,
+                  param.id,
+                  { isSwap = True, arrScalar = elemOpt }
+                )
+              }
+            else
+              acc2,
+          _ => markAllBadAtoms(acc, args)
+        }
+      else if oracleId == "std:mutArraySet" then
+        match (args) {
+          @[a0, a1, a2] =>
+            let elemOpt = mutArrayPackedScalar(atomTypeOf(varTypes, a0)) in
+            let acc1 = markAllBadAtom(markAllBadAtom(acc, a0), a1) in
+            match (elemOpt) {
+              @Some(k) => recordBoxArgUse(acc1, a2, BoxUseSet(k)),
+              @None => markAllBadAtom(acc1, a2)
+            },
+          _ => markAllBadAtoms(acc, args)
+        }
+      else if oracleId == "std:readSliceAt" then
+        match (args) {
+          @[a0, a1] =>
+            let acc1 = markAllBadAtom(markAllBadAtom(acc, a0), a1) in
+            if targetBoxed then
+              match (readSlicePackedScalar(atomTypeOf(varTypes, a0))) {
+                @Some(k) => {
+                  ...acc1,
+                  atCands = Maps.insert(acc1.atCands, param.id, k)
+                },
+                @None => acc1
+              }
+            else
+              acc1,
+          _ => markAllBadAtoms(acc, args)
+        }
+      else if oracleId == "std:arrayAt" then
+        match (args) {
+          @[a0, a1] =>
+            let acc1 = markAllBadAtom(markAllBadAtom(acc, a0), a1) in
+            if targetBoxed then
+              match (arrayPackedScalar(atomTypeOf(varTypes, a0))) {
+                @Some(k) => {
+                  ...acc1,
+                  atCands = Maps.insert(acc1.atCands, param.id, k)
+                },
+                @None => acc1
+              }
+            else
+              acc1,
+          _ => markAllBadAtoms(acc, args)
+        }
+      else
+        markAllBadAtoms(acc, args)
+  }
+
+mutual {
+  scanFusionAlts: (
+    UnboxedStructRegistry,
+    Maps.Map(VarId, CirType),
+    Sets.Set(JpId),
+    List(RcAlt),
+    FusionScanAcc
+  ) -> FusionScanAcc
+  scanFusionAlts <- (structs, varTypes, usedJps, alts, acc) =>
+    match (alts) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let withBinders: FusionScanAcc = {
+          ...acc,
+          defCounts = bumpParamDefs(alt.binders, acc.defCounts)
+        } in
+        scanFusionAlts(
+          structs,
+          varTypes,
+          usedJps,
+          rest,
+          scanFusionBlock(structs, varTypes, usedJps, alt.body, withBinders)
+        )
+    }
+
+  scanFusionBlock: (
+    UnboxedStructRegistry,
+    Maps.Map(VarId, CirType),
+    Sets.Set(JpId),
+    RcBlock,
+    FusionScanAcc
+  ) -> FusionScanAcc
+  scanFusionBlock <- (structs, varTypes, usedJps, blk, acc) =>
+    match (blk) {
+      @RLet(param, expr, next) =>
+        scanFusionBlock(
+          structs,
+          varTypes,
+          usedJps,
+          next,
+          scanFusionExpr(structs, varTypes, param, expr, acc)
+        ),
+      @RInc(id, _, next) =>
+        scanFusionBlock(
+          structs,
+          varTypes,
+          usedJps,
+          next,
+          markAllBadVar(acc, id)
+        ),
+      @RDec(id, next) =>
+        let nextAcc: FusionScanAcc = {
+          ...acc,
+          badScalarProjVars = Sets.insert(acc.badScalarProjVars, id),
+          badBoxVars = Sets.insert(acc.badBoxVars, id)
+        } in
+        scanFusionBlock(structs, varTypes, usedJps, next, nextAcc),
+      @RMarkShared(id, next) | @RRelease(id, next) =>
+        scanFusionBlock(
+          structs,
+          varTypes,
+          usedJps,
+          next,
+          markAllBadVar(acc, id)
+        ),
+      @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let afterBody = if !isLoop && !Sets.member(usedJps, jpId) then
+          acc
+        else
+          let withJp: FusionScanAcc = {
+            ...acc,
+            defCounts = bumpParamDefs(params, acc.defCounts)
+          } in
+          scanFusionBlock(structs, varTypes, usedJps, jpBody, withJp) in
+        scanFusionBlock(structs, varTypes, usedJps, next, afterBody),
+      @RCase(scrut, alts, default) =>
+        let reach = classifyCaseReachability(alts, default) in
+        let withScrut = if reach.usesScrut then
+          markAllBadAtom(acc, scrut)
+        else
+          acc in
+        let afterAlts = scanFusionAlts(
+          structs,
+          varTypes,
+          usedJps,
+          reach.alts,
+          withScrut
+        ) in
+        match (reach.default) {
+          @Some(defBlk) =>
+            scanFusionBlock(structs, varTypes, usedJps, defBlk, afterAlts),
+          @None => afterAlts
+        },
+      @RJump(_, args) => markAllBadAtoms(acc, args),
+      @RTailCallDirect(_, args) => markAllBadAtoms(acc, args),
+      @RTailCallIndirect(callee, args) =>
+        markAllBadAtoms(markAllBadAtom(acc, callee), args),
+      @RReturn(atom) => markAllBadAtom(acc, atom)
+    }
+}
+
+isSingleDef: (Maps.Map(VarId, Int), VarId) -> Bool
+isSingleDef = (defCounts, id) => Maps.lookup(defCounts, id) == Some(1)
+
+allProj0ScalarSafe: (
+  UnboxedStructRegistry,
+  Maps.Map(VarId, CirType),
+  FusionScanAcc,
+  ScalarKind,
+  List(VarId)
+) -> Bool
+allProj0ScalarSafe <- (structs, varTypes, acc, k, projVars) =>
+  match (projVars) {
+    @[] => True,
+    @[pv, ...rest] =>
+      let pvTy = match (Maps.lookup(varTypes, pv)) {
+        @Some(t) => t,
+        @None => TyUnknown
+      } in
+      let unboxOk = match (Maps.lookup(acc.unboxKinds, pv)) {
+        @None => True,
+        @Some(@Some(uk)) => eqScalarKind(uk, k),
+        @Some(@None) => False
+      } in
+      isSingleDef(acc.defCounts, pv)
+        && !isKnownUnboxed(structs, pvTy)
+        && !Sets.member(acc.badScalarProjVars, pv)
+        && unboxOk
+        && allProj0ScalarSafe(structs, varTypes, acc, k, rest)
+  }
+
+insertScalarProjVars: (List(VarId), ScalarKind, Maps.Map(VarId, ScalarKind)) ->
+  Maps.Map(VarId, ScalarKind)
+insertScalarProjVars <- (vars, k, m) =>
+  match (vars) {
+    @[] => m,
+    @[v, ...rest] => insertScalarProjVars(rest, k, Maps.insert(m, v, k))
+  }
+
+finalizePairCands: (
+  UnboxedStructRegistry,
+  Maps.Map(VarId, CirType),
+  FusionScanAcc,
+  List(Pair(VarId, PairCand)),
+  Maps.Map(VarId, FusedPairKind),
+  Maps.Map(VarId, ScalarKind)
+) -> {
+  pairVars: Maps.Map(VarId, FusedPairKind),
+  scalarProjVars: Maps.Map(VarId, ScalarKind)
+}
+finalizePairCands <- (structs, varTypes, acc, entries, pairMap, projMap) =>
+  match (entries) {
+    @[] => { pairVars = pairMap, scalarProjVars = projMap },
+    @[entry, ...rest] =>
+      let pid = entry.first in
+      let cand = entry.second in
+      if !isSingleDef(acc.defCounts, pid)
+        || Sets.member(acc.badPairVars, pid) then
+        finalizePairCands(structs, varTypes, acc, rest, pairMap, projMap)
+      else
+        match (cand.arrScalar) {
+          @Some(k) =>
+            let p0s = match (Maps.lookup(acc.proj0ByPair, pid)) {
+              @Some(xs) => xs,
+              @None => []
+            } in
+            if allProj0ScalarSafe(structs, varTypes, acc, k, p0s) then
+              finalizePairCands(
+                structs,
+                varTypes,
+                acc,
+                rest,
+                Maps.insert(pairMap, pid, FusedScalarPair(k)),
+                insertScalarProjVars(p0s, k, projMap)
+              )
+            else
+              finalizePairCands(
+                structs,
+                varTypes,
+                acc,
+                rest,
+                Maps.insert(pairMap, pid, FusedValPair),
+                projMap
+              ),
+          @None =>
+            finalizePairCands(
+              structs,
+              varTypes,
+              acc,
+              rest,
+              Maps.insert(pairMap, pid, FusedValPair),
+              projMap
+            )
+        }
+  }
+
+finalizeAtCands: (
+  FusionScanAcc,
+  List(Pair(VarId, ScalarKind)),
+  Maps.Map(VarId, ScalarKind)
+) -> Maps.Map(VarId, ScalarKind)
+finalizeAtCands <- (acc, entries, out) =>
+  match (entries) {
+    @[] => out,
+    @[entry, ...rest] =>
+      let id = entry.first in
+      let k = entry.second in
+      let unboxOk = match (Maps.lookup(acc.unboxKinds, id)) {
+        @None => True,
+        @Some(@Some(uk)) => eqScalarKind(uk, k),
+        @Some(@None) => False
+      } in
+      let nextOut = if isSingleDef(acc.defCounts, id)
+        && !Sets.member(acc.badAtVars, id)
+        && unboxOk then
+        Maps.insert(out, id, k)
+      else
+        out in
+      finalizeAtCands(acc, rest, nextOut)
+  }
+
+finalizeBoxCands: (
+  FusionScanAcc,
+  Maps.Map(VarId, FusedPairKind),
+  List(Pair(VarId, BoxCand)),
+  Maps.Map(VarId, ScalarKind)
+) -> Maps.Map(VarId, ScalarKind)
+finalizeBoxCands <- (acc, pairVars, entries, out) =>
+  match (entries) {
+    @[] => out,
+    @[entry, ...rest] =>
+      let id = entry.first in
+      let k = entry.second.kind in
+      let ok = isSingleDef(acc.defCounts, id)
+        && !Sets.member(acc.badBoxVars, id)
+        && Maps.lookup(acc.boxUseCount, id) == Some(1)
+        && match (Maps.lookup(acc.boxUseSite, id)) {
+          @Some(@BoxUseSet(sk)) => eqScalarKind(sk, k),
+          @Some(@BoxUseSwap(pid, sk)) =>
+            eqScalarKind(sk, k)
+              && match (Maps.lookup(pairVars, pid)) {
+                @Some(@FusedScalarPair(pk)) => eqScalarKind(pk, k),
+                _ => False
+              },
+          @None => False
+        } in
+      let nextOut = if ok then Maps.insert(out, id, k) else out in
+      finalizeBoxCands(acc, pairVars, rest, nextOut)
+  }
+
+computeFnFusion: (
+  UnboxedStructRegistry,
+  RcFn,
+  Sets.Set(JpId),
+  Maps.Map(VarId, CirType)
+) -> FnFusionInfo
+computeFnFusion = (structs, fn, usedJps, varTypes) =>
+  let initAcc: FusionScanAcc = {
+    ...emptyFusionScanAcc,
+    defCounts = bumpParamDefs(fn.params, Maps.empty())
+  } in
+  let scanned = scanFusionBlock(structs, varTypes, usedJps, fn.body, initAcc) in
+  let pairs = finalizePairCands(
+    structs,
+    varTypes,
+    scanned,
+    Maps.toList(scanned.pairCands),
+    Maps.empty(),
+    Maps.empty()
+  ) in
+  let scalarAts = finalizeAtCands(
+    scanned,
+    Maps.toList(scanned.atCands),
+    Maps.empty()
+  ) in
+  let boxArgs = finalizeBoxCands(
+    scanned,
+    pairs.pairVars,
+    Maps.toList(scanned.boxCands),
+    Maps.empty()
+  ) in
+  {
+    pairVars = pairs.pairVars,
+    scalarProjVars = pairs.scalarProjVars,
+    scalarAtVars = scalarAts,
+    boxArgVars = boxArgs
+  }
+
+analyzeFn: (UnboxedStructRegistry, RcFn) -> FnAnalysis
+analyzeFn = (structs, fn) =>
   let initTbl: JpTable = { bodies = Maps.empty(), params = Maps.empty() } in
   let tbl = collectJpsInBlock(fn.body, initTbl) in
   let seeds = collectDirectJumps(fn.body, []) in
@@ -1580,11 +2239,13 @@ analyzeFn = fn =>
   let collected = collectVarsInBlock(fn.body, usedJps, initAcc) in
   let fnParamSet = insertParamVarIds(fn.params, Sets.empty()) in
   let locals = Sets.toList(Sets.difference(collected.vars, fnParamSet)) in
+  let fusion = computeFnFusion(structs, fn, usedJps, collected.types) in
   {
     usedJps = usedJps,
     jpParams = tbl.params,
     varTypes = collected.types,
-    localVars = locals
+    localVars = locals,
+    fusion = fusion
   }
 
 // Whole-program scan for literal pool and reference tracking
@@ -1835,12 +2496,13 @@ mutual {
 FnAnalyzed = { fn: RcFn, idx: Int, analysis: FnAnalysis }
 
 buildFnIndexAcc: (
+  UnboxedStructRegistry,
   List(RcFn),
   Int,
   Maps.Map(FnId, FnInfo),
   List(FnAnalyzed)
 ) -> { fnInfoMap: Maps.Map(FnId, FnInfo), analyzed: List(FnAnalyzed) }
-buildFnIndexAcc <- (fns, idx, infoMap, revAnalyzed) =>
+buildFnIndexAcc <- (structs, fns, idx, infoMap, revAnalyzed) =>
   match (fns) {
     @[] => { fnInfoMap = infoMap, analyzed = reverse(revAnalyzed) },
     @[fn, ...rest] =>
@@ -1853,9 +2515,10 @@ buildFnIndexAcc <- (fns, idx, infoMap, revAnalyzed) =>
       let entry: FnAnalyzed = {
         fn = fn,
         idx = idx,
-        analysis = analyzeFn(fn)
+        analysis = analyzeFn(structs, fn)
       } in
       buildFnIndexAcc(
+        structs,
         rest,
         idx + 1,
         Maps.insert(infoMap, fn.id, info),
@@ -2355,6 +3018,7 @@ EmitCtx = {
   usedJps: Sets.Set(JpId),
   jpParams: Maps.Map(JpId, List(RcParam)),
   varTypes: Maps.Map(VarId, CirType),
+  fusion: FnFusionInfo,
   curRetType: CirType
 }
 
@@ -2932,51 +3596,71 @@ emitLetExpr = (buf, ctx, indent, targetParam, expr) =>
           emitSliceAssign(buf, ctx, indent, lhs, args, "ctm_alloc_record(", ")")
       },
     @RProj(obj, slot, _) =>
-      let objTy = atomTypeOf(ctx.varTypes, obj) in
-      match (objTy) {
-        @TyUnboxedStruct(layoutId) =>
-          if Maps.member(ctx.structs.byLayout, layoutId) then
-            buf
-              |> `pushLinePrefix(_, indent)`
-              |> `pushChunks(
-                _,
-                [
-                  lhs,
-                  " = ",
-                  emitAtomAs(ctx, obj, objTy),
-                  ".f",
-                  show(slot),
-                  ";\n"
-                ]
-              )`
+      let fusedPairOpt: Maybe(String) = match (obj) {
+        @AVar(objId) =>
+          if Maps.member(ctx.fusion.pairVars, objId) then
+            if slot == 0 then
+              Some(varName(objId) + ".elem")
+            else if slot == 1 then
+              Some(varName(objId) + ".arr")
+            else
+              None
           else
-            buf
-              |> `pushLinePrefix(_, indent)`
-              |> `pushChunks(
-                _,
-                [
-                  lhs,
-                  " = ctm_proj(",
-                  emitAtom(ctx, obj),
-                  ", ",
-                  show(slot),
-                  "U);\n"
-                ]
-              )`,
-        _ =>
+            None,
+        @ALit(_) => None
+      } in
+      match (fusedPairOpt) {
+        @Some(fieldExpr) =>
           buf
             |> `pushLinePrefix(_, indent)`
-            |> `pushChunks(
-              _,
-              [
-                lhs,
-                " = ctm_proj(",
-                emitAtom(ctx, obj),
-                ", ",
-                show(slot),
-                "U);\n"
-              ]
-            )`
+            |> `pushChunks(_, [lhs, " = ", fieldExpr, ";\n"])`,
+        @None =>
+          let objTy = atomTypeOf(ctx.varTypes, obj) in
+          match (objTy) {
+            @TyUnboxedStruct(layoutId) =>
+              if Maps.member(ctx.structs.byLayout, layoutId) then
+                buf
+                  |> `pushLinePrefix(_, indent)`
+                  |> `pushChunks(
+                    _,
+                    [
+                      lhs,
+                      " = ",
+                      emitAtomAs(ctx, obj, objTy),
+                      ".f",
+                      show(slot),
+                      ";\n"
+                    ]
+                  )`
+              else
+                buf
+                  |> `pushLinePrefix(_, indent)`
+                  |> `pushChunks(
+                    _,
+                    [
+                      lhs,
+                      " = ctm_proj(",
+                      emitAtom(ctx, obj),
+                      ", ",
+                      show(slot),
+                      "U);\n"
+                    ]
+                  )`,
+            _ =>
+              buf
+                |> `pushLinePrefix(_, indent)`
+                |> `pushChunks(
+                  _,
+                  [
+                    lhs,
+                    " = ctm_proj(",
+                    emitAtom(ctx, obj),
+                    ", ",
+                    show(slot),
+                    "U);\n"
+                  ]
+                )`
+          }
       },
     @RMakeClosure(fnId, env) =>
       match (Maps.lookup(ctx.fnInfoMap, fnId)) {
@@ -3048,64 +3732,199 @@ emitLetExpr = (buf, ctx, indent, targetParam, expr) =>
         ")"
       ),
     @ROracleCall(oracleId, args) =>
-      match (lookupUnboxedOracle(oracleId)) {
-        @Some(sig) =>
-          if matchesUnboxedOracleCall(
-            ctx.structs,
-            ctx.varTypes,
-            targetTy,
-            args,
-            sig
-          ) then
-            buf
-              |> `pushLinePrefix(_, indent)`
-              |> `pushChunks(_, [lhs, " = ", sig.cFn, "("])`
-              |> `pushSep(
-                _,
-                emitAtomListAs(ctx, args, sig.argTypes),
-                ", ",
-                False
-              )`
-              |> `pushChunk(_, ");\n")`
-          else
-            match (oracleToCOp(oracleId)) {
-              @Some(opFn) =>
-                buf
-                  |> `pushLinePrefix(_, indent)`
-                  |> `pushChunks(_, [lhs, " = ", opFn, "("])`
-                  |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
-                  |> `pushChunk(_, ");\n")`,
-              @None =>
-                buf
-                  |> `pushLinePrefix(_, indent)`
-                  |> `pushChunks(
-                    _,
-                    [
-                      "ctm_trap(",
-                      emitCStringLit("unknown oracle: " + oracleId),
-                      ");\n"
-                    ]
-                  )`
+      let packedCallOpt: Maybe(String) = if oracleId == "std:mutArrayNew" then
+        match (args, mutArrayPackedScalar(targetTy)) {
+          (@[a0, a1], @Some(k)) =>
+            Some(
+              "ctm_op_mutArrayNew_packed("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ", "
+                + scalarKindToArrSubkind(k)
+                + ")"
+            ),
+          _ => None
+        }
+      else if oracleId == "std:mutArrayGet" then
+        match (args, Maps.lookup(ctx.fusion.pairVars, targetParam.id)) {
+          (@[a0, a1], @Some(@FusedValPair)) =>
+            Some(
+              "ctm_mutArrayGet_pair("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ")"
+            ),
+          (@[a0, a1], @Some(@FusedScalarPair(k))) =>
+            Some(
+              "ctm_mutArrayGet_pair_"
+                + scalarKindToPackedTag(k)
+                + "("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ")"
+            ),
+          _ => None
+        }
+      else if oracleId == "std:mutArraySwap" then
+        match (args, Maps.lookup(ctx.fusion.pairVars, targetParam.id)) {
+          (@[a0, a1, a2], @Some(@FusedValPair)) =>
+            Some(
+              "ctm_mutArraySwap_pair("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ", "
+                + emitAtom(ctx, a2)
+                + ")"
+            ),
+          (@[a0, a1, a2], @Some(@FusedScalarPair(k))) =>
+            let isUnboxedVal = match (a2) {
+              @AVar(bv) => Maps.member(ctx.fusion.boxArgVars, bv),
+              @ALit(_) => False
+            } in
+            let fnPrefix = if isUnboxedVal then
+              "ctm_mutArraySwap_pair_u_"
+            else
+              "ctm_mutArraySwap_pair_b_" in
+            Some(
+              fnPrefix
+                + scalarKindToPackedTag(k)
+                + "("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ", "
+                + emitAtom(ctx, a2)
+                + ")"
+            ),
+          _ => None
+        }
+      else if oracleId == "std:mutArraySet" then
+        match (args) {
+          @[a0, a1, a2] =>
+            match (mutArrayPackedScalar(atomTypeOf(ctx.varTypes, a0))) {
+              @Some(k) =>
+                let isUnboxedVal = match (a2) {
+                  @AVar(bv) => Maps.member(ctx.fusion.boxArgVars, bv),
+                  @ALit(_) => False
+                } in
+                let fnPrefix = if isUnboxedVal then
+                  "ctm_mutArraySet_u_"
+                else
+                  "ctm_mutArraySet_b_" in
+                Some(
+                  fnPrefix
+                    + scalarKindToPackedTag(k)
+                    + "("
+                    + emitAtom(ctx, a0)
+                    + ", "
+                    + emitAtom(ctx, a1)
+                    + ", "
+                    + emitAtom(ctx, a2)
+                    + ")"
+                ),
+              @None => None
             },
+          _ => None
+        }
+      else if oracleId == "std:readSliceAt" then
+        match (args, Maps.lookup(ctx.fusion.scalarAtVars, targetParam.id)) {
+          (@[a0, a1], @Some(k)) =>
+            Some(
+              "ctm_readSliceAt_u_"
+                + scalarKindToPackedTag(k)
+                + "("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ")"
+            ),
+          _ => None
+        }
+      else if oracleId == "std:arrayAt" then
+        match (args, Maps.lookup(ctx.fusion.scalarAtVars, targetParam.id)) {
+          (@[a0, a1], @Some(k)) =>
+            Some(
+              "ctm_arrayAt_u_"
+                + scalarKindToPackedTag(k)
+                + "("
+                + emitAtom(ctx, a0)
+                + ", "
+                + emitAtom(ctx, a1)
+                + ")"
+            ),
+          _ => None
+        }
+      else
+        None in
+      match (packedCallOpt) {
+        @Some(callExpr) =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(_, [lhs, " = ", callExpr, ";\n"])`,
         @None =>
-          match (oracleToCOp(oracleId)) {
-            @Some(opFn) =>
-              buf
-                |> `pushLinePrefix(_, indent)`
-                |> `pushChunks(_, [lhs, " = ", opFn, "("])`
-                |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
-                |> `pushChunk(_, ");\n")`,
+          match (lookupUnboxedOracle(oracleId)) {
+            @Some(sig) =>
+              if matchesUnboxedOracleCall(
+                ctx.structs,
+                ctx.varTypes,
+                targetTy,
+                args,
+                sig
+              ) then
+                buf
+                  |> `pushLinePrefix(_, indent)`
+                  |> `pushChunks(_, [lhs, " = ", sig.cFn, "("])`
+                  |> `pushSep(
+                    _,
+                    emitAtomListAs(ctx, args, sig.argTypes),
+                    ", ",
+                    False
+                  )`
+                  |> `pushChunk(_, ");\n")`
+              else
+                match (oracleToCOp(oracleId)) {
+                  @Some(opFn) =>
+                    buf
+                      |> `pushLinePrefix(_, indent)`
+                      |> `pushChunks(_, [lhs, " = ", opFn, "("])`
+                      |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+                      |> `pushChunk(_, ");\n")`,
+                  @None =>
+                    buf
+                      |> `pushLinePrefix(_, indent)`
+                      |> `pushChunks(
+                        _,
+                        [
+                          "ctm_trap(",
+                          emitCStringLit("unknown oracle: " + oracleId),
+                          ");\n"
+                        ]
+                      )`
+                },
             @None =>
-              buf
-                |> `pushLinePrefix(_, indent)`
-                |> `pushChunks(
-                  _,
-                  [
-                    "ctm_trap(",
-                    emitCStringLit("unknown oracle: " + oracleId),
-                    ");\n"
-                  ]
-                )`
+              match (oracleToCOp(oracleId)) {
+                @Some(opFn) =>
+                  buf
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunks(_, [lhs, " = ", opFn, "("])`
+                    |> `pushSep(_, emitAtomList(ctx, args), ", ", False)`
+                    |> `pushChunk(_, ");\n")`,
+                @None =>
+                  buf
+                    |> `pushLinePrefix(_, indent)`
+                    |> `pushChunks(
+                      _,
+                      [
+                        "ctm_trap(",
+                        emitCStringLit("unknown oracle: " + oracleId),
+                        ");\n"
+                      ]
+                    )`
+              }
           }
       },
     @RForeignCall(ffiId, args) =>
@@ -3132,29 +3951,50 @@ emitLetExpr = (buf, ctx, indent, targetParam, expr) =>
             )`
       },
     @RBox(ty, atom) =>
-      buf
-        |> `pushLinePrefix(_, indent)`
-        |> `pushChunks(
-          _,
-          [
-            lhs,
-            " = ",
-            emitBoxExpr(ctx.structs, ty, emitAtomAs(ctx, atom, ty)),
-            ";\n"
-          ]
-        )`,
+      match (Maps.lookup(ctx.fusion.boxArgVars, targetParam.id)) {
+        @Some(k) =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [lhs, " = ", emitAtomAs(ctx, atom, TyScalar(k)), ";\n"]
+            )`,
+        @None =>
+          buf
+            |> `pushLinePrefix(_, indent)`
+            |> `pushChunks(
+              _,
+              [
+                lhs,
+                " = ",
+                emitBoxExpr(ctx.structs, ty, emitAtomAs(ctx, atom, ty)),
+                ";\n"
+              ]
+            )`
+      },
     @RUnbox(ty, atom) =>
-      buf
-        |> `pushLinePrefix(_, indent)`
-        |> `pushChunks(
-          _,
-          [
-            lhs,
-            " = ",
-            emitUnboxExpr(ctx.structs, ty, emitAtom(ctx, atom)),
-            ";\n"
-          ]
-        )`,
+      let alreadyUnboxed = match (atom) {
+        @AVar(id) =>
+          Maps.member(ctx.fusion.scalarProjVars, id)
+            || Maps.member(ctx.fusion.scalarAtVars, id),
+        @ALit(_) => False
+      } in
+      if alreadyUnboxed then
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(_, [lhs, " = ", emitAtom(ctx, atom), ";\n"])`
+      else
+        buf
+          |> `pushLinePrefix(_, indent)`
+          |> `pushChunks(
+            _,
+            [
+              lhs,
+              " = ",
+              emitUnboxExpr(ctx.structs, ty, emitAtom(ctx, atom)),
+              ";\n"
+            ]
+          )`,
     @RReset(varId, expectedSlots) =>
       buf
         |> `pushLinePrefix(_, indent)`
@@ -3469,10 +4309,26 @@ mutual {
           )`
           |> `emitBlock(_, ctx, indent, next)`,
       @RDec(varId, next) =>
-        buf
-          |> `pushLinePrefix(_, indent)`
-          |> `pushChunks(_, ["ctm_dec(", varName(varId), ");\n"])`
-          |> `emitBlock(_, ctx, indent, next)`,
+        let nextBuf = match (Maps.lookup(ctx.fusion.pairVars, varId)) {
+          @Some(@FusedValPair) =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(_, ["ctm_dec(", varName(varId), ".elem);\n"])`
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(_, ["ctm_dec(", varName(varId), ".arr);\n"])`,
+          @Some(@FusedScalarPair(_)) =>
+            buf
+              |> `pushLinePrefix(_, indent)`
+              |> `pushChunks(_, ["ctm_dec(", varName(varId), ".arr);\n"])`,
+          @None =>
+            if Maps.member(ctx.fusion.scalarAtVars, varId) then
+              buf
+            else
+              buf
+                |> `pushLinePrefix(_, indent)`
+                |> `pushChunks(_, ["ctm_dec(", varName(varId), ");\n"])`
+        } in
+        emitBlock(nextBuf, ctx, indent, next),
       @RMarkShared(varId, next) =>
         let varTy = atomTypeOf(ctx.varTypes, AVar(varId)) in
         let nextBuf = if isKnownUnboxed(ctx.structs, varTy) then
@@ -3792,33 +4648,68 @@ pushLocalVarDecls: (
   ChunkBuf,
   UnboxedStructRegistry,
   Maps.Map(VarId, CirType),
+  FnFusionInfo,
   List(VarId)
 ) -> ChunkBuf
-pushLocalVarDecls <- (buf, structs, varTypes, varIds) =>
+pushLocalVarDecls <- (buf, structs, varTypes, fusion, varIds) =>
   match (varIds) {
     @[] => buf,
     @[vid, ...rest] =>
       let vn = varName(vid) in
-      let ty = match (Maps.lookup(varTypes, vid)) {
-        @Some(t) => t,
-        @None => TyUnknown
+      let decl: { cType: String, initVal: String } = match (
+        Maps.lookup(fusion.pairVars, vid)
+      ) {
+        @Some(@FusedValPair) => {
+          cType = "ctm_arr_pair_val_t",
+          initVal = "{ CTM_UNIT, CTM_UNIT }"
+        },
+        @Some(@FusedScalarPair(k)) => {
+          cType = "ctm_arr_pair_" + scalarKindToPackedTag(k) + "_t",
+          initVal = "{ " + scalarKindZeroInit(k) + ", CTM_UNIT }"
+        },
+        @None =>
+          let scalarOverride: Maybe(ScalarKind) = match (
+            Maps.lookup(fusion.scalarProjVars, vid)
+          ) {
+            @Some(k) => Some(k),
+            @None =>
+              match (Maps.lookup(fusion.scalarAtVars, vid)) {
+                @Some(k) => Some(k),
+                @None => Maps.lookup(fusion.boxArgVars, vid)
+              }
+          } in
+          match (scalarOverride) {
+            @Some(k) => {
+              cType = scalarKindToCType(k),
+              initVal = scalarKindZeroInit(k)
+            },
+            @None =>
+              let ty = match (Maps.lookup(varTypes, vid)) {
+                @Some(t) => t,
+                @None => TyUnknown
+              } in
+              {
+                cType = cirTypeToCType(structs, ty),
+                initVal = cirTypeZeroInit(structs, ty)
+              }
+          }
       } in
       buf
         |> `pushChunks(
           _,
           [
             "  ",
-            cirTypeToCType(structs, ty),
+            decl.cType,
             " ",
             vn,
             " = ",
-            cirTypeZeroInit(structs, ty),
+            decl.initVal,
             "; (void)",
             vn,
             ";\n"
           ]
         )`
-        |> `pushLocalVarDecls(_, structs, varTypes, rest)`
+        |> `pushLocalVarDecls(_, structs, varTypes, fusion, rest)`
   }
 
 ApplyPrepRes = { unboxLines: ChunkBuf, callArgs: List(String) }
@@ -3920,6 +4811,7 @@ emitFnDefAndApply = (
     usedJps = item.analysis.usedJps,
     jpParams = item.analysis.jpParams,
     varTypes = item.analysis.varTypes,
+    fusion = item.analysis.fusion,
     curRetType = item.fn.retType
   } in
   let retC = cirTypeToCType(structs, item.fn.retType) in
@@ -3941,6 +4833,7 @@ emitFnDefAndApply = (
       _,
       structs,
       item.analysis.varTypes,
+      item.analysis.fusion,
       item.analysis.localVars
     )`
     |> `emitBlock(_, ctx, 1, item.fn.body)`
@@ -4156,7 +5049,7 @@ PreparedCProgram = {
 prepareCProgram: CirRcProgram -> PreparedCProgram
 prepareCProgram = prog =>
   let structs = buildUnboxedStructRegistry(prog.layouts) in
-  let indexed = buildFnIndexAcc(prog.fns, 0, Maps.empty(), []) in
+  let indexed = buildFnIndexAcc(structs, prog.fns, 0, Maps.empty(), []) in
   let globalIdxMap = buildGlobalIndexAcc(prog.globals, 0, Maps.empty()) in
   let ffiTable = buildFfiTable(prog.ffi) in
   let initScan: ScanState = {

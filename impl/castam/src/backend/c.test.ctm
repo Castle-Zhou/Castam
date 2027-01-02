@@ -1549,6 +1549,263 @@ tests = [
             expectNotContains(out, "ctm_release(v_3);"),
             expectTrue(isPureAsciiOutput(out))
           ])
+      ),
+      test(
+        "emits packed mutArrayNew, fused mutArrayGet/Swap pairs, packed set/readAt/arrayAt, and boxed escape fallback",
+        () =>
+          let fnPacked: RcFn = {
+            id = "m:packedOps",
+            name = Some("packedOps"),
+            params = [
+              mkParam(0, Some("n"), TyNatPrim, Unrestricted, Borrowed),
+              mkParam(1, Some("fi"), TyFinPrim, Unrestricted, Borrowed),
+              mkParam(
+                2,
+                Some("val"),
+                TyScalar(SUInt64),
+                Unrestricted,
+                Borrowed
+              ),
+              mkParam(
+                3,
+                Some("sl"),
+                TyReadSlice(Some(TyScalar(SUInt8))),
+                Unrestricted,
+                Borrowed
+              ),
+              mkParam(
+                4,
+                Some("im"),
+                TyArray(Some(TyScalar(SFloat64))),
+                Unrestricted,
+                Borrowed
+              )
+            ],
+            retType = TyScalar(SUInt64),
+            body = RLet(
+              mkParam(
+                5,
+                Some("arr"),
+                TyMutArray(Some(TyScalar(SUInt64))),
+                Unrestricted,
+                Owned
+              ),
+              ROracleCall("std:mutArrayNew", [AVar(0), ALit(LitInt(0))]),
+              RLet(
+                mkParam(6, Some("pair"), TyRecord(None), Unrestricted, Owned),
+                ROracleCall("std:mutArrayGet", [AVar(5), AVar(1)]),
+                RLet(
+                  mkParam(7, Some("eb"), TyUnknown, Unrestricted, Borrowed),
+                  RProj(AVar(6), 0, Some("result")),
+                  RLet(
+                    mkParam(
+                      8,
+                      Some("a1"),
+                      TyMutArray(Some(TyScalar(SUInt64))),
+                      Unrestricted,
+                      Borrowed
+                    ),
+                    RProj(AVar(6), 1, Some("array")),
+                    RLet(
+                      mkParam(
+                        9,
+                        Some("eu"),
+                        TyScalar(SUInt64),
+                        Unrestricted,
+                        Owned
+                      ),
+                      RUnbox(TyScalar(SUInt64), AVar(7)),
+                      RInc(
+                        8,
+                        1,
+                        RDec(
+                          6,
+                          RLet(
+                            mkParam(
+                              10,
+                              Some("boxedNew"),
+                              TyUnknown,
+                              Unrestricted,
+                              Owned
+                            ),
+                            RBox(TyScalar(SUInt64), AVar(2)),
+                            RLet(
+                              mkParam(
+                                11,
+                                Some("a2"),
+                                TyMutArray(Some(TyScalar(SUInt64))),
+                                Unrestricted,
+                                Owned
+                              ),
+                              ROracleCall(
+                                "std:mutArraySet",
+                                [AVar(8), AVar(1), AVar(10)]
+                              ),
+                              RLet(
+                                mkParam(
+                                  12,
+                                  Some("rb"),
+                                  TyUnknown,
+                                  Unrestricted,
+                                  Owned
+                                ),
+                                ROracleCall(
+                                  "std:readSliceAt",
+                                  [AVar(3), AVar(1)]
+                                ),
+                                RLet(
+                                  mkParam(
+                                    13,
+                                    Some("ru"),
+                                    TyScalar(SUInt8),
+                                    Unrestricted,
+                                    Owned
+                                  ),
+                                  RUnbox(TyScalar(SUInt8), AVar(12)),
+                                  RDec(
+                                    12,
+                                    RLet(
+                                      mkParam(
+                                        14,
+                                        Some("ab"),
+                                        TyUnknown,
+                                        Unrestricted,
+                                        Owned
+                                      ),
+                                      ROracleCall(
+                                        "std:arrayAt",
+                                        [AVar(4), AVar(1)]
+                                      ),
+                                      RLet(
+                                        mkParam(
+                                          15,
+                                          Some("au"),
+                                          TyScalar(SFloat64),
+                                          Unrestricted,
+                                          Owned
+                                        ),
+                                        RUnbox(TyScalar(SFloat64), AVar(14)),
+                                        RDec(14, RDec(11, RReturn(AVar(9))))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let fnBoxedPairAndEscape: RcFn = {
+            id = "m:boxedAndEscape",
+            name = Some("boxedAndEscape"),
+            params = [
+              mkParam(
+                0,
+                Some("arr"),
+                TyMutArray(Some(TyInt)),
+                Unrestricted,
+                Owned
+              ),
+              mkParam(1, Some("fi"), TyFinPrim, Unrestricted, Borrowed)
+            ],
+            retType = TyRecord(None),
+            body = RLet(
+              mkParam(2, Some("p1"), TyRecord(None), Unrestricted, Owned),
+              ROracleCall("std:mutArrayGet", [AVar(0), AVar(1)]),
+              RLet(
+                mkParam(3, Some("e1"), TyInt, Unrestricted, Borrowed),
+                RProj(AVar(2), 0, Some("result")),
+                RLet(
+                  mkParam(
+                    4,
+                    Some("a1"),
+                    TyMutArray(Some(TyInt)),
+                    Unrestricted,
+                    Borrowed
+                  ),
+                  RProj(AVar(2), 1, Some("array")),
+                  RInc(
+                    3,
+                    1,
+                    RInc(
+                      4,
+                      1,
+                      RDec(
+                        2,
+                        RLet(
+                          mkParam(
+                            5,
+                            Some("esc"),
+                            TyRecord(None),
+                            Unrestricted,
+                            Owned
+                          ),
+                          ROracleCall(
+                            "std:mutArraySwap",
+                            [AVar(4), AVar(1), AVar(3)]
+                          ),
+                          RReturn(AVar(5))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let prog: CirRcProgram = {
+            layouts = Nil,
+            oracles = Nil,
+            ffi = Nil,
+            globals = Nil,
+            fns = [fnPacked, fnBoxedPairAndEscape],
+            entry = None,
+            entryKind = None
+          } in
+          let out = emitCProgram(prog) in
+          expectAll([
+            expectContains(
+              out,
+              "v_5 = ctm_op_mutArrayNew_packed(v_0, ctm_make_small_int(INT64_C(0)), CTM_ARR_U64);"
+            ),
+            expectContains(
+              out,
+              "ctm_arr_pair_u64_t v_6 = { UINT64_C(0), CTM_UNIT };"
+            ),
+            expectContains(out, "v_6 = ctm_mutArrayGet_pair_u64(v_5, v_1);"),
+            expectContains(out, "v_7 = v_6.elem;"),
+            expectContains(out, "v_8 = v_6.arr;"),
+            expectContains(out, "v_9 = v_7;"),
+            expectContains(out, "ctm_dec(v_6.arr);"),
+            expectNotContains(out, "ctm_dec(v_6.elem);"),
+            expectContains(out, "uint64_t v_10 = UINT64_C(0);"),
+            expectContains(out, "v_10 = v_2;"),
+            expectContains(
+              out,
+              "v_11 = ctm_mutArraySet_u_u64(v_8, v_1, v_10);"
+            ),
+            expectContains(out, "v_12 = ctm_readSliceAt_u_u8(v_3, v_1);"),
+            expectContains(out, "v_13 = v_12;"),
+            expectNotContains(out, "ctm_dec(v_12);"),
+            expectContains(out, "v_14 = ctm_arrayAt_u_f64(v_4, v_1);"),
+            expectContains(out, "v_15 = v_14;"),
+            expectNotContains(out, "ctm_dec(v_14);"),
+            expectContains(
+              out,
+              "ctm_arr_pair_val_t v_2 = { CTM_UNIT, CTM_UNIT };"
+            ),
+            expectContains(out, "v_2 = ctm_mutArrayGet_pair(v_0, v_1);"),
+            expectContains(out, "ctm_dec(v_2.elem);"),
+            expectContains(out, "ctm_dec(v_2.arr);"),
+            expectContains(out, "v_5 = ctm_op_mutArraySwap(v_4, v_1, v_3);"),
+            expectTrue(isPureAsciiOutput(out))
+          ])
       )
     ]
   )

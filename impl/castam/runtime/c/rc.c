@@ -165,13 +165,15 @@ void ctm_free_obj(ctm_obj_t* obj) {
       }
       case CTM_OBJ_ARRAY:
       case CTM_OBJ_MUT_ARRAY: {
-        ctm_array_t* a = (ctm_array_t*)obj;
-        uint32_t n = obj->size;
-        if (n > 0) {
-          for (i = 0; i + 1 < n; i++) {
-            ctm_dec(a->elems[i]);
+        if (obj->subkind == CTM_ARR_BOXED) {
+          ctm_array_t* a = (ctm_array_t*)obj;
+          uint32_t n = obj->size;
+          if (n > 0) {
+            for (i = 0; i + 1 < n; i++) {
+              ctm_dec(a->elems[i]);
+            }
+            tail = a->elems[n - 1];
           }
-          tail = a->elems[n - 1];
         }
         break;
       }
@@ -304,12 +306,14 @@ void ctm_mark_shared(ctm_val_t v) {
       }
       case CTM_OBJ_ARRAY:
       case CTM_OBJ_MUT_ARRAY: {
-        ctm_array_t* a = (ctm_array_t*)obj;
-        if (obj->size > 0) {
-          for (i = 0; i + 1 < obj->size; i++) {
-            ctm_mark_shared(a->elems[i]);
+        if (obj->subkind == CTM_ARR_BOXED) {
+          ctm_array_t* a = (ctm_array_t*)obj;
+          if (obj->size > 0) {
+            for (i = 0; i + 1 < obj->size; i++) {
+              ctm_mark_shared(a->elems[i]);
+            }
+            tail = a->elems[obj->size - 1];
           }
-          tail = a->elems[obj->size - 1];
         }
         break;
       }
@@ -387,12 +391,14 @@ void ctm_mark_immortal(ctm_val_t v) {
       }
       case CTM_OBJ_ARRAY:
       case CTM_OBJ_MUT_ARRAY: {
-        ctm_array_t* a = (ctm_array_t*)obj;
-        if (obj->size > 0) {
-          for (i = 0; i + 1 < obj->size; i++) {
-            ctm_mark_immortal(a->elems[i]);
+        if (obj->subkind == CTM_ARR_BOXED) {
+          ctm_array_t* a = (ctm_array_t*)obj;
+          if (obj->size > 0) {
+            for (i = 0; i + 1 < obj->size; i++) {
+              ctm_mark_immortal(a->elems[i]);
+            }
+            tail = a->elems[obj->size - 1];
           }
-          tail = a->elems[obj->size - 1];
         }
         break;
       }
