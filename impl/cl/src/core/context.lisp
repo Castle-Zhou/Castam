@@ -291,7 +291,7 @@
   (cond
     ((null levels) (make-sem-level-zero))
     ((some #'sem-level-has-omega-p levels) (make-sem-level-omega))
-    (t (reduce #'make-sem-level-max (rest levels)
+    (t (reduce #'simplify-sem-level-max (rest levels)
                :initial-value (first levels)))))
 
 (defun kernel-context-definition-allowed-p (allowed id)

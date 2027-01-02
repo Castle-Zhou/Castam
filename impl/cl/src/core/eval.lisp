@@ -331,21 +331,39 @@
            (values nil nil nil))))
     (t (values nil nil nil))))
 
-(defvar *eval-global-cache*
-  #+sbcl (make-hash-table :test #'eq :weakness :key)
-  #-sbcl (make-hash-table :test #'eq))
+(defvar *eval-global-cache-keys* (make-array 4 :initial-element nil))
+(defvar *eval-global-cache-vals* (make-array 4 :initial-element nil))
+(defvar *eval-global-cache-cursor* 0)
 (defvar *last-eval-global-env* nil)
 (defvar *last-eval-global-table* nil)
 
+(defun clear-eval-global-cache ()
+  (setf *last-eval-global-env* nil
+        *last-eval-global-table* nil
+        *eval-global-cache-cursor* 0)
+  (fill *eval-global-cache-keys* nil)
+  (fill *eval-global-cache-vals* nil))
+
 (defun eval-global-env-table (global-env)
-  (if (eq global-env *last-eval-global-env*)
-      *last-eval-global-table*
-      (let ((table (or (gethash global-env *eval-global-cache*)
-                       (setf (gethash global-env *eval-global-cache*)
-                             (make-hash-table :test #'eq)))))
-        (setf *last-eval-global-env* global-env
-              *last-eval-global-table* table)
-        table)))
+  (when (eq global-env *last-eval-global-env*)
+    (return-from eval-global-env-table *last-eval-global-table*))
+  (let ((keys *eval-global-cache-keys*)
+        (vals *eval-global-cache-vals*))
+    (declare (type simple-vector keys vals))
+    (dotimes (i 4)
+      (when (eq global-env (svref keys i))
+        (let ((table (svref vals i)))
+          (setf *last-eval-global-env* global-env
+                *last-eval-global-table* table)
+          (return-from eval-global-env-table table))))
+    (let ((table (make-hash-table :test #'eq))
+          (slot *eval-global-cache-cursor*))
+      (setf (svref keys slot) global-env
+            (svref vals slot) table
+            *eval-global-cache-cursor* (logand (1+ slot) 3)
+            *last-eval-global-env* global-env
+            *last-eval-global-table* table)
+      table)))
 
 (defun eval-core-global-definition (id definition global-env)
   (let* ((kind (and definition (core-definition-kind definition)))

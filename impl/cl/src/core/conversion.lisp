@@ -414,6 +414,8 @@
 (defun %convert-type (left right context)
   (setf left (force-semantic-value left)
         right (force-semantic-value right))
+  (when (eq left right)
+    (return-from %convert-type (values t :equal)))
   (cond
     ((and (sem-meta-p left) (sem-meta-p right))
      (%convert-meta left right context))
@@ -459,6 +461,10 @@
                       (sem-newtype-type-underlying right)
                       context)))
     ((and (sem-pi-group-p left) (sem-pi-group-p right))
+     (when (and (eq (sem-pi-group-term left) (sem-pi-group-term right))
+                (null (sem-pi-group-env left))
+                (null (sem-pi-group-env right)))
+       (return-from %convert-type (values t :equal)))
      (unless (equal (%pi-group-total-p left)
                     (%pi-group-total-p right))
        (return-from %convert-type
@@ -508,6 +514,11 @@
            (right-args (sem-choice-type-source-args right))
            (saved-active (compare-context-active-nominal-choices context))
            (pushed-nominal-p nil))
+       (when (and (eq (sem-choice-type-term left) (sem-choice-type-term right))
+                  (null (sem-choice-type-env left))
+                  (null (sem-choice-type-env right))
+                  (equal left-id right-id))
+         (return-from %convert-type (values t :equal)))
        (when (or left-id right-id)
          (unless (and left-id right-id (equal left-id right-id))
            (return-from %convert-type
@@ -660,15 +671,21 @@
          (when pushed-nominal-p
            (setf (compare-context-active-nominal-choices context) saved-active)))))
     ((and (sem-record-type-p left) (sem-record-type-p right))
+     (when (and (eq (sem-record-type-term left) (sem-record-type-term right))
+                (null (sem-record-type-env left))
+                (null (sem-record-type-env right)))
+       (return-from %convert-type (values t :equal)))
      (let ((left-fields (%record-type-fields left))
            (right-fields (%record-type-fields right)))
        (unless (= (length left-fields) (length right-fields))
          (return-from %convert-type
            (values nil :field-mismatch)))
-       (let ((prior-values nil))
+       (let ((left-env (sem-record-type-env left))
+             (right-env (sem-record-type-env right))
+             (left-genv (sem-record-type-global-env left))
+             (right-genv (sem-record-type-global-env right)))
          (loop for left-field in left-fields
                for right-field in right-fields
-               for index from 0
                do (unless (and
                            (equal (core-field-name left-field)
                                   (core-field-name right-field))
@@ -679,21 +696,19 @@
                     (return-from %convert-type
                       (values nil :field-mismatch)))
                   (let ((left-type
-                          (instantiate-record-field-type left
-                                                         index
-                                                         prior-values))
+                          (eval-core (core-field-type left-field)
+                                     left-env left-genv))
                         (right-type
-                          (instantiate-record-field-type right
-                                                         index
-                                                         prior-values)))
+                          (eval-core (core-field-type right-field)
+                                     right-env right-genv)))
                     (multiple-value-bind (ok reason)
                         (%convert-type left-type right-type context)
                       (unless ok
                         (return-from %convert-type
                           (values nil reason)))))
-                  (setf prior-values
-                        (append prior-values
-                                (list (compare-fresh-variable context)))))
+                  (let ((fresh (compare-fresh-variable context)))
+                    (setf left-env (cons fresh left-env)
+                          right-env (cons fresh right-env))))
          (values t :equal))))
     ((and (sem-neutral-p left) (sem-neutral-p right))
      (%convert-neutral left right context))
@@ -790,6 +805,8 @@
 (defun %convert-canonical (left right context)
   (setf left (force-semantic-value left)
         right (force-semantic-value right))
+  (when (eq left right)
+    (return-from %convert-canonical (values t :equal)))
   (cond
     ((and (sem-meta-p left) (sem-meta-p right))
      (%convert-meta left right context))
@@ -1042,6 +1059,8 @@
      (values nil :head-mismatch))))
 
 (defun %convert-neutral (left right context)
+  (when (eq left right)
+    (return-from %convert-neutral (values t :equal)))
   (unless (and (sem-neutral-p left) (sem-neutral-p right))
     (return-from %convert-neutral (values nil :head-mismatch)))
   (let ((left-head (sem-neutral-head left))
@@ -1059,17 +1078,19 @@
         (unless (equal (sem-neutral-head-value left-head)
                        (sem-neutral-head-value right-head))
           (return-from %convert-neutral (values nil :head-mismatch)))))
-  (let* ((left-spine (sem-neutral-spine left))
-         (right-spine (sem-neutral-spine right))
-         (variable-types
-          (and (compare-context-p context)
-               (compare-context-variable-types context)))
-         (left-domain-frames
-          (neutral-spine-argument-domains left variable-types))
-         (right-domain-frames
-          (neutral-spine-argument-domains right variable-types)))
+  (let ((left-spine (sem-neutral-spine left))
+        (right-spine (sem-neutral-spine right)))
+    (when (and (null left-spine) (null right-spine))
+      (return-from %convert-neutral (values t :equal)))
     (unless (= (length left-spine) (length right-spine))
       (return-from %convert-neutral (values nil :spine-mismatch)))
+    (let* ((variable-types
+            (and (compare-context-p context)
+                 (compare-context-variable-types context)))
+           (left-domain-frames
+            (neutral-spine-argument-domains left variable-types))
+           (right-domain-frames
+            (neutral-spine-argument-domains right variable-types)))
     (loop for left-frame in left-spine
           for right-frame in right-spine
           for left-df in left-domain-frames
@@ -1119,7 +1140,7 @@
                           (sem-neutral-projection-key right-frame))
                  (return-from %convert-neutral (values nil :spine-mismatch))))
               (t
-               (return-from %convert-neutral (values nil :spine-mismatch))))))
+               (return-from %convert-neutral (values nil :spine-mismatch)))))))
   (values t :equal))
 
 (defun convert-value (type left right &key variable-types)

@@ -1,7 +1,12 @@
 (in-package #:castam)
 
 (defstruct (sem-level-zero
-            (:constructor make-sem-level-zero ())))
+            (:constructor %make-sem-level-zero ())))
+
+(defparameter *sem-level-zero* (%make-sem-level-zero))
+
+(defun make-sem-level-zero ()
+  *sem-level-zero*)
 
 (defstruct (sem-level-succ
             (:constructor make-sem-level-succ (argument)))
@@ -17,7 +22,26 @@
   value)
 
 (defstruct (sem-level-omega
-            (:constructor make-sem-level-omega ())))
+            (:constructor %make-sem-level-omega ())))
+
+(defparameter *sem-level-omega* (%make-sem-level-omega))
+
+(defun make-sem-level-omega ()
+  *sem-level-omega*)
+
+(defun simplify-sem-level-max (left right)
+  (cond
+    ((or (sem-level-omega-p left) (sem-level-omega-p right))
+     *sem-level-omega*)
+    ((sem-level-zero-p left) right)
+    ((sem-level-zero-p right) left)
+    ((eq left right) left)
+    (t
+     (let ((lv (%closed-level-value left))
+           (rv (%closed-level-value right)))
+       (if (and lv rv)
+           (if (>= lv rv) left right)
+           (make-sem-level-max left right))))))
 
 (defun sem-level-has-omega-p (level)
   (cond
