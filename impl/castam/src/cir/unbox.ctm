@@ -84,7 +84,7 @@ alignUp = (offset, align) =>
 
 boxedTypeOf: CirType -> CirType
 boxedTypeOf =
-  @TyUnboxedStruct(layoutId) => TyRecord(Some(layoutId))
+  @TyUnboxedStruct(_) => TyRecord(None)
   <| ty => if isUnboxedRepr(ty) then TyUnknown else ty
 
 promoteType: (Maps.Map(String, UnboxedStructInfo), CirType) -> CirType
@@ -1418,10 +1418,14 @@ mutual {
         ),
       @EBox(ty, atom) =>
         let promotedInner = promoteType(ctx.unboxedStructs, ty) in
-        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let boxTargetTy = if isUnboxedRepr(param.ty) then
+          baseTargetTy
+        else
+          boxedTypeOf(baseTargetTy) in
+        let finalParam: CirParam = { ...param, ty = boxTargetTy } in
         let nextCtx: UnboxCtx = {
           ...ctx,
-          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, boxTargetTy)
         } in
         let aRes = coerceAtom(ctx.varTypes, atom, promotedInner, nextVar) in
         let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in

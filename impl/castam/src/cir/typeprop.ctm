@@ -938,8 +938,7 @@ inferExpr = (tables, ip, env, expr) =>
       },
     @EBox(ty, _) =>
       match (ty) {
-        @TyUnboxedStruct(layoutId) =>
-          mkSimpleRes(Some(TyRecord(Some(layoutId)))),
+        @TyUnboxedStruct(_) => mkSimpleRes(Some(TyRecord(None))),
         _ => mkSimpleRes(Some(TyUnknown))
       },
     @EUnbox(ty, _) => mkSimpleRes(Some(ty))

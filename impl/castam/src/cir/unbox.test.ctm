@@ -655,6 +655,36 @@ tests = [
             Some("main")
           ) in
           let unboxed = unboxProgram(prog) in
+          let unboxed2 = unboxProgram(unboxed) in
+          let explicitBoxMain: CirFn = {
+            id = "boxPoint",
+            name = Some("boxPoint"),
+            params = [],
+            retType = TyRecord(Some("Point2D")),
+            body = BLet(
+              mkParam(0, "p", TyRecord(Some("Point2D"))),
+              ECallDirect("mkPoint", [f64Lit(2.0), f64Lit(3.0)]),
+              BLet(
+                mkParam(1, "boxed", TyRecord(Some("Point2D"))),
+                EBox(TyUnboxedStruct("Point2D"), AVar(0)),
+                BReturn(AVar(1))
+              )
+            )
+          } in
+          let explicitBoxUnboxed = unboxProgram(
+            mkProg(layouts, [], [mkPointFn, explicitBoxMain], Some("boxPoint"))
+          ) in
+          let explicitBoxChecks = match (
+            findFn(explicitBoxUnboxed.fns, "boxPoint")
+          ) {
+            @Some(uBoxFn) =>
+              expectAll([
+                expectTrue(eqCirType(uBoxFn.retType, TyRecord(None))),
+                expectEq(countExprInBlock(uBoxFn.body, isBoxExpr), 1),
+                expectEq(countExprInBlock(uBoxFn.body, isUnboxExpr), 0)
+              ]),
+            @None => expectEq("missing boxPoint", "found")
+          } in
           let rcProg = lowerToCirRc(unboxed) in
           let structChecks = match (
             findFn(unboxed.fns, "addPoint"),
@@ -672,12 +702,17 @@ tests = [
                 expectEq(Maps.member(eligible, "HasStringField"), False),
                 expectEq(Maps.member(eligible, "CyclicRec"), False),
                 expectTrue(eqCirType(uAdd.retType, TyUnboxedStruct("Point2D"))),
-                expectTrue(eqCirType(uMain.retType, TyRecord(Some("Point2D")))),
+                expectTrue(eqCirType(uMain.retType, TyRecord(None))),
+                expectEq(show(unboxed), show(unboxed2)),
                 expectEq(countRcOpsBlock(rcAdd.body), 0)
               ]),
             _ => expectEq("missing struct fn", "found")
           } in
-          expectAll([structChecks, verifyUnboxedPipeline(prog, "{5.0, 7.0}")])
+          expectAll([
+            structChecks,
+            explicitBoxChecks,
+            verifyUnboxedPipeline(prog, "{5.0, 7.0}")
+          ])
       ),
       test(
         "hasNonSelfTailCall bounce guard keeps non-self tail-call returns boxed while TRO self-loops unbox fully",
