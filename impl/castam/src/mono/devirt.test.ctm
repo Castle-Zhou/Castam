@@ -1,0 +1,1136 @@
+@{ Test, TestResult, suite, test, expectAll, fail } = import("std:test")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  makeBinder,
+  makeKey,
+  emptyGlobalEnv,
+  setGlobalDef,
+  coreVisit
+} = import("core/ast")
+import impl "core/ast"
+@{ devirtTermInEnv, devirtDef, devirtProgram } = import("mono/devirt")
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+u8Ty: CoreTerm = Global("std:UInt8", None)
+
+boolTy: CoreTerm = Global("std:Bool", None)
+
+mkBinder: (String, CoreTerm, Multiplicity) -> Binder
+mkBinder = (name, ty, mult) =>
+  makeBinder(Some(name), ty, mult, Explicit, NoneRole, None)
+
+mkTypeBinder: String -> Binder
+mkTypeBinder = name =>
+  makeBinder(Some(name), typeZero, Erased, Implicit, NoneRole, None)
+
+mkDictBinder: (String, String, List(CoreTerm)) -> Binder
+mkDictBinder = (name, ifaceId, args) =>
+  makeBinder(
+    Some(name),
+    AppGroup(Global(ifaceId, None), args, None),
+    Default,
+    Implicit,
+    Dictionary(ifaceId, args),
+    None
+  )
+
+mkEntry: (String, CoreTerm) -> RecordEntry
+mkEntry = (name, value) => { name = name, value = value, span = None }
+
+mkPi: (List(Binder), CoreTerm) -> CoreTerm
+mkPi = (binders, res) => PiGroup(binders, res, True, Default, Default, None)
+
+mkDef: (String, CoreDefKind, CoreTerm, Maybe(CoreTerm)) -> CoreDef
+mkDef = (id, kind, sig, body) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = body,
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = True,
+  runtimeRepresentation = ReprValue,
+  mutualGroupId = None,
+  span = None
+}
+
+mkIntLit: Int -> CoreTerm
+mkIntLit = n => Literal(IntVal(n), None)
+
+assertEqStr: (String, String, String) -> TestResult
+assertEqStr = (actual, expected, label) =>
+  if actual == expected then
+    Pass
+  else
+    fail(label + "\n  expected: " + expected + "\n  actual:   " + actual)
+
+assertEqInt: (Int, Int, String) -> TestResult
+assertEqInt = (actual, expected, label) =>
+  if actual == expected then
+    Pass
+  else
+    fail(
+      label
+        + "\n  expected: "
+        + show(expected)
+        + "\n  actual:   "
+        + show(actual)
+    )
+
+assertTrue: (Bool, String) -> TestResult
+assertTrue = (cond, label) => if cond then Pass else fail(label)
+
+assertFalse: (Bool, String) -> TestResult
+assertFalse = (cond, label) => if cond then fail(label) else Pass
+
+addDefsToEnv: (GlobalEnv, List(CoreDef)) -> GlobalEnv
+addDefsToEnv <- (env, defs) =>
+  match (defs) {
+    @[] => env,
+    @[d, ...rest] => addDefsToEnv(setGlobalDef(env, d), rest)
+  }
+
+termContainsNode: (CoreTerm, CoreTerm -> Bool) -> Bool
+termContainsNode = (term, pred) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    False,
+    (found, node, _) => if found then True else pred(node)
+  )
+
+hasLam: CoreTerm -> Bool
+hasLam = t =>
+  termContainsNode(
+    t,
+    node =>
+      match (node) {
+        @LamGroup(_, _, _) => True,
+        _ => False
+      }
+  )
+
+hasProj: CoreTerm -> Bool
+hasProj = t =>
+  termContainsNode(
+    t,
+    node =>
+      match (node) {
+        @Projection(_, _, _) => True,
+        _ => False
+      }
+  )
+
+hasLet: CoreTerm -> Bool
+hasLet = t =>
+  termContainsNode(
+    t,
+    node =>
+      match (node) {
+        @Let(_, _, _, _) => True,
+        _ => False
+      }
+  )
+
+countGlobalCalls: (CoreTerm, String) -> Int
+countGlobalCalls = (term, targetId) =>
+  coreVisit<Int>(
+    term,
+    0,
+    0,
+    False,
+    (acc, node, _) =>
+      match (node) {
+        @AppGroup(@Global(id, _), _, _) =>
+          if id == targetId then acc + 1 else acc,
+        _ => acc
+      }
+  )
+
+buildFixtureEnv: () -> GlobalEnv
+buildFixtureEnv = () =>
+  let binIntSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    intTy
+  ) in
+  let cmpIntSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    boolTy
+  ) in
+  let castU8Sig = mkPi([mkBinder("x", intTy, Default)], u8Ty) in
+  let fmaSig = mkPi(
+    [
+      mkBinder("a", intTy, Default),
+      mkBinder("b", intTy, Default),
+      mkBinder("c", intTy, Default)
+    ],
+    intTy
+  ) in
+  let primExportSig = RecordType(
+    [
+      makeKey("addInt", binIntSig, Default, None),
+      makeKey("divInt", binIntSig, Default, None),
+      makeKey("ltInt", cmpIntSig, Default, None),
+      makeKey("eqInt", cmpIntSig, Default, None),
+      makeKey("intToUInt8", castU8Sig, Default, None),
+      makeKey("vec4f32Fma", fmaSig, Default, None),
+      makeKey("readerReadLine", castU8Sig, Default, None)
+    ],
+    None
+  ) in
+  let primExportDef = mkDef(
+    "std:primitive:$export",
+    DefAlias,
+    primExportSig,
+    Some(
+      RecordValue(
+        [
+          mkEntry("addInt", Global("std:addInt", None)),
+          mkEntry("divInt", Global("std:divInt", None)),
+          mkEntry("ltInt", Global("std:ltInt", None)),
+          mkEntry("eqInt", Global("std:eqInt", None)),
+          mkEntry("intToUInt8", Global("std:intToUInt8", None)),
+          mkEntry("vec4f32Fma", Global("std:vec4f32Fma", None)),
+          mkEntry("readerReadLine", Global("std:readerReadLine", None))
+        ],
+        None
+      )
+    )
+  ) in
+  let stdPrimAlias = mkDef(
+    "std:Prim",
+    DefAlias,
+    primExportSig,
+    Some(Global("std:primitive:$export", None))
+  ) in
+  let addInstDef = mkDef(
+    "std:$instanceAddInt",
+    DefAlias,
+    RecordType([makeKey("add", binIntSig, Default, None)], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "add",
+            LamGroup(
+              [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+              AppGroup(
+                Projection(Global("std:Prim", None), "addInt", None),
+                [Var(1, None), Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let eqInstDef = mkDef(
+    "std:$instanceEqInt",
+    DefAlias,
+    RecordType([makeKey("eq", cmpIntSig, Default, None)], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "eq",
+            LamGroup(
+              [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+              AppGroup(
+                Projection(Global("std:Prim", None), "eqInt", None),
+                [Var(1, None), Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let ordInstDef = mkDef(
+    "std:$instanceOrdInt",
+    DefAlias,
+    RecordType(
+      [
+        makeKey("$d1:Eq", Global("std:Eq", None), Default, None),
+        makeKey("less", cmpIntSig, Default, None)
+      ],
+      None
+    ),
+    Some(
+      RecordValue(
+        [
+          mkEntry("$d1:Eq", Global("std:$instanceEqInt", None)),
+          mkEntry(
+            "less",
+            LamGroup(
+              [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+              AppGroup(
+                Projection(Global("std:Prim", None), "ltInt", None),
+                [Var(1, None), Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let castInstDef = mkDef(
+    "std:$instanceCastIntU8",
+    DefAlias,
+    RecordType([makeKey("cast", castU8Sig, Default, None)], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "cast",
+            LamGroup(
+              [mkBinder("x", intTy, Default)],
+              AppGroup(
+                Projection(Global("std:Prim", None), "intToUInt8", None),
+                [Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let paramOrdBoxDef = mkDef(
+    "mod:$instanceOrdBox",
+    DefFunction,
+    mkPi(
+      [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+      RecordType(
+        [
+          makeKey("$d1:Eq", Global("std:Eq", None), Default, None),
+          makeKey("less", cmpIntSig, Default, None)
+        ],
+        None
+      )
+    ),
+    Some(
+      LamGroup(
+        [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+        RecordValue(
+          [
+            mkEntry("$d1:Eq", Var(0, None)),
+            mkEntry(
+              "less",
+              LamGroup(
+                [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+                AppGroup(
+                  Projection(Var(2, None), "eq", None),
+                  [Var(1, None), Var(0, None)],
+                  None
+                ),
+                None
+              )
+            )
+          ],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let simdFnDef = mkDef(
+    "std:simd:vec4f32Fma",
+    DefFunction,
+    fmaSig,
+    Some(Projection(Global("std:Prim", None), "vec4f32Fma", None))
+  ) in
+  let simdUnusedDef = mkDef(
+    "std:simd:unused",
+    DefFunction,
+    castU8Sig,
+    Some(Projection(Global("std:Prim", None), "intToUInt8", None))
+  ) in
+  let simdExportSig = RecordType(
+    [
+      makeKey("unused", castU8Sig, Default, None),
+      makeKey("vec4f32Fma", fmaSig, Default, None)
+    ],
+    None
+  ) in
+  let simdExportDef = mkDef(
+    "std:simd:$export",
+    DefAlias,
+    simdExportSig,
+    Some(
+      RecordValue(
+        [
+          mkEntry("unused", Global("std:simd:unused", None)),
+          mkEntry("vec4f32Fma", Global("std:simd:vec4f32Fma", None))
+        ],
+        None
+      )
+    )
+  ) in
+  let appSimdAlias = mkDef(
+    "app:Simd",
+    DefAlias,
+    simdExportSig,
+    Some(Global("std:simd:$export", None))
+  ) in
+  let appFmaAlias = mkDef(
+    "app:fma",
+    DefAlias,
+    fmaSig,
+    Some(Projection(Global("app:Simd", None), "vec4f32Fma", None))
+  ) in
+  let osReaderSig = RecordType(
+    [makeKey("readLine", castU8Sig, Default, None)],
+    None
+  ) in
+  let osDef = mkDef(
+    "std:os",
+    DefAlias,
+    RecordType([makeKey("reader", osReaderSig, Default, None)], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "reader",
+            RecordValue(
+              [
+                mkEntry(
+                  "readLine",
+                  Projection(Global("std:Prim", None), "readerReadLine", None)
+                )
+              ],
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let bigConstDef = mkDef(
+    "app:bigConst",
+    DefAlias,
+    intTy,
+    Some(AppGroup(Global("app:makeBig", None), [mkIntLit(1000)], None))
+  ) in
+  let cycleA = mkDef(
+    "app:cycleA",
+    DefAlias,
+    intTy,
+    Some(Global("app:cycleB", None))
+  ) in
+  let cycleB = mkDef(
+    "app:cycleB",
+    DefAlias,
+    intTy,
+    Some(Global("app:cycleA", None))
+  ) in
+  let cycleProj = mkDef(
+    "app:cycleProj",
+    DefAlias,
+    intTy,
+    Some(Projection(Global("app:cycleProj", None), "x", None))
+  ) in
+  let selfRecInst = mkDef(
+    "mod:$instanceSelfRec",
+    DefAlias,
+    RecordType([makeKey("eq", cmpIntSig, Default, None)], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "eq",
+            LamGroup(
+              [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+              AppGroup(
+                Projection(Global("mod:$instanceSelfRec", None), "eq", None),
+                [Var(1, None), Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let oracles = [
+    mkDef("std:addInt", DefOracle, binIntSig, None),
+    mkDef("std:divInt", DefOracle, binIntSig, None),
+    mkDef("std:ltInt", DefOracle, cmpIntSig, None),
+    mkDef("std:eqInt", DefOracle, cmpIntSig, None),
+    mkDef("std:intToUInt8", DefOracle, castU8Sig, None),
+    mkDef("std:vec4f32Fma", DefOracle, fmaSig, None),
+    mkDef("std:readerReadLine", DefOracle, castU8Sig, None)
+  ] in
+  addDefsToEnv(
+    emptyGlobalEnv(),
+    appendList<CoreDef>(
+      oracles,
+      [
+        primExportDef,
+        stdPrimAlias,
+        addInstDef,
+        eqInstDef,
+        ordInstDef,
+        castInstDef,
+        paramOrdBoxDef,
+        simdFnDef,
+        simdUnusedDef,
+        simdExportDef,
+        appSimdAlias,
+        appFmaAlias,
+        osDef,
+        bigConstDef,
+        cycleA,
+        cycleB,
+        cycleProj,
+        selfRecInst
+      ]
+    )
+  )
+
+mkMethodCall: (String, String, List(CoreTerm), CoreTerm, List(CoreTerm)) ->
+  CoreTerm
+mkMethodCall = (ifaceId, methodName, typeArgs, dictTerm, callArgs) =>
+  let typeBinders = mapList<CoreTerm, Binder>(
+    typeArgs,
+    _ => mkTypeBinder("A")
+  ) in
+  let dictBinder = mkDictBinder("$d", ifaceId, [Var(0, None)]) in
+  let lam = LamGroup(
+    appendList<Binder>(typeBinders, [dictBinder]),
+    Projection(Var(0, None), methodName, None),
+    None
+  ) in
+  AppGroup(
+    AppGroup(lam, appendList<CoreTerm>(typeArgs, [dictTerm]), None),
+    callArgs,
+    None
+  )
+
+testConcreteOperatorDevirt: () -> TestResult
+testConcreteOperatorDevirt = () =>
+  let env = buildFixtureEnv() in
+  let addCall = mkMethodCall(
+    "std:Add",
+    "add",
+    [intTy],
+    Global("std:$instanceAddInt", None),
+    [mkIntLit(3), mkIntLit(4)]
+  ) in
+  let ltCall = mkMethodCall(
+    "std:Ord",
+    "less",
+    [intTy],
+    Global("std:$instanceOrdInt", None),
+    [mkIntLit(1), mkIntLit(2)]
+  ) in
+  let eqCall = mkMethodCall(
+    "std:Eq",
+    "eq",
+    [intTy],
+    Global("std:$instanceEqInt", None),
+    [mkIntLit(5), mkIntLit(5)]
+  ) in
+  let castCall = mkMethodCall(
+    "std:Cast",
+    "cast",
+    [intTy, u8Ty],
+    Global("std:$instanceCastIntU8", None),
+    [mkIntLit(9)]
+  ) in
+  let addOut = devirtTermInEnv(env, addCall) in
+  let ltOut = devirtTermInEnv(env, ltCall) in
+  let eqOut = devirtTermInEnv(env, eqCall) in
+  let castOut = devirtTermInEnv(env, castCall) in
+  expectAll([
+    assertEqStr(
+      show(addOut),
+      show(
+        AppGroup(Global("std:addInt", None), [mkIntLit(3), mkIntLit(4)], None)
+      ),
+      "add devirtualizes directly to std:addInt"
+    ),
+    assertEqStr(
+      show(ltOut),
+      show(
+        AppGroup(Global("std:ltInt", None), [mkIntLit(1), mkIntLit(2)], None)
+      ),
+      "less devirtualizes directly to std:ltInt"
+    ),
+    assertEqStr(
+      show(eqOut),
+      show(
+        AppGroup(Global("std:eqInt", None), [mkIntLit(5), mkIntLit(5)], None)
+      ),
+      "eq devirtualizes directly to std:eqInt"
+    ),
+    assertEqStr(
+      show(castOut),
+      show(AppGroup(Global("std:intToUInt8", None), [mkIntLit(9)], None)),
+      "cast devirtualizes directly to std:intToUInt8"
+    ),
+    assertFalse(hasLam(addOut), "no LamGroup remains after add devirt"),
+    assertFalse(hasProj(addOut), "no Projection remains after add devirt")
+  ])
+
+testExportAndWhereFolding: () -> TestResult
+testExportAndWhereFolding = () =>
+  let env = buildFixtureEnv() in
+  let simdTy = Global("std:simd:$export", None) in
+  let whereBody = Let(
+    mkBinder("Simd", simdTy, Default),
+    Global("app:Simd", None),
+    Let(
+      mkBinder("unused", intTy, Default),
+      Projection(Var(0, None), "unused", None),
+      Let(
+        mkBinder("vec4f32Fma", intTy, Default),
+        Projection(Var(1, None), "vec4f32Fma", None),
+        AppGroup(Var(0, None), [mkIntLit(1), mkIntLit(2), mkIntLit(3)], None),
+        None
+      ),
+      None
+    ),
+    None
+  ) in
+  let whereOut = devirtTermInEnv(env, whereBody) in
+  let aliasOut = devirtTermInEnv(
+    env,
+    AppGroup(
+      Global("app:fma", None),
+      [mkIntLit(4), mkIntLit(5), mkIntLit(6)],
+      None
+    )
+  ) in
+  let nestedOsOut = devirtTermInEnv(
+    env,
+    Projection(
+      Projection(Global("std:os", None), "reader", None),
+      "readLine",
+      None
+    )
+  ) in
+  let bigConstOut = devirtTermInEnv(env, Global("app:bigConst", None)) in
+  expectAll([
+    assertEqStr(
+      show(whereOut),
+      show(
+        AppGroup(
+          Global("std:vec4f32Fma", None),
+          [mkIntLit(1), mkIntLit(2), mkIntLit(3)],
+          None
+        )
+      ),
+      "where Simd lets and projections fold directly to primitive oracle"
+    ),
+    assertFalse(hasLet(whereOut), "unused where bindings are eliminated"),
+    assertFalse(hasProj(whereOut), "no export projection remains"),
+    assertEqStr(
+      show(aliasOut),
+      show(
+        AppGroup(
+          Global("std:vec4f32Fma", None),
+          [mkIntLit(4), mkIntLit(5), mkIntLit(6)],
+          None
+        )
+      ),
+      "top-level destructured export alias folds to primitive oracle"
+    ),
+    assertEqStr(
+      show(nestedOsOut),
+      show(Global("std:readerReadLine", None)),
+      "nested os.reader.readLine folds to primitive oracle"
+    ),
+    assertEqStr(
+      show(bigConstOut),
+      show(Global("app:bigConst", None)),
+      "non-atomic top-level constant is not inlined"
+    )
+  ])
+
+testSuperclassAndParamInstance: () -> TestResult
+testSuperclassAndParamInstance = () =>
+  let env = buildFixtureEnv() in
+  let monoSuper = Projection(
+    Global("std:$instanceOrdInt", None),
+    "$d1:Eq",
+    None
+  ) in
+  let paramDict = AppGroup(
+    Global("mod:$instanceOrdBox", None),
+    [intTy, Global("std:$instanceEqInt", None)],
+    None
+  ) in
+  let paramSuper = Projection(paramDict, "$d1:Eq", None) in
+  let paramMethodCall = AppGroup(
+    Projection(paramDict, "less", None),
+    [mkIntLit(7), mkIntLit(8)],
+    None
+  ) in
+  let monoSuperOut = devirtTermInEnv(env, monoSuper) in
+  let paramSuperOut = devirtTermInEnv(env, paramSuper) in
+  let paramMethodOut = devirtTermInEnv(env, paramMethodCall) in
+  expectAll([
+    assertEqStr(
+      show(monoSuperOut),
+      show(Global("std:$instanceEqInt", None)),
+      "monomorphic superclass projection resolves to concrete dict global"
+    ),
+    assertEqStr(
+      show(paramSuperOut),
+      show(Global("std:$instanceEqInt", None)),
+      "parameterized superclass projection resolves through dictionary builder"
+    ),
+    assertEqStr(
+      show(paramMethodOut),
+      show(
+        AppGroup(Global("std:eqInt", None), [mkIntLit(7), mkIntLit(8)], None)
+      ),
+      "parameterized instance method call specializes and devirtualizes"
+    )
+  ])
+
+testBetaSafetyEffectfulArgs: () -> TestResult
+testBetaSafetyEffectfulArgs = () =>
+  let env = buildFixtureEnv() in
+  let trap1 = AppGroup(
+    Global("std:divInt", None),
+    [mkIntLit(1), mkIntLit(0)],
+    None
+  ) in
+  let trap2 = AppGroup(
+    Global("std:divInt", None),
+    [mkIntLit(2), mkIntLit(0)],
+    None
+  ) in
+  let dropSecond = AppGroup(
+    LamGroup(
+      [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+      Var(1, None),
+      None
+    ),
+    [trap1, trap2],
+    None
+  ) in
+  let dupFirst = AppGroup(
+    LamGroup(
+      [mkBinder("x", intTy, Default)],
+      AppGroup(Global("std:addInt", None), [Var(0, None), Var(0, None)], None),
+      None
+    ),
+    [trap1],
+    None
+  ) in
+  let dropOut = devirtTermInEnv(env, dropSecond) in
+  let dupOut = devirtTermInEnv(env, dupFirst) in
+  let expectedDrop = Let(
+    mkBinder("x", intTy, Default),
+    trap1,
+    Let(mkBinder("y", intTy, Default), trap2, Var(1, None), None),
+    None
+  ) in
+  let expectedDup = Let(
+    mkBinder("x", intTy, Default),
+    trap1,
+    AppGroup(Global("std:addInt", None), [Var(0, None), Var(0, None)], None),
+    None
+  ) in
+  expectAll([
+    assertEqStr(
+      show(dropOut),
+      show(expectedDrop),
+      "unused effectful arg is Let-bound in left-to-right order and never dropped"
+    ),
+    assertEqInt(
+      countGlobalCalls(dropOut, "std:divInt"),
+      2,
+      "both trapping calls are preserved"
+    ),
+    assertEqStr(
+      show(dupOut),
+      show(expectedDup),
+      "used-twice effectful arg is Let-bound and never duplicated"
+    ),
+    assertEqInt(
+      countGlobalCalls(dupOut, "std:divInt"),
+      1,
+      "trapping call occurs exactly once"
+    )
+  ])
+
+testBetaSafetyAffineAndLinear: () -> TestResult
+testBetaSafetyAffineAndLinear = () =>
+  let env = buildFixtureEnv() in
+  let unusedAffine = LamGroup(
+    [mkBinder("arr", intTy, Affine)],
+    AppGroup(
+      LamGroup([mkBinder("a", intTy, Affine)], mkIntLit(42), None),
+      [Var(0, None)],
+      None
+    ),
+    None
+  ) in
+  let singleUseLinear = LamGroup(
+    [mkBinder("tok", intTy, Linear)],
+    AppGroup(
+      LamGroup(
+        [mkBinder("t", intTy, Linear)],
+        AppGroup(Global("std:consume", None), [Var(0, None)], None),
+        None
+      ),
+      [Var(0, None)],
+      None
+    ),
+    None
+  ) in
+  let affineUnderLam = LamGroup(
+    [mkBinder("arr", intTy, Affine)],
+    AppGroup(
+      LamGroup(
+        [mkBinder("a", intTy, Affine)],
+        LamGroup(
+          [mkBinder("u", intTy, Default)],
+          AppGroup(Global("std:consume", None), [Var(1, None)], None),
+          None
+        ),
+        None
+      ),
+      [Var(0, None)],
+      None
+    ),
+    None
+  ) in
+  let unusedOut = devirtTermInEnv(env, unusedAffine) in
+  let singleOut = devirtTermInEnv(env, singleUseLinear) in
+  let underLamOut = devirtTermInEnv(env, affineUnderLam) in
+  expectAll([
+    assertTrue(
+      hasLet(unusedOut),
+      "unused affine binder stays Let-bound so release is preserved"
+    ),
+    assertFalse(
+      hasLet(singleOut),
+      "single-use linear atomic var substitutes cleanly"
+    ),
+    assertEqStr(
+      show(singleOut),
+      show(
+        LamGroup(
+          [mkBinder("tok", intTy, Linear)],
+          AppGroup(Global("std:consume", None), [Var(0, None)], None),
+          None
+        )
+      ),
+      "linear var index is preserved after single-use substitution"
+    ),
+    assertTrue(
+      hasLet(underLamOut),
+      "affine binder used inside nested LamGroup stays Let-bound"
+    )
+  ])
+
+testRecordProjectionSafety: () -> TestResult
+testRecordProjectionSafety = () =>
+  let env = buildFixtureEnv() in
+  let pureRecProj = Projection(
+    RecordValue(
+      [mkEntry("a", Global("std:addInt", None)), mkEntry("b", mkIntLit(99))],
+      None
+    ),
+    "b",
+    None
+  ) in
+  let effectRecProj = Projection(
+    RecordValue(
+      [
+        mkEntry(
+          "a",
+          AppGroup(Global("std:divInt", None), [mkIntLit(1), mkIntLit(0)], None)
+        ),
+        mkEntry("b", mkIntLit(99))
+      ],
+      None
+    ),
+    "b",
+    None
+  ) in
+  let affineRecProj = LamGroup(
+    [mkBinder("arr", intTy, Affine)],
+    Projection(
+      RecordValue(
+        [mkEntry("a", Var(0, None)), mkEntry("b", mkIntLit(99))],
+        None
+      ),
+      "b",
+      None
+    ),
+    None
+  ) in
+  let pureOut = devirtTermInEnv(env, pureRecProj) in
+  let effectOut = devirtTermInEnv(env, effectRecProj) in
+  let affineOut = devirtTermInEnv(env, affineRecProj) in
+  expectAll([
+    assertEqStr(
+      show(pureOut),
+      show(mkIntLit(99)),
+      "pure dropped record fields allow projection folding"
+    ),
+    assertTrue(
+      hasProj(effectOut),
+      "effectful dropped record field blocks projection folding"
+    ),
+    assertTrue(
+      hasProj(affineOut),
+      "affine dropped record field blocks projection folding"
+    )
+  ])
+
+testCycleAndSelfRecursionGuards: () -> TestResult
+testCycleAndSelfRecursionGuards = () =>
+  let env = buildFixtureEnv() in
+  let cycGlobalOut = devirtTermInEnv(env, Global("app:cycleA", None)) in
+  let cycProjOut = devirtTermInEnv(env, Global("app:cycleProj", None)) in
+  let selfRecCall = AppGroup(
+    Projection(Global("mod:$instanceSelfRec", None), "eq", None),
+    [mkIntLit(1), mkIntLit(2)],
+    None
+  ) in
+  let selfRecOut = devirtTermInEnv(env, selfRecCall) in
+  expectAll([
+    assertEqStr(
+      show(cycGlobalOut),
+      show(Global("app:cycleA", None)),
+      "cyclic DefAlias terminates safely"
+    ),
+    assertEqStr(
+      show(cycProjOut),
+      show(Global("app:cycleProj", None)),
+      "self-projecting cyclic alias terminates safely"
+    ),
+    assertTrue(
+      hasProj(selfRecOut),
+      "self-recursive instance unfolds at most once and stops via activeUnfolds"
+    )
+  ])
+
+testLetWrappedExportFolding: () -> TestResult
+testLetWrappedExportFolding = () =>
+  let binIntSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    intTy
+  ) in
+  let exportSig = RecordType(
+    [
+      makeKey("addInt", binIntSig, Default, None),
+      makeKey("divInt", binIntSig, Default, None)
+    ],
+    None
+  ) in
+  let letWrappedPrim = mkDef(
+    "std:primitive:$export",
+    DefAlias,
+    exportSig,
+    Some(
+      Let(
+        mkBinder("addInt", binIntSig, Default),
+        Global("std:addInt", None),
+        Let(
+          mkBinder("divInt", binIntSig, Default),
+          Global("std:divInt", None),
+          RecordValue(
+            [mkEntry("addInt", Var(1, None)), mkEntry("divInt", Var(0, None))],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let modAlias = mkDef(
+    "mod:Prim",
+    DefAlias,
+    exportSig,
+    Some(Global("std:primitive:$export", None))
+  ) in
+  let modAdd = mkDef(
+    "mod:add",
+    DefFunction,
+    binIntSig,
+    Some(Projection(Global("mod:Prim", None), "addInt", None))
+  ) in
+  let letWrappedModExport = mkDef(
+    "mod:$export",
+    DefAlias,
+    RecordType([makeKey("add", binIntSig, Default, None)], None),
+    Some(
+      Let(
+        mkBinder("add", binIntSig, Default),
+        Global("mod:add", None),
+        RecordValue([mkEntry("add", Var(0, None))], None),
+        None
+      )
+    )
+  ) in
+  let env = addDefsToEnv(
+    emptyGlobalEnv(),
+    [
+      mkDef("std:addInt", DefOracle, binIntSig, None),
+      mkDef("std:divInt", DefOracle, binIntSig, None),
+      letWrappedPrim,
+      modAlias,
+      modAdd,
+      letWrappedModExport
+    ]
+  ) in
+  let callTerm = AppGroup(
+    Projection(Global("mod:$export", None), "add", None),
+    [mkIntLit(10), mkIntLit(20)],
+    None
+  ) in
+  let outTerm = devirtTermInEnv(env, callTerm) in
+  expectAll([
+    assertEqStr(
+      show(outTerm),
+      show(
+        AppGroup(Global("std:addInt", None), [mkIntLit(10), mkIntLit(20)], None)
+      ),
+      "Let-wrapped $export records fold transitively to primitive oracle"
+    ),
+    assertFalse(
+      hasProj(outTerm),
+      "no projection remains on Let-wrapped $export"
+    )
+  ])
+
+testDevirtProgramPreservesSignature: () -> TestResult
+testDevirtProgramPreservesSignature = () =>
+  let env = buildFixtureEnv() in
+  let fnSig = mkPi([mkBinder("x", intTy, Default)], intTy) in
+  let fnDef = mkDef(
+    "app:inc",
+    DefFunction,
+    fnSig,
+    Some(
+      LamGroup(
+        [mkBinder("x", intTy, Default)],
+        mkMethodCall(
+          "std:Add",
+          "add",
+          [intTy],
+          Global("std:$instanceAddInt", None),
+          [Var(0, None), mkIntLit(1)]
+        ),
+        None
+      )
+    )
+  ) in
+  let env2 = setGlobalDef(env, fnDef) in
+  let prog: CheckedProgram = {
+    definitions = [fnDef],
+    globalEnv = env2,
+    runtimeDefinitions = [fnDef],
+    oracles = []
+  } in
+  let outProg = devirtProgram(prog) in
+  let expectedBody = LamGroup(
+    [mkBinder("x", intTy, Default)],
+    AppGroup(Global("std:addInt", None), [Var(0, None), mkIntLit(1)], None),
+    None
+  ) in
+  match (outProg.runtimeDefinitions) {
+    @[rewritten] =>
+      expectAll([
+        assertEqStr(
+          show(rewritten.signature),
+          show(fnSig),
+          "devirtProgram preserves CoreDef.signature verbatim"
+        ),
+        assertEqStr(
+          show(rewritten.body),
+          show(Some(expectedBody)),
+          "devirtProgram rewrites runtimeDefinitions body"
+        ),
+        match (outProg.definitions) {
+          @[rewrittenDef] =>
+            assertEqStr(
+              show(rewrittenDef.body),
+              show(Some(expectedBody)),
+              "devirtProgram also updates definitions body"
+            ),
+          _ => assertTrue(False, "expected 1 definition")
+        }
+      ]),
+    _ => assertTrue(False, "expected 1 runtime definition")
+  }
+
+tests: List(Test) = [
+  suite(
+    "mono/devirt",
+    [
+      test(
+        "concrete operators devirtualize directly",
+        testConcreteOperatorDevirt
+      ),
+      test("module $export and where alias folding", testExportAndWhereFolding),
+      test(
+        "superclass and parameterized instance folding",
+        testSuperclassAndParamInstance
+      ),
+      test(
+        "effectful arguments are Let-bound safely",
+        testBetaSafetyEffectfulArgs
+      ),
+      test(
+        "affine and linear beta-reduction safety",
+        testBetaSafetyAffineAndLinear
+      ),
+      test("record projection drop safety", testRecordProjectionSafety),
+      test(
+        "alias cycle and self-recursion guards",
+        testCycleAndSelfRecursionGuards
+      ),
+      test(
+        "Let-wrapped $export records fold to primitive oracles",
+        testLetWrappedExportFolding
+      ),
+      test(
+        "devirtProgram preserves signatures",
+        testDevirtProgramPreservesSignature
+      )
+    ]
+  )
+]
+
+export { tests }

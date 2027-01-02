@@ -70,6 +70,7 @@ import impl "core/ast"
   buildPreludeErasedCache,
   eraseProgram
 } = import("erase/erase")
+@{ devirtProgram } = import("mono/devirt")
 @{ entryTypeKind, buildErasedProgram } = import("erase/layout")
 @{ exportErasedProgramToString } = import("erase/export")
 @{ lowerProgram } = import("cir/lower")
@@ -1727,21 +1728,19 @@ validateCheckedEntry = target =>
 
 eraseCheckedTarget: (DriverContext, CheckedTarget, Bool) ->
   Result(ErasedProgram, Diagnostic)
-eraseCheckedTarget = (driverCtx, target, requireRunnable) =>
+eraseCheckedTarget = (_driverCtx, target, requireRunnable) =>
   let @Ok(effectiveEntryId) = if requireRunnable then
     let @Ok(v) = validateCheckedEntry(target) else! @Err(e) => Err(e) in
     Ok(Some(v.entryId))
   else
     Ok(target.entryId)
     else! @Err(e) => Err(e) in
-  let @Ok(erasedCoreDefs) = eraseProgram(
-    target.checked,
-    Some(driverCtx.preludeErasedCache)
-  )
+  let optimizedChecked = devirtProgram(target.checked) in
+  let @Ok(erasedCoreDefs) = eraseProgram(optimizedChecked, None)
     else! @Err(e) => Err(e) in
   Ok(
     buildErasedProgram(
-      target.checked,
+      optimizedChecked,
       erasedCoreDefs,
       target.ffiBindings,
       effectiveEntryId

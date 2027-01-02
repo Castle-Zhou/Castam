@@ -1,0 +1,1713 @@
+M = import("std:map")
+SetMod = import("std:set")
+@{ Span } = import("frontend/span")
+@{
+  Multiplicity,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  Binder,
+  Key,
+  RecordEntry,
+  ConstructorSpec,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  listGetInt,
+  lookupCoreDef,
+  globalEnvToList,
+  coreWalk,
+  coreVisit,
+  coreShift
+} = import("core/ast")
+import impl "core/ast"
+
+maxInlineMethodSize: Int = 48
+
+maxErasedInlineSize: Int = 64
+
+maxSuperclassInlineSize: Int = 24
+
+defaultInlineFuel: Int = 8
+
+defaultBetaFuel: Int = 16
+
+maxLetResolveHops: Int = 64
+
+SubstEntry = choice {
+  SubstKeep(outLevel: Int, mult: Multiplicity),
+  SubstVal(term: CoreTerm, bindOutDepth: Int)
+}
+
+IndexedEntry = choice {
+  EntryGlobal(id: String),
+  EntryProj(obj: CoreTerm, key: String),
+  EntryLam(params: List(Binder), body: CoreTerm, span: Maybe(Span)),
+  EntrySubRecord(recKey: String)
+}
+
+IndexedRecord = M.Map(String, IndexedEntry)
+
+GlobalIndex = { records: M.Map(String, IndexedRecord) }
+
+DevirtCtx = {
+  globalEnv: GlobalEnv,
+  globalIndex: GlobalIndex,
+  baseOutDepth: Int,
+  outDepth: Int,
+  subst: List(SubstEntry),
+  substLen: Int,
+  hasSubst: Bool,
+  outMults: List(Multiplicity),
+  activeUnfolds: SetMod.Set(String),
+  inlineFuel: Int,
+  betaFuel: Int
+}
+
+VarUseInfo = { total: Int, runtime: Int, underLamOrRec: Bool }
+
+makeRootDevirtCtx: (GlobalEnv, GlobalIndex, SetMod.Set(String)) -> DevirtCtx
+makeRootDevirtCtx = (globalEnv, globalIndex, activeUnfolds) => {
+  globalEnv = globalEnv,
+  globalIndex = globalIndex,
+  baseOutDepth = 0,
+  outDepth = 0,
+  subst = [],
+  substLen = 0,
+  hasSubst = False,
+  outMults = [],
+  activeUnfolds = activeUnfolds,
+  inlineFuel = defaultInlineFuel,
+  betaFuel = defaultBetaFuel
+}
+
+makeBetaDevirtCtx: DevirtCtx -> DevirtCtx
+makeBetaDevirtCtx = ctx => {
+  ...ctx,
+  baseOutDepth = ctx.outDepth,
+  subst = [],
+  substLen = 0,
+  hasSubst = False
+}
+
+ctxWithBetaFuel: (DevirtCtx, Int) -> DevirtCtx
+ctxWithBetaFuel = (ctx, fuel) => { ...ctx, betaFuel = fuel }
+
+ctxEnterUnfold: (DevirtCtx, String) -> DevirtCtx
+ctxEnterUnfold = (ctx, ownerId) => {
+  ...ctx,
+  activeUnfolds = SetMod.insert<String>(ctx.activeUnfolds, ownerId),
+  inlineFuel = ctx.inlineFuel - 1
+}
+
+pushKeepBinder: (DevirtCtx, Multiplicity) -> DevirtCtx
+pushKeepBinder = (ctx, mult) => {
+  ...ctx,
+  outDepth = ctx.outDepth + 1,
+  subst = [SubstKeep(ctx.outDepth, mult), ...ctx.subst],
+  substLen = ctx.substLen + 1,
+  outMults = [mult, ...ctx.outMults]
+}
+
+pushSubstVal: (DevirtCtx, CoreTerm) -> DevirtCtx
+pushSubstVal = (ctx, valTerm) => {
+  ...ctx,
+  subst = [SubstVal(valTerm, ctx.outDepth), ...ctx.subst],
+  substLen = ctx.substLen + 1,
+  hasSubst = True
+}
+
+pushKeepDefaultMany: (DevirtCtx, Int) -> DevirtCtx
+pushKeepDefaultMany <- (ctx, count) =>
+  if count <= 0 then
+    ctx
+  else
+    pushKeepDefaultMany(pushKeepBinder(ctx, Default), count - 1)
+
+varMultAt: (List(Multiplicity), Int) -> Multiplicity
+varMultAt = (mults, idx) =>
+  match (listGetInt<Multiplicity>(mults, idx)) {
+    @Some(m) => m,
+    @None => Default
+  }
+
+isUniverseTerm: CoreTerm -> Bool
+isUniverseTerm = @Universe(_, _) => True <| _ => False
+
+isTypeBinder: Binder -> Bool
+isTypeBinder = b => isUniverseTerm(b.type)
+
+isTypeSignature: CoreTerm -> Bool
+isTypeSignature <- term =>
+  match (term) {
+    @Universe(_, _) => True,
+    @PiGroup(_, result, _, _, _, _) => isTypeSignature(result),
+    @MultiplicityType(_, inner, _) => isTypeSignature(inner),
+    _ => False
+  }
+
+isZeroCostAtomic: (List(Multiplicity), CoreTerm) -> Bool
+isZeroCostAtomic = (outMults, term) =>
+  match (term) {
+    @Global(_, _) => True,
+    @Var(idx, _) =>
+      let m = varMultAt(outMults, idx) in
+      m == Default || m == Erased,
+    @Literal(lit, _) =>
+      match (lit) {
+        @IntVal(_) | @CharVal(_) => True,
+        @FloatVal(_) | @StringVal(_) => False
+      },
+    _ => False
+  }
+
+isZeroCostAtomicAnyMult: CoreTerm -> Bool
+isZeroCostAtomicAnyMult = term =>
+  match (term) {
+    @Global(_, _) => True,
+    @Var(_, _) => True,
+    @Literal(lit, _) =>
+      match (lit) {
+        @IntVal(_) | @CharVal(_) => True,
+        @FloatVal(_) | @StringVal(_) => False
+      },
+    _ => False
+  }
+
+isSingleUseSubstitutable: CoreTerm -> Bool
+isSingleUseSubstitutable = term =>
+  match (term) {
+    @Literal(lit, _) =>
+      match (lit) {
+        @FloatVal(_) | @StringVal(_) => True,
+        _ => False
+      },
+    @Projection(@Global(_, _), _, _) => True,
+    _ => False
+  }
+
+isInferableNonRecord: CoreTerm -> Bool
+isInferableNonRecord =
+  @Var(_, _) => True
+  <| @Global(_, _) => True
+  <| @Literal(_, _) => True
+  <| @Projection(_, _, _) => True
+  <| @AppGroup(_, _, _) => True
+  <| _ => False
+
+termSize: CoreTerm -> Int
+termSize = term => coreVisit<Int>(term, 0, 0, False, (acc, _, _) => acc + 1)
+
+termHasAnyFreeVar: CoreTerm -> Bool
+termHasAnyFreeVar = term =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    True,
+    (found, node, depth) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Var(idx, _) => idx >= depth,
+          _ => False
+        }
+  )
+
+termHasNonDefaultFreeVar: (List(Multiplicity), CoreTerm) -> Bool
+termHasNonDefaultFreeVar = (outMults, term) =>
+  coreVisit<Bool>(
+    term,
+    False,
+    0,
+    True,
+    (found, node, depth) =>
+      if found then
+        True
+      else
+        match (node) {
+          @Var(idx, _) =>
+            if idx < depth then
+              False
+            else
+              let m = varMultAt(outMults, idx - depth) in
+              m == Affine || m == Linear,
+          _ => False
+        }
+  )
+
+mutual {
+  entriesDroppablePure: (List(Multiplicity), List(RecordEntry)) -> Bool
+  entriesDroppablePure <- (outMults, entries) =>
+    match (entries) {
+      @[] => True,
+      @[e, ...rest] =>
+        if isDroppablePure(outMults, e.value) then
+          entriesDroppablePure(outMults, rest)
+        else
+          False
+    }
+
+  isDroppablePure: (List(Multiplicity), CoreTerm) -> Bool
+  isDroppablePure <- (outMults, term) =>
+    match (term) {
+      @Global(_, _) => True,
+      @Literal(_, _) => True,
+      @Universe(_, _) => True,
+      @PiGroup(_, _, _, _, _, _) => True,
+      @RecordType(_, _) => True,
+      @Choice(_, _, _) => True,
+      @Newtype(_, _, _) => True,
+      @CoreRefl(_, _, _) => True,
+      @CoreAcc(_, _, _, _) => True,
+      @CoreAccIntro(_, _, _, _, _) => True,
+      @MultiplicityType(_, _, _) => True,
+      @Var(idx, _) =>
+        let m = varMultAt(outMults, idx) in
+        m == Default || m == Erased,
+      @LamGroup(_, _, _) => !termHasNonDefaultFreeVar(outMults, term),
+      @RecordValue(entries, _) => entriesDroppablePure(outMults, entries),
+      @Projection(@Global(_, _), _, _) => True,
+      _ => False
+    }
+}
+
+otherEntriesDroppablePure: (List(Multiplicity), List(RecordEntry), String) ->
+  Bool
+otherEntriesDroppablePure <- (outMults, entries, keepKey) =>
+  match (entries) {
+    @[] => True,
+    @[e, ...rest] =>
+      if e.name == keepKey then
+        otherEntriesDroppablePure(outMults, rest, keepKey)
+      else if isDroppablePure(outMults, e.value) then
+        otherEntriesDroppablePure(outMults, rest, keepKey)
+      else
+        False
+  }
+
+paramsMultStackLoop: (List(Binder), List(Multiplicity)) -> List(Multiplicity)
+paramsMultStackLoop <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[b, ...rest] => paramsMultStackLoop(rest, [b.multiplicity, ...acc])
+  }
+
+emptyVarUseInfo: VarUseInfo = { total = 0, runtime = 0, underLamOrRec = False }
+
+mutual {
+  visitUsesList: (List(CoreTerm), Int, Int, Bool, Bool, VarUseInfo) ->
+    VarUseInfo
+  visitUsesList <- (terms, targetIdx, depth, inRuntime, underLam, acc) =>
+    match (terms) {
+      @[] => acc,
+      @[t, ...rest] =>
+        let acc1 = visitUsesTerm(
+          t,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc
+        ) in
+        visitUsesList(rest, targetIdx, depth, inRuntime, underLam, acc1)
+    }
+
+  visitUsesRole: (BinderRole, Int, Int, Bool, VarUseInfo) -> VarUseInfo
+  visitUsesRole <- (role, targetIdx, depth, underLam, acc) =>
+    match (role) {
+      @Dictionary(_, args) =>
+        visitUsesList(args, targetIdx, depth, False, underLam, acc),
+      _ => acc
+    }
+
+  visitUsesBinders: (List(Binder), Int, Int, Bool, VarUseInfo) -> {
+    acc: VarUseInfo,
+    depth: Int
+  }
+  visitUsesBinders <- (binders, targetIdx, depth, underLam, acc) =>
+    match (binders) {
+      @[] => { acc = acc, depth = depth },
+      @[b, ...rest] =>
+        let acc1 = visitUsesTerm(
+          b.type,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc
+        ) in
+        let acc2 = visitUsesRole(b.role, targetIdx, depth, underLam, acc1) in
+        visitUsesBinders(rest, targetIdx, depth + 1, underLam, acc2)
+    }
+
+  visitUsesKeys: (List(Key), Int, Int, Bool, VarUseInfo) -> VarUseInfo
+  visitUsesKeys <- (keys, targetIdx, depth, underLam, acc) =>
+    match (keys) {
+      @[] => acc,
+      @[k, ...rest] =>
+        let acc1 = visitUsesTerm(
+          k.type,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc
+        ) in
+        visitUsesKeys(rest, targetIdx, depth + 1, underLam, acc1)
+    }
+
+  visitUsesRecordEntries: (
+    List(RecordEntry),
+    Int,
+    Int,
+    Bool,
+    Bool,
+    VarUseInfo
+  ) -> VarUseInfo
+  visitUsesRecordEntries <- (
+    entries,
+    targetIdx,
+    depth,
+    inRuntime,
+    underLam,
+    acc
+  ) =>
+    match (entries) {
+      @[] => acc,
+      @[e, ...rest] =>
+        let acc1 = visitUsesTerm(
+          e.value,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc
+        ) in
+        visitUsesRecordEntries(
+          rest,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc1
+        )
+    }
+
+  visitUsesCtorSpecs: (List(ConstructorSpec), Int, Int, Bool, VarUseInfo) ->
+    VarUseInfo
+  visitUsesCtorSpecs <- (specs, targetIdx, depth, underLam, acc) =>
+    match (specs) {
+      @[] => acc,
+      @[s, ...rest] =>
+        let acc1 = visitUsesList(
+          s.payloadTypes,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc
+        ) in
+        let pDepth = depth + listLenInt<CoreTerm>(s.payloadTypes) in
+        let acc2 = visitUsesBinders(
+          s.proofBinders,
+          targetIdx,
+          pDepth,
+          underLam,
+          acc1
+        ).acc in
+        visitUsesCtorSpecs(rest, targetIdx, depth, underLam, acc2)
+    }
+
+  visitUsesBranches: (
+    List(CaseAlternative),
+    Int,
+    Int,
+    Bool,
+    Bool,
+    VarUseInfo
+  ) -> VarUseInfo
+  visitUsesBranches <- (branches, targetIdx, depth, inRuntime, underLam, acc) =>
+    match (branches) {
+      @[] => acc,
+      @[alt, ...rest] =>
+        let r1 = visitUsesBinders(
+          alt.indexBinders,
+          targetIdx,
+          depth,
+          underLam,
+          acc
+        ) in
+        let r2 = visitUsesBinders(
+          alt.binders,
+          targetIdx,
+          r1.depth,
+          underLam,
+          r1.acc
+        ) in
+        let acc1 = match (alt.body) {
+          @None => r2.acc,
+          @Some(bTerm) =>
+            visitUsesTerm(
+              bTerm,
+              targetIdx,
+              r2.depth,
+              inRuntime,
+              underLam,
+              r2.acc
+            )
+        } in
+        visitUsesBranches(rest, targetIdx, depth, inRuntime, underLam, acc1)
+    }
+
+  visitUsesRecEntries: (List(RecEntry), Int, Int, Int, Bool, VarUseInfo) ->
+    VarUseInfo
+  visitUsesRecEntries <- (
+    entries,
+    targetIdx,
+    depth,
+    innerDepth,
+    inRuntime,
+    acc
+  ) =>
+    match (entries) {
+      @[] => acc,
+      @[e, ...rest] =>
+        let acc1 = visitUsesTerm(e.type, targetIdx, depth, False, True, acc) in
+        let acc2 = visitUsesTerm(
+          e.body,
+          targetIdx,
+          innerDepth,
+          inRuntime,
+          True,
+          acc1
+        ) in
+        visitUsesRecEntries(rest, targetIdx, depth, innerDepth, inRuntime, acc2)
+    }
+
+  visitUsesTerm: (CoreTerm, Int, Int, Bool, Bool, VarUseInfo) -> VarUseInfo
+  visitUsesTerm <- (term, targetIdx, depth, inRuntime, underLam, acc) =>
+    match (term) {
+      @Var(idx, _) =>
+        if idx == targetIdx + depth then
+          {
+            total = acc.total + 1,
+            runtime = acc.runtime + (if inRuntime then 1 else 0),
+            underLamOrRec = acc.underLamOrRec || underLam
+          }
+        else
+          acc,
+      @Global(_, _) | @Literal(_, _) | @Meta(_, _) => acc,
+      @Universe(lvl, _) =>
+        visitUsesTerm(lvl, targetIdx, depth, False, underLam, acc),
+      @PiGroup(bs, res, _, _, _, _) =>
+        let r = visitUsesBinders(bs, targetIdx, depth, underLam, acc) in
+        visitUsesTerm(res, targetIdx, r.depth, False, underLam, r.acc),
+      @LamGroup(ps, body, _) =>
+        let r = visitUsesBinders(ps, targetIdx, depth, underLam, acc) in
+        visitUsesTerm(body, targetIdx, r.depth, inRuntime, True, r.acc),
+      @AppGroup(fnTerm, args, _) =>
+        let acc1 = visitUsesTerm(
+          fnTerm,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc
+        ) in
+        visitUsesList(args, targetIdx, depth, inRuntime, underLam, acc1),
+      @RecordType(ks, _) => visitUsesKeys(ks, targetIdx, depth, underLam, acc),
+      @RecordValue(es, _) =>
+        visitUsesRecordEntries(es, targetIdx, depth, inRuntime, underLam, acc),
+      @Projection(expr, _, _) =>
+        visitUsesTerm(expr, targetIdx, depth, inRuntime, underLam, acc),
+      @Let(b, v, body, _) =>
+        let acc1 = visitUsesTerm(
+          b.type,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc
+        ) in
+        let acc2 = visitUsesRole(b.role, targetIdx, depth, underLam, acc1) in
+        let valRt = inRuntime && b.multiplicity != Erased && !isTypeBinder(b) in
+        let acc3 = visitUsesTerm(v, targetIdx, depth, valRt, underLam, acc2) in
+        visitUsesTerm(body, targetIdx, depth + 1, inRuntime, underLam, acc3),
+      @Choice(_, ctors, _) =>
+        visitUsesCtorSpecs(ctors, targetIdx, depth, underLam, acc),
+      @Constructor(owner, _, _, payloads, _) =>
+        let acc1 = visitUsesTerm(
+          owner,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc
+        ) in
+        visitUsesList(payloads, targetIdx, depth, inRuntime, underLam, acc1),
+      @Case(expr, scrTy, resTy, motive, branches, _) =>
+        let acc1 = visitUsesTerm(
+          expr,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc
+        ) in
+        let acc2 = visitUsesTerm(
+          scrTy,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc1
+        ) in
+        let acc3 = visitUsesTerm(
+          resTy,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc2
+        ) in
+        let acc4 = match (motive) {
+          @None => acc3,
+          @Some(m) => visitUsesTerm(m, targetIdx, depth, False, underLam, acc3)
+        } in
+        visitUsesBranches(
+          branches,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc4
+        ),
+      @RecGroup(entries, _) =>
+        let innerDepth = depth + listLenInt<RecEntry>(entries) in
+        visitUsesRecEntries(
+          entries,
+          targetIdx,
+          depth,
+          innerDepth,
+          inRuntime,
+          acc
+        ),
+      @CoreRefl(ty, v, _) =>
+        let acc1 = visitUsesTerm(ty, targetIdx, depth, False, underLam, acc) in
+        visitUsesTerm(v, targetIdx, depth, False, underLam, acc1),
+      @Rewrite(motive, pf, v, _) =>
+        let acc1 = visitUsesTerm(
+          motive,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc
+        ) in
+        let acc2 = visitUsesTerm(pf, targetIdx, depth, False, underLam, acc1) in
+        visitUsesTerm(v, targetIdx, depth, False, underLam, acc2),
+      @CoreAcc(tys, rel, idxs, _) =>
+        let acc1 = visitUsesList(tys, targetIdx, depth, False, underLam, acc) in
+        let acc2 = visitUsesTerm(
+          rel,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc1
+        ) in
+        visitUsesList(idxs, targetIdx, depth, False, underLam, acc2),
+      @CoreAccIntro(tys, rel, idxs, below, _) =>
+        let acc1 = visitUsesList(tys, targetIdx, depth, False, underLam, acc) in
+        let acc2 = visitUsesTerm(
+          rel,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc1
+        ) in
+        let acc3 = visitUsesList(
+          idxs,
+          targetIdx,
+          depth,
+          False,
+          underLam,
+          acc2
+        ) in
+        visitUsesTerm(below, targetIdx, depth, False, underLam, acc3),
+      @WfRec(ev, step, idxs, _) =>
+        let acc1 = visitUsesTerm(ev, targetIdx, depth, False, underLam, acc) in
+        let acc2 = visitUsesTerm(
+          step,
+          targetIdx,
+          depth,
+          inRuntime,
+          True,
+          acc1
+        ) in
+        visitUsesList(idxs, targetIdx, depth, inRuntime, underLam, acc2),
+      @Newtype(_, under, _) =>
+        visitUsesTerm(under, targetIdx, depth, False, underLam, acc),
+      @Coerce(inner, ty, _) =>
+        let acc1 = visitUsesTerm(
+          inner,
+          targetIdx,
+          depth,
+          inRuntime,
+          underLam,
+          acc
+        ) in
+        visitUsesTerm(ty, targetIdx, depth, False, underLam, acc1),
+      @MultiplicityType(_, ty, _) =>
+        visitUsesTerm(ty, targetIdx, depth, False, underLam, acc)
+    }
+}
+
+analyzeVarUses: (CoreTerm, Int) -> VarUseInfo
+analyzeVarUses = (term, targetIdx) =>
+  visitUsesTerm(term, targetIdx, 0, True, False, emptyVarUseInfo)
+
+analyzeVarUsesInTelescope: (List(Binder), CoreTerm, Int) -> VarUseInfo
+analyzeVarUsesInTelescope = (restParams, body, targetIdx) =>
+  let r = visitUsesBinders(restParams, targetIdx, 0, False, emptyVarUseInfo) in
+  visitUsesTerm(body, targetIdx, r.depth, True, False, r.acc)
+
+canSubstituteBinderWithUses: (
+  List(Multiplicity),
+  Binder,
+  CoreTerm,
+  () -> VarUseInfo
+) -> Bool
+canSubstituteBinderWithUses = (outMults, binder, argTerm, getUses) =>
+  if isTypeBinder(binder) then
+    True
+  else if binder.multiplicity == Erased then
+    if termSize(argTerm) <= maxErasedInlineSize then
+      True
+    else
+      getUses().total <= 1
+  else if binder.multiplicity == Default then
+    if isZeroCostAtomic(outMults, argTerm) then
+      True
+    else if isSingleUseSubstitutable(argTerm) then
+      let u = getUses() in
+      u.total == 0 || u.total == 1 && !u.underLamOrRec
+    else
+      False
+  else if isZeroCostAtomicAnyMult(argTerm) then
+    let u = getUses() in
+    u.total == 1 && u.runtime == 1 && !u.underLamOrRec
+  else
+    False
+
+lookupSubstVar: (DevirtCtx, Int, Int, Maybe(Span)) -> CoreTerm
+lookupSubstVar = (ctx, relIdx, extraDepth, span) =>
+  if relIdx < ctx.substLen then
+    match (listGetInt<SubstEntry>(ctx.subst, relIdx)) {
+      @Some(@SubstKeep(outLevel, _)) =>
+        Var(ctx.outDepth - 1 - outLevel + extraDepth, span),
+      @Some(@SubstVal(valTerm, bindOutDepth)) =>
+        let delta = ctx.outDepth - bindOutDepth + extraDepth in
+        if delta == 0 then valTerm else coreShift(valTerm, delta, 0),
+      @None => Var(relIdx + extraDepth, span)
+    }
+  else
+    let origOutIdx = relIdx - ctx.substLen in
+    let delta = ctx.outDepth - ctx.baseOutDepth + extraDepth in
+    Var(origOutIdx + delta, span)
+
+substOnly: (DevirtCtx, CoreTerm) -> CoreTerm
+substOnly = (ctx, term) =>
+  if !ctx.hasSubst then
+    term
+  else
+    coreWalk(
+      term,
+      (index, span, depth) =>
+        if index < depth then
+          Var(index, span)
+        else
+          lookupSubstVar(ctx, index - depth, depth, span),
+      0,
+      None
+    )
+
+substRole: (DevirtCtx, BinderRole) -> BinderRole
+substRole = (ctx, role) =>
+  if !ctx.hasSubst then
+    role
+  else
+    match (role) {
+      @NoneRole => NoneRole,
+      @Proof => Proof,
+      @Dictionary(ifaceId, args) =>
+        Dictionary(
+          ifaceId,
+          mapList<CoreTerm, CoreTerm>(args, a => substOnly(ctx, a))
+        )
+    }
+
+substBinder: (DevirtCtx, Binder) -> Binder
+substBinder = (ctx, b) =>
+  if !ctx.hasSubst then
+    b
+  else
+    { ...b, type = substOnly(ctx, b.type), role = substRole(ctx, b.role) }
+
+substBindersExtend: (DevirtCtx, List(Binder)) -> {
+  binders: List(Binder),
+  ctx: DevirtCtx
+}
+substBindersExtend <- (ctx, binders) =>
+  match (binders) {
+    @[] => { binders = [], ctx = ctx },
+    @[b, ...rest] =>
+      let b1 = substBinder(ctx, b) in
+      let nextCtx = pushKeepBinder(ctx, b.multiplicity) in
+      let tail = substBindersExtend(nextCtx, rest) in
+      { binders = [b1, ...tail.binders], ctx = tail.ctx }
+  }
+
+findRecordEntry: (List(RecordEntry), String) -> Maybe(RecordEntry)
+findRecordEntry <- (entries, key) =>
+  match (entries) {
+    @[] => None,
+    @[e, ...rest] =>
+      if e.name == key then Some(e) else findRecordEntry(rest, key)
+  }
+
+lookupRuntimeAliasBody: (GlobalEnv, String) -> Maybe(CoreTerm)
+lookupRuntimeAliasBody = (env, id) =>
+  match (lookupCoreDef(env, id)) {
+    @None => None,
+    @Some(def) =>
+      if (def.kind == DefAlias || def.kind == DefFunction)
+        && def.valueMultiplicity != Erased
+        && !isTypeSignature(def.signature) then
+        def.body
+      else
+        None
+  }
+
+LetSlot = { value: CoreTerm, depth: Int }
+
+LetSlotMap = M.Map(Int, LetSlot)
+
+IndexOut = { entry: Maybe(IndexedEntry), allRecs: M.Map(String, IndexedRecord) }
+
+IndexRecOut = {
+  rec: Maybe(IndexedRecord),
+  allRecs: M.Map(String, IndexedRecord)
+}
+
+mutual {
+  resolveLetTermToClosedProjObj: (CoreTerm, LetSlotMap, Int, Int) ->
+    Maybe(CoreTerm)
+  resolveLetTermToClosedProjObj <- (term, slots, depth, hops) =>
+    if hops <= 0 then
+      None
+    else
+      match (term) {
+        @Global(_, _) => Some(term),
+        @Var(idx, _) =>
+          let level = depth - 1 - idx in
+          match (M.lookup<Int, LetSlot>(slots, level)) {
+            @None => None,
+            @Some(slot) =>
+              resolveLetTermToClosedProjObj(
+                slot.value,
+                slots,
+                slot.depth,
+                hops - 1
+              )
+          },
+        @Projection(obj, k, sp) =>
+          match (resolveLetTermToClosedProjObj(obj, slots, depth, hops - 1)) {
+            @None => None,
+            @Some(obj1) => Some(Projection(obj1, k, sp))
+          },
+        _ => None
+      }
+
+  indexEntryValue: (
+    String,
+    CoreTerm,
+    LetSlotMap,
+    Int,
+    Int,
+    M.Map(String, IndexedRecord)
+  ) -> IndexOut
+  indexEntryValue <- (subKey, term, slots, depth, hops, allRecs) =>
+    if hops <= 0 then
+      { entry = None, allRecs = allRecs }
+    else
+      match (term) {
+        @Global(id, _) => { entry = Some(EntryGlobal(id)), allRecs = allRecs },
+        @Var(idx, _) =>
+          let level = depth - 1 - idx in
+          match (M.lookup<Int, LetSlot>(slots, level)) {
+            @None => { entry = None, allRecs = allRecs },
+            @Some(slot) =>
+              indexEntryValue(
+                subKey,
+                slot.value,
+                slots,
+                slot.depth,
+                hops - 1,
+                allRecs
+              )
+          },
+        @Projection(obj, k, _) =>
+          match (resolveLetTermToClosedProjObj(obj, slots, depth, hops - 1)) {
+            @None => { entry = None, allRecs = allRecs },
+            @Some(obj1) => {
+              entry = Some(EntryProj(obj1, k)),
+              allRecs = allRecs
+            }
+          },
+        @LamGroup(params, lamBody, lamSpan) =>
+          if !termHasAnyFreeVar(term) then
+            {
+              entry = Some(EntryLam(params, lamBody, lamSpan)),
+              allRecs = allRecs
+            }
+          else
+            { entry = None, allRecs = allRecs },
+        @RecordValue(_, _) | @Let(_, _, _, _) =>
+          let subRes = indexRecordBody(
+            subKey,
+            term,
+            slots,
+            depth,
+            hops - 1,
+            allRecs
+          ) in
+          match (subRes.rec) {
+            @None => { entry = None, allRecs = subRes.allRecs },
+            @Some(sub) => {
+              entry = Some(EntrySubRecord(subKey)),
+              allRecs = M.insert<String, IndexedRecord>(
+                subRes.allRecs,
+                subKey,
+                sub
+              )
+            }
+          },
+        _ => { entry = None, allRecs = allRecs }
+      }
+
+  indexRecordEntriesLoop: (
+    String,
+    List(RecordEntry),
+    LetSlotMap,
+    Int,
+    Int,
+    IndexedRecord,
+    M.Map(String, IndexedRecord)
+  ) -> { fields: IndexedRecord, allRecs: M.Map(String, IndexedRecord) }
+  indexRecordEntriesLoop <- (
+    ownerKey,
+    entries,
+    slots,
+    depth,
+    hops,
+    acc,
+    allRecs
+  ) =>
+    match (entries) {
+      @[] => { fields = acc, allRecs = allRecs },
+      @[e, ...rest] =>
+        let subKey = ownerKey + "." + e.name in
+        let res = indexEntryValue(
+          subKey,
+          e.value,
+          slots,
+          depth,
+          hops,
+          allRecs
+        ) in
+        let nextAcc = match (res.entry) {
+          @None => acc,
+          @Some(idxEntry) =>
+            M.insert<String, IndexedEntry>(acc, e.name, idxEntry)
+        } in
+        indexRecordEntriesLoop(
+          ownerKey,
+          rest,
+          slots,
+          depth,
+          hops,
+          nextAcc,
+          res.allRecs
+        )
+    }
+
+  indexRecordBody: (
+    String,
+    CoreTerm,
+    LetSlotMap,
+    Int,
+    Int,
+    M.Map(String, IndexedRecord)
+  ) -> IndexRecOut
+  indexRecordBody <- (ownerKey, term, slots, depth, hops, allRecs) =>
+    if hops <= 0 then
+      { rec = None, allRecs = allRecs }
+    else
+      match (term) {
+        @RecordValue(entries, _) =>
+          let r = indexRecordEntriesLoop(
+            ownerKey,
+            entries,
+            slots,
+            depth,
+            maxLetResolveHops,
+            M.empty<String, IndexedEntry>(),
+            allRecs
+          ) in
+          { rec = Some(r.fields), allRecs = r.allRecs },
+        @Let(_, valTerm, bodyTerm, _) =>
+          let nextSlots = M.insert<Int, LetSlot>(
+            slots,
+            depth,
+            { value = valTerm, depth = depth }
+          ) in
+          indexRecordBody(
+            ownerKey,
+            bodyTerm,
+            nextSlots,
+            depth + 1,
+            hops,
+            allRecs
+          ),
+        _ => { rec = None, allRecs = allRecs }
+      }
+}
+
+buildGlobalIndexLoop: (
+  List(Pair(String, CoreDef)),
+  M.Map(String, IndexedRecord)
+) -> M.Map(String, IndexedRecord)
+buildGlobalIndexLoop <- (items, acc) =>
+  match (items) {
+    @[] => acc,
+    @[pair, ...rest] =>
+      let def = pair.second in
+      let nextAcc = if (def.kind == DefAlias || def.kind == DefFunction)
+        && def.valueMultiplicity != Erased
+        && !isTypeSignature(def.signature) then
+        match (def.body) {
+          @Some(body) =>
+            let r = indexRecordBody(
+              def.id,
+              body,
+              M.empty<Int, LetSlot>(),
+              0,
+              maxLetResolveHops,
+              acc
+            ) in
+            match (r.rec) {
+              @None => r.allRecs,
+              @Some(rec) =>
+                M.insert<String, IndexedRecord>(r.allRecs, def.id, rec)
+            },
+          @None => acc
+        }
+      else
+        acc in
+      buildGlobalIndexLoop(rest, nextAcc)
+  }
+
+buildGlobalIndex: GlobalEnv -> GlobalIndex
+buildGlobalIndex = env => {
+  records = buildGlobalIndexLoop(
+    globalEnvToList(env),
+    M.empty<String, IndexedRecord>()
+  )
+}
+
+ResolvedIndexedRecord = {
+  ownerId: String,
+  fields: IndexedRecord,
+  visited: SetMod.Set(String)
+}
+
+mutual {
+  resolveGlobalId: (GlobalEnv, GlobalIndex, String, SetMod.Set(String)) ->
+    String
+  resolveGlobalId <- (env, idx, id, visited) =>
+    if SetMod.member<String>(visited, id) then
+      id
+    else
+      let visited1 = SetMod.insert<String>(visited, id) in
+      match (lookupRuntimeAliasBody(env, id)) {
+        @Some(@Global(nextId, _)) =>
+          resolveGlobalId(env, idx, nextId, visited1),
+        @Some(@Projection(obj, key, _)) =>
+          match (resolveProjectionToGlobalId(env, idx, obj, key, visited1)) {
+            @Some(targetId) => resolveGlobalId(env, idx, targetId, visited1),
+            @None => id
+          },
+        _ => id
+      }
+
+  resolveGlobalRecordBody: (
+    GlobalEnv,
+    GlobalIndex,
+    CoreTerm,
+    SetMod.Set(String)
+  ) -> Maybe(ResolvedIndexedRecord)
+  resolveGlobalRecordBody <- (env, idx, expr, visited) =>
+    match (expr) {
+      @Global(id, _) =>
+        let resolved = resolveGlobalId(env, idx, id, visited) in
+        if SetMod.member<String>(visited, resolved) then
+          None
+        else
+          let visited1 = SetMod.insert<String>(visited, resolved) in
+          match (M.lookup<String, IndexedRecord>(idx.records, resolved)) {
+            @Some(fields) =>
+              Some({ ownerId = resolved, fields = fields, visited = visited1 }),
+            @None => None
+          },
+      @Projection(inner, field, _) =>
+        match (resolveGlobalRecordBody(env, idx, inner, visited)) {
+          @None => None,
+          @Some(rec) =>
+            match (M.lookup<String, IndexedEntry>(rec.fields, field)) {
+              @None => None,
+              @Some(@EntrySubRecord(recKey)) =>
+                match (M.lookup<String, IndexedRecord>(idx.records, recKey)) {
+                  @None => None,
+                  @Some(sub) =>
+                    Some({
+                      ownerId = recKey,
+                      fields = sub,
+                      visited = rec.visited
+                    })
+                },
+              @Some(@EntryGlobal(subId)) =>
+                resolveGlobalRecordBody(
+                  env,
+                  idx,
+                  Global(subId, None),
+                  rec.visited
+                ),
+              @Some(@EntryProj(subObj, subKey)) =>
+                resolveGlobalRecordBody(
+                  env,
+                  idx,
+                  Projection(subObj, subKey, None),
+                  rec.visited
+                ),
+              @Some(@EntryLam(_, _, _)) => None
+            }
+        },
+      _ => None
+    }
+
+  resolveProjectionToGlobalId: (
+    GlobalEnv,
+    GlobalIndex,
+    CoreTerm,
+    String,
+    SetMod.Set(String)
+  ) -> Maybe(String)
+  resolveProjectionToGlobalId <- (env, idx, obj, key, visited) =>
+    match (resolveGlobalRecordBody(env, idx, obj, visited)) {
+      @None => None,
+      @Some(rec) =>
+        match (M.lookup<String, IndexedEntry>(rec.fields, key)) {
+          @None => None,
+          @Some(@EntryGlobal(targetId)) =>
+            Some(resolveGlobalId(env, idx, targetId, rec.visited)),
+          @Some(@EntryProj(subObj, subKey)) =>
+            resolveProjectionToGlobalId(env, idx, subObj, subKey, rec.visited),
+          _ => None
+        }
+    }
+}
+
+ResolvedMethodLam = {
+  ownerId: String,
+  params: List(Binder),
+  body: CoreTerm,
+  span: Maybe(Span)
+}
+
+resolveProjectionToMethodLam: (GlobalEnv, GlobalIndex, CoreTerm, String) ->
+  Maybe(ResolvedMethodLam)
+resolveProjectionToMethodLam = (env, idx, obj, key) =>
+  match (resolveGlobalRecordBody(env, idx, obj, SetMod.empty<String>())) {
+    @None => None,
+    @Some(rec) =>
+      match (M.lookup<String, IndexedEntry>(rec.fields, key)) {
+        @Some(@EntryLam(params, lamBody, lamSpan)) =>
+          Some({
+            ownerId = rec.ownerId,
+            params = params,
+            body = lamBody,
+            span = lamSpan
+          }),
+        _ => None
+      }
+  }
+
+ParamInstanceRecord = {
+  ownerId: String,
+  params: List(Binder),
+  entries: List(RecordEntry),
+  lamSpan: Maybe(Span)
+}
+
+lookupParamInstanceRecord: (GlobalEnv, GlobalIndex, String) ->
+  Maybe(ParamInstanceRecord)
+lookupParamInstanceRecord = (env, idx, id) =>
+  let resolved = resolveGlobalId(env, idx, id, SetMod.empty<String>()) in
+  match (lookupRuntimeAliasBody(env, resolved)) {
+    @Some(@LamGroup(params, @RecordValue(entries, _), lamSpan)) =>
+      Some({
+        ownerId = resolved,
+        params = params,
+        entries = entries,
+        lamSpan = lamSpan
+      }),
+    _ => None
+  }
+
+mutual {
+  devirtTermList: (DevirtCtx, List(CoreTerm)) -> List(CoreTerm)
+  devirtTermList <- (ctx, terms) =>
+    match (terms) {
+      @[] => [],
+      @[t, ...rest] => [devirtTerm(ctx, t), ...devirtTermList(ctx, rest)]
+    }
+
+  devirtRecordEntries: (DevirtCtx, List(RecordEntry)) -> List(RecordEntry)
+  devirtRecordEntries <- (ctx, entries) =>
+    match (entries) {
+      @[] => [],
+      @[e, ...rest] => [
+        { ...e, value = devirtTerm(ctx, e.value) },
+        ...devirtRecordEntries(ctx, rest)
+      ]
+    }
+
+  devirtBranches: (DevirtCtx, List(CaseAlternative)) -> List(CaseAlternative)
+  devirtBranches <- (ctx, branches) =>
+    match (branches) {
+      @[] => [],
+      @[alt, ...rest] =>
+        let r1 = substBindersExtend(ctx, alt.indexBinders) in
+        let r2 = substBindersExtend(r1.ctx, alt.binders) in
+        let newBody = match (alt.body) {
+          @None => None,
+          @Some(bTerm) => Some(devirtTerm(r2.ctx, bTerm))
+        } in
+        let updated: CaseAlternative = {
+          ...alt,
+          indexBinders = r1.binders,
+          binders = r2.binders,
+          body = newBody
+        } in
+        [updated, ...devirtBranches(ctx, rest)]
+    }
+
+  devirtRecEntries: (DevirtCtx, DevirtCtx, List(RecEntry)) -> List(RecEntry)
+  devirtRecEntries <- (outerCtx, innerCtx, entries) =>
+    match (entries) {
+      @[] => [],
+      @[e, ...rest] =>
+        let updated: RecEntry = {
+          ...e,
+          type = substOnly(outerCtx, e.type),
+          body = devirtTerm(innerCtx, e.body)
+        } in
+        [updated, ...devirtRecEntries(outerCtx, innerCtx, rest)]
+    }
+
+  safeBetaStep: (
+    DevirtCtx,
+    List(Binder),
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> CoreTerm
+  safeBetaStep <- (betaCtx, params, lamBody, args, appSpan) =>
+    match (params) {
+      @[] => devirtTerm(betaCtx, lamBody),
+      @[b, ...restParams] =>
+        match (args) {
+          @[] => devirtTerm(betaCtx, lamBody),
+          @[a, ...restArgs] =>
+            let delta = betaCtx.outDepth - betaCtx.baseOutDepth in
+            let argAtCur = if delta == 0 then a else coreShift(a, delta, 0) in
+            let substOk = canSubstituteBinderWithUses(
+              betaCtx.outMults,
+              b,
+              argAtCur,
+              () => analyzeVarUsesInTelescope(restParams, lamBody, 0)
+            ) in
+            if substOk then
+              let nextCtx = pushSubstVal(betaCtx, argAtCur) in
+              safeBetaStep(nextCtx, restParams, lamBody, restArgs, appSpan)
+            else
+              let bOut = substBinder(betaCtx, b) in
+              let nextCtx = pushKeepBinder(betaCtx, b.multiplicity) in
+              let inner = safeBetaStep(
+                nextCtx,
+                restParams,
+                lamBody,
+                restArgs,
+                appSpan
+              ) in
+              Let(bOut, argAtCur, inner, appSpan)
+        }
+    }
+
+  safeBetaReduce: (
+    DevirtCtx,
+    List(Binder),
+    CoreTerm,
+    List(CoreTerm),
+    Maybe(Span)
+  ) -> CoreTerm
+  safeBetaReduce <- (ctx, params, lamBody, args, appSpan) =>
+    let betaCtx = makeBetaDevirtCtx(ctxWithBetaFuel(ctx, ctx.betaFuel - 1)) in
+    safeBetaStep(betaCtx, params, lamBody, args, appSpan)
+
+  applyDevirtProjection: (DevirtCtx, CoreTerm, String, Maybe(Span)) -> CoreTerm
+  applyDevirtProjection <- (ctx, expr1, key, span) =>
+    match (expr1) {
+      @RecordValue(entries, _) =>
+        match (findRecordEntry(entries, key)) {
+          @Some(entry) =>
+            if otherEntriesDroppablePure(ctx.outMults, entries, key) then
+              entry.value
+            else
+              Projection(expr1, key, span),
+          @None => Projection(expr1, key, span)
+        },
+      @Global(_, _) | @Projection(_, _, _) =>
+        match (
+          resolveProjectionToGlobalId(
+            ctx.globalEnv,
+            ctx.globalIndex,
+            expr1,
+            key,
+            SetMod.empty<String>()
+          )
+        ) {
+          @Some(targetId) => Global(targetId, span),
+          @None => Projection(expr1, key, span)
+        },
+      @AppGroup(@Global(instId, _), instArgs, _) =>
+        if ctx.inlineFuel <= 0 || ctx.betaFuel <= 0 then
+          Projection(expr1, key, span)
+        else
+          match (
+            lookupParamInstanceRecord(ctx.globalEnv, ctx.globalIndex, instId)
+          ) {
+            @None => Projection(expr1, key, span),
+            @Some(pInst) =>
+              if SetMod.member<String>(ctx.activeUnfolds, pInst.ownerId)
+                || listLenInt<Binder>(pInst.params)
+                  != listLenInt<CoreTerm>(instArgs) then
+                Projection(expr1, key, span)
+              else
+                match (findRecordEntry(pInst.entries, key)) {
+                  @None => Projection(expr1, key, span),
+                  @Some(entry) =>
+                    let isLam = match (entry.value) {
+                      @LamGroup(_, _, _) => True,
+                      _ => False
+                    } in
+                    if isLam
+                      || termSize(entry.value) > maxSuperclassInlineSize then
+                      Projection(expr1, key, span)
+                    else
+                      let instMults = paramsMultStackLoop(pInst.params, []) in
+                      if otherEntriesDroppablePure(
+                        instMults,
+                        pInst.entries,
+                        key
+                      ) then
+                        safeBetaReduce(
+                          ctxEnterUnfold(ctx, pInst.ownerId),
+                          pInst.params,
+                          entry.value,
+                          instArgs,
+                          span
+                        )
+                      else
+                        Projection(expr1, key, span)
+                }
+          },
+      @Let(b, val1, innerExpr, letSpan) =>
+        if ctx.betaFuel <= 0 then
+          Projection(expr1, key, span)
+        else
+          let canFloat = match (innerExpr) {
+            @RecordValue(
+              _,
+              _
+            ) | @Global(
+              _,
+              _
+            ) | @Projection(_, _, _) | @AppGroup(_, _, _) | @Let(_, _, _, _) =>
+              True,
+            _ => False
+          } in
+          if canFloat then
+            let innerCtx = pushKeepBinder(
+              ctxWithBetaFuel(ctx, ctx.betaFuel - 1),
+              b.multiplicity
+            ) in
+            let projected = applyDevirtProjection(
+              innerCtx,
+              innerExpr,
+              key,
+              span
+            ) in
+            Let(b, val1, projected, letSpan)
+          else
+            Projection(expr1, key, span),
+      _ => Projection(expr1, key, span)
+    }
+
+  applyDevirtApp: (DevirtCtx, CoreTerm, List(CoreTerm), Maybe(Span)) -> CoreTerm
+  applyDevirtApp <- (ctx, fn1, args1, span) =>
+    match (fn1) {
+      @LamGroup(params, lamBody, _) =>
+        if ctx.betaFuel > 0
+          && listLenInt<Binder>(params) == listLenInt<CoreTerm>(args1) then
+          safeBetaReduce(ctx, params, lamBody, args1, span)
+        else
+          AppGroup(fn1, args1, span),
+      @Projection(obj, key, projSpan) =>
+        if ctx.inlineFuel <= 0 || ctx.betaFuel <= 0 then
+          AppGroup(fn1, args1, span)
+        else
+          match (obj) {
+            @Global(_, _) | @Projection(_, _, _) =>
+              match (
+                resolveProjectionToMethodLam(
+                  ctx.globalEnv,
+                  ctx.globalIndex,
+                  obj,
+                  key
+                )
+              ) {
+                @None => AppGroup(fn1, args1, span),
+                @Some(meth) =>
+                  if !SetMod.member<String>(ctx.activeUnfolds, meth.ownerId)
+                    && listLenInt<Binder>(meth.params)
+                      == listLenInt<CoreTerm>(args1)
+                    && termSize(meth.body) <= maxInlineMethodSize then
+                    safeBetaReduce(
+                      ctxEnterUnfold(ctx, meth.ownerId),
+                      meth.params,
+                      meth.body,
+                      args1,
+                      span
+                    )
+                  else
+                    AppGroup(fn1, args1, span)
+              },
+            @AppGroup(@Global(instId, _), instArgs, _) =>
+              match (
+                lookupParamInstanceRecord(
+                  ctx.globalEnv,
+                  ctx.globalIndex,
+                  instId
+                )
+              ) {
+                @None => AppGroup(fn1, args1, span),
+                @Some(pInst) =>
+                  if SetMod.member<String>(ctx.activeUnfolds, pInst.ownerId)
+                    || listLenInt<Binder>(pInst.params)
+                      != listLenInt<CoreTerm>(instArgs) then
+                    AppGroup(fn1, args1, span)
+                  else
+                    match (findRecordEntry(pInst.entries, key)) {
+                      @None => AppGroup(fn1, args1, span),
+                      @Some(entry) =>
+                        match (entry.value) {
+                          @LamGroup(methParams, methBody, _) =>
+                            let instMults = paramsMultStackLoop(
+                              pInst.params,
+                              []
+                            ) in
+                            if listLenInt<Binder>(methParams)
+                              == listLenInt<CoreTerm>(args1)
+                              && termSize(methBody) <= maxInlineMethodSize
+                              && otherEntriesDroppablePure(
+                                instMults,
+                                pInst.entries,
+                                key
+                              ) then
+                              let unfoldCtx = ctxEnterUnfold(
+                                ctx,
+                                pInst.ownerId
+                              ) in
+                              let specFn = safeBetaReduce(
+                                unfoldCtx,
+                                pInst.params,
+                                entry.value,
+                                instArgs,
+                                projSpan
+                              ) in
+                              applyDevirtApp(unfoldCtx, specFn, args1, span)
+                            else
+                              AppGroup(fn1, args1, span),
+                          _ => AppGroup(fn1, args1, span)
+                        }
+                    }
+              },
+            _ => AppGroup(fn1, args1, span)
+          },
+      @Let(b, val1, innerFn, letSpan) =>
+        if ctx.betaFuel <= 0 then
+          AppGroup(fn1, args1, span)
+        else
+          let shiftedArgs = mapList<CoreTerm, CoreTerm>(
+            args1,
+            a => coreShift(a, 1, 0)
+          ) in
+          let innerCtx = pushKeepBinder(
+            ctxWithBetaFuel(ctx, ctx.betaFuel - 1),
+            b.multiplicity
+          ) in
+          let applied = applyDevirtApp(innerCtx, innerFn, shiftedArgs, span) in
+          Let(b, val1, applied, letSpan),
+      _ => AppGroup(fn1, args1, span)
+    }
+
+  devirtTerm: (DevirtCtx, CoreTerm) -> CoreTerm
+  devirtTerm <- (ctx, term) =>
+    match (term) {
+      @Var(index, span) =>
+        if !ctx.hasSubst then term else lookupSubstVar(ctx, index, 0, span),
+      @Global(id, span) =>
+        let resolved = resolveGlobalId(
+          ctx.globalEnv,
+          ctx.globalIndex,
+          id,
+          SetMod.empty<String>()
+        ) in
+        if resolved == id then term else Global(resolved, span),
+      @Literal(_, _) | @Meta(_, _) => term,
+      @Universe(
+        _,
+        _
+      ) | @PiGroup(
+        _,
+        _,
+        _,
+        _,
+        _,
+        _
+      ) | @RecordType(
+        _,
+        _
+      ) | @Choice(
+        _,
+        _,
+        _
+      ) | @Newtype(
+        _,
+        _,
+        _
+      ) | @CoreRefl(
+        _,
+        _,
+        _
+      ) | @Rewrite(
+        _,
+        _,
+        _,
+        _
+      ) | @CoreAcc(
+        _,
+        _,
+        _,
+        _
+      ) | @CoreAccIntro(_, _, _, _, _) | @MultiplicityType(_, _, _) =>
+        substOnly(ctx, term),
+      @LamGroup(params, body, span) =>
+        let r = substBindersExtend(ctx, params) in
+        LamGroup(r.binders, devirtTerm(r.ctx, body), span),
+      @AppGroup(fnTerm, args, span) =>
+        let fn1 = devirtTerm(ctx, fnTerm) in
+        let args1 = devirtTermList(ctx, args) in
+        applyDevirtApp(ctx, fn1, args1, span),
+      @RecordValue(entries, span) =>
+        RecordValue(devirtRecordEntries(ctx, entries), span),
+      @Projection(expr, key, span) =>
+        let expr1 = devirtTerm(ctx, expr) in
+        applyDevirtProjection(ctx, expr1, key, span),
+      @Let(binder, value, body, span) =>
+        let val1 = devirtTerm(ctx, value) in
+        let substOk = canSubstituteBinderWithUses(
+          ctx.outMults,
+          binder,
+          val1,
+          () => analyzeVarUses(body, 0)
+        ) in
+        if substOk then
+          devirtTerm(pushSubstVal(ctx, val1), body)
+        else
+          let bOut = substBinder(ctx, binder) in
+          let innerCtx = pushKeepBinder(ctx, binder.multiplicity) in
+          let body1 = devirtTerm(innerCtx, body) in
+          if binder.multiplicity == Default && isInferableNonRecord(val1) then
+            match (body1) {
+              @Var(0, _) => val1,
+              @Projection(@Var(0, _), k, psp) =>
+                applyDevirtProjection(ctx, val1, k, psp),
+              _ => Let(bOut, val1, body1, span)
+            }
+          else
+            Let(bOut, val1, body1, span),
+      @Constructor(owner, name, uid, payloads, span) =>
+        Constructor(
+          substOnly(ctx, owner),
+          name,
+          uid,
+          devirtTermList(ctx, payloads),
+          span
+        ),
+      @Case(expr, scrType, resType, motive, branches, span) =>
+        let expr1 = devirtTerm(ctx, expr) in
+        let newMotive = match (motive) {
+          @None => None,
+          @Some(m) => Some(substOnly(ctx, m))
+        } in
+        Case(
+          expr1,
+          substOnly(ctx, scrType),
+          substOnly(ctx, resType),
+          newMotive,
+          devirtBranches(ctx, branches),
+          span
+        ),
+      @RecGroup(entries, span) =>
+        let innerCtx = pushKeepDefaultMany(
+          ctx,
+          listLenInt<RecEntry>(entries)
+        ) in
+        RecGroup(devirtRecEntries(ctx, innerCtx, entries), span),
+      @WfRec(ev, step, indices, span) =>
+        WfRec(
+          substOnly(ctx, ev),
+          devirtTerm(ctx, step),
+          devirtTermList(ctx, indices),
+          span
+        ),
+      @Coerce(inner, ty, span) =>
+        Coerce(devirtTerm(ctx, inner), substOnly(ctx, ty), span)
+    }
+}
+
+shouldDevirtDef: CoreDef -> Bool
+shouldDevirtDef = def =>
+  (def.kind == DefAlias
+    || def.kind == DefFunction
+    || def.kind == DefRecursiveFunction)
+    && def.valueMultiplicity != Erased
+    && !isTypeSignature(def.signature)
+
+devirtDefWithIndex: (GlobalEnv, GlobalIndex, CoreDef) -> CoreDef
+devirtDefWithIndex = (env, idx, def) =>
+  if !shouldDevirtDef(def) then
+    def
+  else
+    match (def.body) {
+      @None => def,
+      @Some(body) =>
+        let ctx = makeRootDevirtCtx(
+          env,
+          idx,
+          SetMod.insert<String>(SetMod.empty<String>(), def.id)
+        ) in
+        { ...def, body = Some(devirtTerm(ctx, body)) }
+    }
+
+devirtDef: (GlobalEnv, CoreDef) -> CoreDef
+devirtDef = (env, def) => devirtDefWithIndex(env, buildGlobalIndex(env), def)
+
+devirtDefsLoop: (
+  GlobalEnv,
+  GlobalIndex,
+  List(CoreDef),
+  M.Map(String, CoreDef),
+  List(CoreDef)
+) -> { defs: List(CoreDef), map: M.Map(String, CoreDef) }
+devirtDefsLoop <- (env, idx, defs, accMap, revAcc) =>
+  match (defs) {
+    @[] => { defs = reverse<CoreDef>(revAcc), map = accMap },
+    @[def, ...rest] =>
+      let updated = devirtDefWithIndex(env, idx, def) in
+      let nextMap = M.insert<String, CoreDef>(accMap, updated.id, updated) in
+      devirtDefsLoop(env, idx, rest, nextMap, [updated, ...revAcc])
+  }
+
+remapDefsLoop: (
+  GlobalEnv,
+  GlobalIndex,
+  List(CoreDef),
+  M.Map(String, CoreDef),
+  List(CoreDef)
+) -> List(CoreDef)
+remapDefsLoop <- (env, idx, defs, rewrittenMap, revAcc) =>
+  match (defs) {
+    @[] => reverse<CoreDef>(revAcc),
+    @[def, ...rest] =>
+      let updated = match (M.lookup<String, CoreDef>(rewrittenMap, def.id)) {
+        @Some(found) => found,
+        @None => devirtDefWithIndex(env, idx, def)
+      } in
+      remapDefsLoop(env, idx, rest, rewrittenMap, [updated, ...revAcc])
+  }
+
+devirtTermInEnv: (GlobalEnv, CoreTerm) -> CoreTerm
+devirtTermInEnv = (env, term) =>
+  devirtTerm(
+    makeRootDevirtCtx(env, buildGlobalIndex(env), SetMod.empty<String>()),
+    term
+  )
+
+devirtProgram: CheckedProgram -> CheckedProgram
+devirtProgram = checked =>
+  let env = checked.globalEnv in
+  let idx = buildGlobalIndex(env) in
+  match (checked.runtimeDefinitions) {
+    @[] =>
+      let r = devirtDefsLoop(
+        env,
+        idx,
+        checked.definitions,
+        M.empty<String, CoreDef>(),
+        []
+      ) in
+      { ...checked, definitions = r.defs },
+    rtDefs =>
+      let r = devirtDefsLoop(
+        env,
+        idx,
+        rtDefs,
+        M.empty<String, CoreDef>(),
+        []
+      ) in
+      let newDefs = remapDefsLoop(env, idx, checked.definitions, r.map, []) in
+      { ...checked, definitions = newDefs, runtimeDefinitions = r.defs }
+  }
+
+export { devirtTermInEnv, devirtDef, devirtProgram }
