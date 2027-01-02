@@ -935,7 +935,14 @@ inferExpr = (tables, ip, env, expr) =>
             closure = None
           },
         @None => mkSimpleRes(Some(TyUnknown))
-      }
+      },
+    @EBox(ty, _) =>
+      match (ty) {
+        @TyUnboxedStruct(layoutId) =>
+          mkSimpleRes(Some(TyRecord(Some(layoutId)))),
+        _ => mkSimpleRes(Some(TyUnknown))
+      },
+    @EUnbox(ty, _) => mkSimpleRes(Some(ty))
   }
 
 bindLocalVar: (FnLocalEnv, VarId, Maybe(CirType), ExprInferRes) -> FnLocalEnv
@@ -1674,7 +1681,15 @@ observeExprCallSites = (env, expr, obs) =>
         obs.readViewNonLocalUse
       )
     },
-    @EGlobalGet(_) => obs
+    @EGlobalGet(_) => obs,
+    @EBox(_, atom) | @EUnbox(_, atom) => {
+      ...obs,
+      readViewNonLocalUse = markAtomsUsedOutsideReadView(
+        env.closures,
+        [atom],
+        obs.readViewNonLocalUse
+      )
+    }
   }
 
 mutual {

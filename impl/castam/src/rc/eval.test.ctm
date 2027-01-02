@@ -7,11 +7,20 @@
   expectTrue,
   expectAll
 } = import("std:test")
-@{ CtorTag, EntryKind } = import("erased/ast")
+Floats = import("std:float")
+@{
+  CtorTag,
+  EntryKind,
+  LayoutDef,
+  MultHint,
+  ReprHint,
+  SimdKind
+} = import("erased/ast")
 @{
   VarId,
   FnId,
   Mult,
+  ScalarKind,
   CirType,
   CirParam,
   CirLit,
@@ -2557,6 +2566,252 @@ tests = [
                 expectEq(res.io.exitCode, Some(36)),
                 expectEq(res.stats.finalLive, 0),
                 expectTrue(res.stats.marksShared > 0)
+              ]),
+            @Err(msg) => expectEq(msg, "Ok")
+          }
+      ),
+      test(
+        "EUnbox borrows boxed Float64 and Vec4f32 safely across multiple reads and FBIP record reuse with zero leaks",
+        () =>
+          let bumpBoxedRecFn: CirFn = {
+            id = "bumpBoxedRec",
+            name = Some("bumpBoxedRec"),
+            params = [mkParam(0, "rec", TyRecord(None))],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(1, "bf", TyUnknown),
+              EProj(AVar(0), 0, Some("f")),
+              BLet(
+                mkParam(2, "bv", TyUnknown),
+                EProj(AVar(0), 1, Some("v")),
+                BLet(
+                  mkParam(3, "f1", TyScalar(SFloat64)),
+                  EUnbox(TyScalar(SFloat64), AVar(1)),
+                  BLet(
+                    mkParam(4, "f2", TyScalar(SFloat64)),
+                    EUnbox(TyScalar(SFloat64), AVar(1)),
+                    BLet(
+                      mkParam(5, "v1", TySimd(Simd4f32)),
+                      EUnbox(TySimd(Simd4f32), AVar(2)),
+                      BLet(
+                        mkParam(6, "v2", TySimd(Simd4f32)),
+                        EUnbox(TySimd(Simd4f32), AVar(2)),
+                        BLet(
+                          mkParam(7, "fsum", TyScalar(SFloat64)),
+                          EOracleCall("std:addFloat", [AVar(3), AVar(4)]),
+                          BLet(
+                            mkParam(8, "vsum", TySimd(Simd4f32)),
+                            EOracleCall("std:vec4f32Add", [AVar(5), AVar(6)]),
+                            BLet(
+                              mkParam(9, "fsumBox", TyUnknown),
+                              EBox(TyScalar(SFloat64), AVar(7)),
+                              BLet(
+                                mkParam(10, "vsumBox", TyUnknown),
+                                EBox(TySimd(Simd4f32), AVar(8)),
+                                BLet(
+                                  mkParam(11, "out", TyRecord(None)),
+                                  EMakeRecord([AVar(9), AVar(10)]),
+                                  BReturn(AVar(11))
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "bf0", TyUnknown),
+              EBox(TyScalar(SFloat64), ALit(LitFloatBits(Floats.toBits(2.5)))),
+              BLet(
+                mkParam(1, "s32", TyScalar(SFloat32)),
+                EOracleCall("std:float32FromInt", [ALit(LitInt(3))]),
+                BLet(
+                  mkParam(2, "v0", TySimd(Simd4f32)),
+                  EOracleCall("std:vec4f32Splat", [AVar(1)]),
+                  BLet(
+                    mkParam(3, "bv0", TyUnknown),
+                    EBox(TySimd(Simd4f32), AVar(2)),
+                    BLet(
+                      mkParam(4, "rec0", TyRecord(None)),
+                      EMakeRecord([AVar(0), AVar(3)]),
+                      BLet(
+                        mkParam(5, "rec1", TyRecord(None)),
+                        ECallDirect("bumpBoxedRec", [AVar(4)]),
+                        BLet(
+                          mkParam(6, "rf", TyUnknown),
+                          EProj(AVar(5), 0, Some("f")),
+                          BLet(
+                            mkParam(7, "rv", TyUnknown),
+                            EProj(AVar(5), 1, Some("v")),
+                            BLet(
+                              mkParam(8, "uf", TyScalar(SFloat64)),
+                              EUnbox(TyScalar(SFloat64), AVar(6)),
+                              BLet(
+                                mkParam(9, "uv", TySimd(Simd4f32)),
+                                EUnbox(TySimd(Simd4f32), AVar(7)),
+                                BLet(
+                                  mkParam(10, "rsum", TyScalar(SFloat32)),
+                                  EOracleCall(
+                                    "std:vec4f32ReduceAdd",
+                                    [AVar(9)]
+                                  ),
+                                  BLet(
+                                    mkParam(11, "ufb", TyUnknown),
+                                    EBox(TyScalar(SFloat64), AVar(8)),
+                                    BLet(
+                                      mkParam(12, "rsb", TyUnknown),
+                                      EBox(TyScalar(SFloat32), AVar(10)),
+                                      BLet(
+                                        mkParam(13, "pair", TyRecord(None)),
+                                        EMakeRecord([AVar(11), AVar(12)]),
+                                        BReturn(AVar(13))
+                                      )
+                                    )
+                                  )
+                                )
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          expectLoweredOk(
+            mkCirProg(
+              [bumpBoxedRecFn, mainFn],
+              [],
+              Some("main"),
+              Some(EntryZero)
+            ),
+            "{5.0, 24.0}"
+          )
+      ),
+      test(
+        "RUnbox detects UseAfterFree when boxed operand was freed before unboxing",
+        () =>
+          let mainFn: RcFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyUnknown,
+            body = RLet(
+              mkRcParam(0, "bf", TyUnknown, Owned),
+              RBox(TyScalar(SFloat64), ALit(LitFloatBits(Floats.toBits(1.25)))),
+              RDec(
+                0,
+                RLet(
+                  mkRcParam(1, "u", TyScalar(SFloat64), Owned),
+                  RUnbox(TyScalar(SFloat64), AVar(0)),
+                  RLet(
+                    mkRcParam(2, "out", TyUnknown, Owned),
+                    RBox(TyScalar(SFloat64), AVar(1)),
+                    RReturn(AVar(2))
+                  )
+                )
+              )
+            )
+          } in
+          let rcProg = mkRcProg([mainFn], Some("main"), Some(EntryZero)) in
+          match (evalProgramRcVirtual(rcProg, emptyVirtualIo([], []))) {
+            @Err(@UseAfterFree(_, "unbox")) => expectTrue(True),
+            @Err(other) => expectEq(show(other), "UseAfterFree(_, unbox)"),
+            @Ok(res) => expectEq(res.formatted, "UseAfterFree")
+          }
+      ),
+      test(
+        "immediate unboxed UInt64 (>2^62), Vec4f32, and TyUnboxedStruct execute with zero heap allocs and zero leaks",
+        () =>
+          let layouts: List(LayoutDef) = [
+            RecordLayout(
+              "VecPair",
+              [
+                {
+                  slot = 0,
+                  name = "v",
+                  mult = MultDefault,
+                  repr = ReprSimd(Simd4f32)
+                },
+                { slot = 1, name = "u", mult = MultDefault, repr = ReprUInt64 }
+              ]
+            )
+          ] in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(Some("VecPair")),
+            body = BLet(
+              mkParam(0, "f", TyScalar(SFloat32)),
+              EOracleCall("std:float32FromInt", [ALit(LitInt(2))]),
+              BLet(
+                mkParam(1, "v", TySimd(Simd4f32)),
+                EOracleCall("std:vec4f32Splat", [AVar(0)]),
+                BLet(
+                  mkParam(2, "u", TyScalar(SUInt64)),
+                  EOracleCall(
+                    "std:intToUInt64",
+                    [ALit(LitInt(18446744073709551615))]
+                  ),
+                  BLet(
+                    mkParam(3, "st", TyUnboxedStruct("VecPair")),
+                    EMakeRecord([AVar(1), AVar(2)]),
+                    BLet(
+                      mkParam(4, "sv", TySimd(Simd4f32)),
+                      EProj(AVar(3), 0, Some("v")),
+                      BLet(
+                        mkParam(5, "su", TyScalar(SUInt64)),
+                        EProj(AVar(3), 1, Some("u")),
+                        BLet(
+                          mkParam(6, "v2", TySimd(Simd4f32)),
+                          EOracleCall("std:vec4f32Add", [AVar(4), AVar(4)]),
+                          BLet(
+                            mkParam(7, "st2", TyUnboxedStruct("VecPair")),
+                            EMakeRecord([AVar(6), AVar(5)]),
+                            BLet(
+                              mkParam(8, "boxed", TyRecord(Some("VecPair"))),
+                              EBox(TyUnboxedStruct("VecPair"), AVar(7)),
+                              BReturn(AVar(8))
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let prog: CirProgram = {
+            layouts = layouts,
+            oracles = [],
+            ffi = [],
+            globals = [],
+            fns = [mainFn],
+            entry = Some("main"),
+            entryKind = Some(EntryZero)
+          } in
+          match (runLoweredVirtual(prog, [], [])) {
+            @Ok(res) =>
+              expectAll([
+                expectEq(res.formatted, "{#<vec4f32>, 18446744073709551615}"),
+                expectEq(res.stats.finalLive, 0),
+                // Only final EBox allocates HRecord + HSimd + HBigInt (3 objects), zero intermediate RC
+                expectEq(res.stats.allocs, 3),
+                expectEq(res.stats.incs, 0)
               ]),
             @Err(msg) => expectEq(msg, "Ok")
           }

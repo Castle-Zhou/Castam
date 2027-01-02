@@ -271,7 +271,8 @@ checkExpr = (fnId, expr, arities, globalIds, varScope, st) =>
       if Sets.member(globalIds, globalId) then
         st
       else
-        addFnErr(st, UndeclaredGlobal(fnId, globalId))
+        addFnErr(st, UndeclaredGlobal(fnId, globalId)),
+    @EBox(_, atom) | @EUnbox(_, atom) => checkAtom(fnId, atom, varScope, st)
   }
 
 mutual {

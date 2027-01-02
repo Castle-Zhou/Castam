@@ -153,7 +153,9 @@ substExpr = (subst, expr) =>
     @EOracleCall(oracleId, args) =>
       EOracleCall(oracleId, substAtoms(subst, args)),
     @EForeignCall(ffiId, args) => EForeignCall(ffiId, substAtoms(subst, args)),
-    @EGlobalGet(_) => expr
+    @EGlobalGet(_) => expr,
+    @EBox(ty, atom) => EBox(ty, substAtom(subst, atom)),
+    @EUnbox(ty, atom) => EUnbox(ty, substAtom(subst, atom))
   }
 
 mutual {

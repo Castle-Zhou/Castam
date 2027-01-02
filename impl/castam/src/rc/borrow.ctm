@@ -15,6 +15,7 @@ Sets = import("std:set")
 } = import("cir/ast")
 @{
   RcOwnership,
+  isStaticallyImmediate,
   isPrimitiveCtor,
   isPrimitiveScrutType,
   collectRecordArities
@@ -363,12 +364,21 @@ mutual {
           _ => projected
         } in
         let owned1 = match (expr) {
-          @EAtom(_) | @EProj(_, _, _) | @EForeignCall(_, _) | @EGlobalGet(_) =>
+          @EAtom(
+            _
+          ) | @EProj(
+            _,
+            _,
+            _
+          ) | @EForeignCall(
+            _,
+            _
+          ) | @EGlobalGet(_) | @EBox(_, _) | @EUnbox(_, _) =>
             owned,
           @EMakeCtor(_, _, _, args) => markAtomsOwned(args, aliases, owned),
           @EMakeRecord(args) =>
             let o1 = markAtomsOwned(args, aliases, owned) in
-            if inLoop then
+            if inLoop || isStaticallyImmediate(param.ty) then
               o1
             else
               markProjectedRecordsOwned(

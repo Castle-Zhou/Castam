@@ -4,7 +4,18 @@ Maps = import("std:map")
 Sets = import("std:set")
 Strings = import("std:string")
 @{ CtorTag, EntryKind } = import("erased/ast")
-@{ VarId, FnId, JpId, CirLit, CirAtom, CirGlobalInit } = import("cir/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  ScalarKind,
+  CirType,
+  CirLit,
+  CirAtom,
+  CirGlobalInit,
+  isUnboxedRepr
+} = import("cir/ast")
+@{ UnboxedStructInfo, collectUnboxedStructs } = import("cir/unbox")
 @{
   RcParam,
   RcExpr,
@@ -47,7 +58,7 @@ SmallIntMin = -4611686018427387904
 SmallIntMax: Int
 SmallIntMax = 4611686018427387903
 
-RcVal = choice {
+RcVal <- choice {
   RVUnit,
   RVBool(Bool),
   RVChar(Char),
@@ -55,6 +66,9 @@ RcVal = choice {
   RVSmallNat(Int),
   RVFin(Int),
   RVFloat(Float),
+  RVUnboxedInt(Int),
+  RVSimd(SimdVal),
+  RVUnboxedStruct(layoutId: String, fields: List(RcVal)),
   RVHandle(HandleKind),
   RVMask(SimdVal),
   RVRef(ObjId),
@@ -64,6 +78,7 @@ RcVal = choice {
 HeapPayload = choice {
   HBigInt(Int),
   HBigNat(Int),
+  HBoxedFloat(Float),
   HString(String),
   HCtor(
     tag: CtorTag,
@@ -144,7 +159,11 @@ FnMap = Maps.Map(FnId, RcFn)
 
 GlobalInitMap = Maps.Map(String, FnId)
 
-RcEvalCtx = { fns: FnMap, globalInits: GlobalInitMap }
+RcEvalCtx = {
+  fns: FnMap,
+  globalInits: GlobalInitMap,
+  unboxedStructs: Maps.Map(String, UnboxedStructInfo)
+}
 
 RcGlobalState = {
   cache: Maps.Map(String, RcVal),
@@ -333,7 +352,11 @@ payloadChildren =
   <| @HMutSlice(backing, _, _) => [RVRef(backing)]
   <| @HBigInt(
     _
-  ) | @HBigNat(_) | @HString(_) | @HSimd(_) | @HSeed(_) | @HSlotToken(_, _) => []
+  ) | @HBigNat(
+    _
+  ) | @HBoxedFloat(
+    _
+  ) | @HString(_) | @HSimd(_) | @HSeed(_) | @HSlotToken(_, _) => []
 
 heapAlloc: (Heap, HeapPayload) -> RcValHeap
 heapAlloc = (heap, payload) =>
@@ -758,6 +781,12 @@ mutual {
       @RVSmallNat(n) => Ok(VNat(n)),
       @RVFin(n) => Ok(VFin(n)),
       @RVFloat(f) => Ok(VFloat(f)),
+      @RVUnboxedInt(n) => Ok(VInt(n)),
+      @RVSimd(sv) => Ok(VSimd(sv)),
+      @RVUnboxedStruct(_, fields) =>
+        let @Ok(cirFields) = rcValsToCirValsAcc(heap, fields, op, [])
+          else! @Err(e) => Err(e) in
+        Ok(VRecord(cirFields)),
       @RVHandle(kind) => Ok(VHandle(kind)),
       @RVMask(sv) => Ok(VSimd(sv)),
       @RVResetSlot(@Some(id)) =>
@@ -769,6 +798,7 @@ mutual {
         match (obj.payload) {
           @HBigInt(n) => Ok(VInt(n)),
           @HBigNat(n) => Ok(VNat(n)),
+          @HBoxedFloat(f) => Ok(VFloat(f)),
           @HString(s) => Ok(VString(s)),
           @HSimd(sv) => Ok(VSimd(sv)),
           @HSeed(seed) => Ok(VSeed(seed)),
@@ -933,8 +963,311 @@ buildGlobalInitMap <- (globals, acc) =>
 buildCtx: CirRcProgram -> RcEvalCtx
 buildCtx = prog => {
   fns = buildFnMap(prog.fns, Maps.empty()),
-  globalInits = buildGlobalInitMap(prog.globals, Maps.empty())
+  globalInits = buildGlobalInitMap(prog.globals, Maps.empty()),
+  unboxedStructs = collectUnboxedStructs(prog.layouts)
 }
+
+structFieldTypes: (RcEvalCtx, String) -> List(CirType)
+structFieldTypes = (ctx, layoutId) =>
+  match (Maps.lookup(ctx.unboxedStructs, layoutId)) {
+    @Some(info) => info.fieldTypes,
+    @None => []
+  }
+
+mutual {
+  cirValsToRcValsForTypesAcc: (
+    RcEvalCtx,
+    Heap,
+    List(CirVal),
+    List(CirType),
+    List(RcVal)
+  ) -> RcValsHeap
+  cirValsToRcValsForTypesAcc <- (ctx, heap, vals, tys, revAcc) =>
+    match (vals) {
+      @[] => { vals = reverse(revAcc), heap = heap },
+      @[v, ...vRest] =>
+        let ty = match (tys) {
+          @[t, ..._] => t,
+          @[] => TyUnknown
+        } in
+        let tRest: List(CirType) = match (tys) {
+          @[_, ...ts] => ts,
+          @[] => []
+        } in
+        let r = cirValToRcValForType(ctx, heap, v, ty) in
+        cirValsToRcValsForTypesAcc(
+          ctx,
+          r.heap,
+          vRest,
+          tRest,
+          [r.val, ...revAcc]
+        )
+    }
+
+  cirValToRcValForType: (RcEvalCtx, Heap, CirVal, CirType) -> RcValHeap
+  cirValToRcValForType <- (ctx, heap, val, expectedTy) =>
+    if !isUnboxedRepr(expectedTy) then
+      cirValToRcVal(heap, val)
+    else
+      match (expectedTy, val) {
+        (@TyScalar(@SFloat32 | @SFloat64), @VFloat(f)) => {
+          val = RVFloat(f),
+          heap = heap
+        },
+        (@TyScalar(_), @VInt(n)) => { val = RVUnboxedInt(n), heap = heap },
+        (@TySimd(_), @VSimd(sv)) => { val = RVSimd(sv), heap = heap },
+        (@TyMask(_), @VSimd(sv)) => { val = RVMask(sv), heap = heap },
+        (@TyBool, @VBool(b)) => { val = RVBool(b), heap = heap },
+        (@TyChar, @VChar(c)) => { val = RVChar(c), heap = heap },
+        (@TyUnboxedStruct(layoutId), @VRecord(slots)) =>
+          let fieldTys = structFieldTypes(ctx, layoutId) in
+          let conv = cirValsToRcValsForTypesAcc(
+            ctx,
+            heap,
+            slots,
+            fieldTys,
+            []
+          ) in
+          { val = RVUnboxedStruct(layoutId, conv.vals), heap = conv.heap },
+        _ => cirValToRcVal(heap, val)
+      }
+}
+
+mutual {
+  boxFieldValsAcc: (RcEvalCtx, Heap, List(RcVal), List(CirType), List(RcVal)) ->
+    Result(RcValsHeap, RcError)
+  boxFieldValsAcc <- (ctx, heap, vals, tys, revAcc) =>
+    match (vals) {
+      @[] => Ok({ vals = reverse(revAcc), heap = heap }),
+      @[v, ...vRest] =>
+        let ty = match (tys) {
+          @[t, ..._] => t,
+          @[] => TyUnknown
+        } in
+        let tRest: List(CirType) = match (tys) {
+          @[_, ...ts] => ts,
+          @[] => []
+        } in
+        let @Ok(r) = boxRcVal(ctx, heap, ty, v) else! @Err(e) => Err(e) in
+        boxFieldValsAcc(ctx, r.heap, vRest, tRest, [r.val, ...revAcc])
+    }
+
+  boxRcVal: (RcEvalCtx, Heap, CirType, RcVal) -> Result(RcValHeap, RcError)
+  boxRcVal <- (ctx, heap, ty, val) =>
+    let @Ok(_) = ensureLiveNonSlot(heap, val, "box") else! @Err(e) => Err(e) in
+    match (ty) {
+      @TyScalar(@SFloat32 | @SFloat64) =>
+        match (val) {
+          @RVFloat(f) => Ok(heapAlloc(heap, HBoxedFloat(f))),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "box")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HBoxedFloat(f) => Ok(heapAlloc(heap, HBoxedFloat(f))),
+              _ => Err(EvalFailure(RuntimeTrap("box float on non-float value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("box float on non-float value")))
+        },
+      @TyScalar(@SInt64 | @SUInt64) =>
+        match (val) {
+          @RVUnboxedInt(n) | @RVSmallInt(n) => Ok(allocIntVal(heap, n)),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "box")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HBigInt(n) => Ok(allocIntVal(heap, n)),
+              _ => Err(EvalFailure(RuntimeTrap("box int64 on non-int value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("box int64 on non-int value")))
+        },
+      @TyScalar(_) =>
+        match (val) {
+          @RVUnboxedInt(n) | @RVSmallInt(n) =>
+            Ok({ val = RVSmallInt(n), heap = heap }),
+          _ => Err(EvalFailure(RuntimeTrap("box scalar on non-int value")))
+        },
+      @TySimd(_) =>
+        match (val) {
+          @RVSimd(sv) => Ok(heapAlloc(heap, HSimd(sv))),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "box")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HSimd(sv) => Ok(heapAlloc(heap, HSimd(sv))),
+              _ => Err(EvalFailure(RuntimeTrap("box simd on non-simd value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("box simd on non-simd value")))
+        },
+      @TyMask(_) | @TyBool | @TyChar | @TyUnit | @TyErased =>
+        Ok({ val = val, heap = heap }),
+      @TyUnboxedStruct(layoutId) =>
+        let fieldTys = structFieldTypes(ctx, layoutId) in
+        match (val) {
+          @RVUnboxedStruct(_, fields) =>
+            let @Ok(boxed) = boxFieldValsAcc(ctx, heap, fields, fieldTys, [])
+              else! @Err(e) => Err(e) in
+            Ok(heapAlloc(boxed.heap, HRecord(boxed.vals))),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "box")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HRecord(slots) =>
+                let @Ok(h1) = heapIncList(heap, slots)
+                  else! @Err(e) => Err(e) in
+                Ok(heapAlloc(h1, HRecord(slots))),
+              _ =>
+                Err(EvalFailure(RuntimeTrap("box struct on non-struct value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("box struct on non-struct value")))
+        },
+      _ => Ok({ val = val, heap = heap })
+    }
+}
+
+mutual {
+  unboxFieldValsAcc: (
+    RcEvalCtx,
+    Heap,
+    List(RcVal),
+    List(CirType),
+    List(RcVal)
+  ) -> Result(List(RcVal), RcError)
+  unboxFieldValsAcc <- (ctx, heap, vals, tys, revAcc) =>
+    match (vals) {
+      @[] => Ok(reverse(revAcc)),
+      @[v, ...vRest] =>
+        let ty = match (tys) {
+          @[t, ..._] => t,
+          @[] => TyUnknown
+        } in
+        let tRest: List(CirType) = match (tys) {
+          @[_, ...ts] => ts,
+          @[] => []
+        } in
+        let @Ok(uv) = unboxRcVal(ctx, heap, ty, v) else! @Err(e) => Err(e) in
+        unboxFieldValsAcc(ctx, heap, vRest, tRest, [uv, ...revAcc])
+    }
+
+  unboxRcVal: (RcEvalCtx, Heap, CirType, RcVal) -> Result(RcVal, RcError)
+  unboxRcVal <- (ctx, heap, ty, val) =>
+    let @Ok(_) = ensureLiveNonSlot(heap, val, "unbox")
+      else! @Err(e) => Err(e) in
+    match (ty) {
+      @TyScalar(@SFloat32 | @SFloat64) =>
+        match (val) {
+          @RVFloat(f) => Ok(RVFloat(f)),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "unbox")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HBoxedFloat(f) => Ok(RVFloat(f)),
+              _ =>
+                Err(EvalFailure(RuntimeTrap("unbox float on non-float value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("unbox float on non-float value")))
+        },
+      @TyScalar(_) =>
+        match (val) {
+          @RVUnboxedInt(n) | @RVSmallInt(n) => Ok(RVUnboxedInt(n)),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "unbox")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HBigInt(n) => Ok(RVUnboxedInt(n)),
+              _ =>
+                Err(EvalFailure(RuntimeTrap("unbox scalar on non-int value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("unbox scalar on non-int value")))
+        },
+      @TySimd(_) =>
+        match (val) {
+          @RVSimd(sv) => Ok(RVSimd(sv)),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "unbox")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HSimd(sv) => Ok(RVSimd(sv)),
+              _ => Err(EvalFailure(RuntimeTrap("unbox simd on non-simd value")))
+            },
+          _ => Err(EvalFailure(RuntimeTrap("unbox simd on non-simd value")))
+        },
+      @TyMask(_) =>
+        match (val) {
+          @RVMask(sv) => Ok(RVMask(sv)),
+          _ => Err(EvalFailure(RuntimeTrap("unbox mask on non-mask value")))
+        },
+      @TyBool =>
+        match (val) {
+          @RVBool(b) => Ok(RVBool(b)),
+          _ => Err(EvalFailure(RuntimeTrap("unbox bool on non-bool value")))
+        },
+      @TyChar =>
+        match (val) {
+          @RVChar(c) => Ok(RVChar(c)),
+          _ => Err(EvalFailure(RuntimeTrap("unbox char on non-char value")))
+        },
+      @TyUnboxedStruct(layoutId) =>
+        let fieldTys = structFieldTypes(ctx, layoutId) in
+        match (val) {
+          @RVUnboxedStruct(_, fields) => Ok(RVUnboxedStruct(layoutId, fields)),
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(heap, id, "unbox")
+              else! @Err(e) => Err(e) in
+            match (obj.payload) {
+              @HRecord(slots) =>
+                let @Ok(unboxed) = unboxFieldValsAcc(
+                  ctx,
+                  heap,
+                  slots,
+                  fieldTys,
+                  []
+                )
+                  else! @Err(e) => Err(e) in
+                Ok(RVUnboxedStruct(layoutId, unboxed)),
+              _ =>
+                Err(
+                  EvalFailure(RuntimeTrap("unbox struct on non-record value"))
+                )
+            },
+          _ => Err(EvalFailure(RuntimeTrap("unbox struct on non-record value")))
+        },
+      _ => Ok(val)
+    }
+}
+
+// Simulate ctm_fn_N_apply boundary: unbox and dec Owned boxed args for unboxed params
+prepareIndirectCallArgsAcc: (
+  RcEvalCtx,
+  Heap,
+  List(RcParam),
+  List(RcVal),
+  List(RcVal)
+) -> Result(RcValsHeap, RcError)
+prepareIndirectCallArgsAcc <- (ctx, heap, params, vals, revAcc) =>
+  match (params, vals) {
+    (@[], _) => Ok({ vals = reverse(revAcc), heap = heap }),
+    (@[p, ...pRest], @[v, ...vRest]) =>
+      if isUnboxedRepr(p.ty) then
+        let @Ok(uv) = unboxRcVal(ctx, heap, p.ty, v) else! @Err(e) => Err(e) in
+        let @Ok(h1) = heapDec(heap, v) else! @Err(e) => Err(e) in
+        prepareIndirectCallArgsAcc(ctx, h1, pRest, vRest, [uv, ...revAcc])
+      else
+        prepareIndirectCallArgsAcc(ctx, heap, pRest, vRest, [v, ...revAcc]),
+    _ => Err(EvalFailure(RuntimeTrap("indirect call arity mismatch")))
+  }
+
+prepareIndirectCallArgs: (RcEvalCtx, Heap, List(RcParam), List(RcVal)) ->
+  Result(RcValsHeap, RcError)
+prepareIndirectCallArgs = (ctx, heap, params, vals) =>
+  prepareIndirectCallArgsAcc(ctx, heap, params, vals, [])
+
+boxIndirectCallResult: (RcEvalCtx, Heap, CirType, RcVal) ->
+  Result(RcValHeap, RcError)
+boxIndirectCallResult = (ctx, heap, retType, val) =>
+  if isUnboxedRepr(retType) then
+    boxRcVal(ctx, heap, retType, val)
+  else
+    Ok({ val = val, heap = heap })
 
 emptyGlobalState: RcGlobalState
 emptyGlobalState = {
@@ -2168,11 +2501,17 @@ resolveRcReadViewCall = (ctx, heap, arrObjId, arrVal, fnVal, callArgs, isIo) =>
   if actual == expected then
     let @Ok(h1) = heapIncList(heap, envVals)
       else! @Err(e) => RcRVError(e, heap) in
-    let fullArgs = append(envVals, callArgs) in
+    let @Ok(prep) = prepareIndirectCallArgs(
+      ctx,
+      h1,
+      fn.params,
+      append(envVals, callArgs)
+    )
+      else! @Err(e) => RcRVError(e, h1) in
     if isIo then
-      RcRVIo(arrObjId, arrVal, fnVal, fn, fullArgs, h1)
+      RcRVIo(arrObjId, arrVal, fnVal, fn, prep.vals, prep.heap)
     else
-      RcRVPure(arrObjId, arrVal, fnVal, fn, fullArgs, h1)
+      RcRVPure(arrObjId, arrVal, fnVal, fn, prep.vals, prep.heap)
   else
     RcRVError(
       EvalFailure(
@@ -2261,7 +2600,14 @@ resolveRcClosureCall = (ctx, heap, fnVal, callArgs) =>
   let actual = listLenInt(envVals) + listLenInt(callArgs) in
   if actual == expected then
     let @Ok(h1) = heapIncList(heap, envVals) else! @Err(e) => Err(e) in
-    Ok({ fn = fn, fullArgs = append(envVals, callArgs), heap = h1 })
+    let @Ok(prep) = prepareIndirectCallArgs(
+      ctx,
+      h1,
+      fn.params,
+      append(envVals, callArgs)
+    )
+      else! @Err(e) => Err(e) in
+    Ok({ fn = fn, fullArgs = prep.vals, heap = prep.heap })
   else
     Err(
       EvalFailure(
@@ -2485,13 +2831,15 @@ mutual {
 }
 
 evalOracleRcVirtual: (
+  RcEvalCtx,
+  CirType,
   String,
   List(RcVal),
   RcGlobalState,
   Heap,
   VirtualIoState
 ) -> RcVirtualExprRes
-evalOracleRcVirtual = (oracleId, argVals, globals, heap, io) =>
+evalOracleRcVirtual = (ctx, expectedTy, oracleId, argVals, globals, heap, io) =>
   match (tryEvalPolyArrayOracle(heap, oracleId, argVals)) {
     @Some(@Ok(res)) => MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io),
     @Some(@Err(e)) => MkRcVirtualExprRes(Err(e), globals, heap, io),
@@ -2505,13 +2853,18 @@ evalOracleRcVirtual = (oracleId, argVals, globals, heap, io) =>
             else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
           match (evalPureOracle(oracleId, cirArgs)) {
             @Ok(cirVal) =>
-              let res = cirValToRcVal(heap, cirVal) in
+              let res = cirValToRcValForType(ctx, heap, cirVal, expectedTy) in
               MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io),
             @Err(@UnknownOracle(_)) =>
               if isEffectOracle(oracleId) then
                 match (evalEffectOracleVirtual(oracleId, cirArgs, io)) {
                   @Ok(@MkVirtualOracleRes(cirVal, io1)) =>
-                    let res = cirValToRcVal(heap, cirVal) in
+                    let res = cirValToRcValForType(
+                      ctx,
+                      heap,
+                      cirVal,
+                      expectedTy
+                    ) in
                     MkRcVirtualExprRes(Ok(res.val), globals, res.heap, io1),
                   @Err(e) =>
                     MkRcVirtualExprRes(Err(EvalFailure(e)), globals, heap, io)
@@ -2532,18 +2885,24 @@ evalOracleRcVirtual = (oracleId, argVals, globals, heap, io) =>
 mutual {
   evalExprRcVirtual: (
     RcEvalCtx,
+    CirType,
     RcExpr,
     RcLocalEnv,
     RcGlobalState,
     Heap,
     VirtualIoState
   ) -> RcVirtualExprRes
-  evalExprRcVirtual <- (ctx, expr, env, globals, heap, io) =>
+  evalExprRcVirtual <- (ctx, expectedTy, expr, env, globals, heap, io) =>
     match (expr) {
       @RAtom(atom) =>
-        match (evalAtomRc(heap, atom, env, "atom")) {
-          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
-          @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io)
+        match (expectedTy, atom) {
+          (@TyScalar(_), @ALit(@LitInt(n))) =>
+            MkRcVirtualExprRes(Ok(RVUnboxedInt(n)), globals, heap, io),
+          _ =>
+            match (evalAtomRc(heap, atom, env, "atom")) {
+              @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+              @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io)
+            }
         },
       @RMakeCtor(tag, name, uniqueId, args) =>
         let @Ok(ar) = evalAtomsRc(heap, args, env, "make-ctor")
@@ -2555,22 +2914,23 @@ mutual {
       @RMakeRecord(args) =>
         let @Ok(ar) = evalAtomsRc(heap, args, env, "make-record")
           else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
-        let r = heapAlloc(ar.heap, HRecord(ar.vals)) in
-        MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+        match (expectedTy) {
+          @TyUnboxedStruct(layoutId) =>
+            MkRcVirtualExprRes(
+              Ok(RVUnboxedStruct(layoutId, ar.vals)),
+              globals,
+              ar.heap,
+              io
+            ),
+          _ =>
+            let r = heapAlloc(ar.heap, HRecord(ar.vals)) in
+            MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io)
+        },
       @RProj(objAtom, slot, _) =>
         let @Ok(or) = evalAtomRc(heap, objAtom, env, "proj")
           else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
-        let @RVRef(id) = or.val
-          else MkRcVirtualExprRes(
-            Err(EvalFailure(RuntimeTrap("projection on non-record value"))),
-            globals,
-            or.heap,
-            io
-          ) in
-        let @Ok(obj) = heapDerefObj(or.heap, id, "proj")
-          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, or.heap, io) in
-        match (obj.payload) {
-          @HRecord(slots) =>
+        match (or.val) {
+          @RVUnboxedStruct(_, slots) =>
             match (recordSlotAtRc(slots, slot)) {
               @Some(fieldVal) =>
                 MkRcVirtualExprRes(Ok(fieldVal), globals, or.heap, io),
@@ -2582,6 +2942,39 @@ mutual {
                         "record projection out of bounds: " + show(slot)
                       )
                     )
+                  ),
+                  globals,
+                  or.heap,
+                  io
+                )
+            },
+          @RVRef(id) =>
+            let @Ok(obj) = heapDerefObj(or.heap, id, "proj")
+              else! @Err(e) =>
+                MkRcVirtualExprRes(Err(e), globals, or.heap, io) in
+            match (obj.payload) {
+              @HRecord(slots) =>
+                match (recordSlotAtRc(slots, slot)) {
+                  @Some(fieldVal) =>
+                    MkRcVirtualExprRes(Ok(fieldVal), globals, or.heap, io),
+                  @None =>
+                    MkRcVirtualExprRes(
+                      Err(
+                        EvalFailure(
+                          RuntimeTrap(
+                            "record projection out of bounds: " + show(slot)
+                          )
+                        )
+                      ),
+                      globals,
+                      or.heap,
+                      io
+                    )
+                },
+              _ =>
+                MkRcVirtualExprRes(
+                  Err(
+                    EvalFailure(RuntimeTrap("projection on non-record value"))
                   ),
                   globals,
                   or.heap,
@@ -2653,7 +3046,22 @@ mutual {
         if actual == expected then
           let @Ok(h1) = heapIncList(ar.heap, envVals)
             else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io) in
-          runFnRcVirtual(ctx, fn, append(envVals, ar.vals), globals, h1, io)
+          let @Ok(prep) = prepareIndirectCallArgs(
+            ctx,
+            h1,
+            fn.params,
+            append(envVals, ar.vals)
+          )
+            else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, h1, io) in
+          match (runFnRcVirtual(ctx, fn, prep.vals, globals, prep.heap, io)) {
+            @MkRcVirtualExprRes(@Ok(retVal), g1, h2, io1) =>
+              match (boxIndirectCallResult(ctx, h2, fn.retType, retVal)) {
+                @Ok(boxed) =>
+                  MkRcVirtualExprRes(Ok(boxed.val), g1, boxed.heap, io1),
+                @Err(e) => MkRcVirtualExprRes(Err(e), g1, h2, io1)
+              },
+            other => other
+          }
         else if actual < expected then
           if argLen == 0 then
             let @Ok(h1) = heapInc(ar.heap, cr.val, 1)
@@ -2692,17 +3100,41 @@ mutual {
         else
           match (classifyRcReadViewOracle(ctx, ar.heap, oracleId, ar.vals)) {
             @RcRVNotReadView =>
-              evalOracleRcVirtual(oracleId, ar.vals, globals, ar.heap, io),
+              evalOracleRcVirtual(
+                ctx,
+                expectedTy,
+                oracleId,
+                ar.vals,
+                globals,
+                ar.heap,
+                io
+              ),
             @RcRVError(e, hErr) =>
               MkRcVirtualExprRes(Err(e), globals, hErr, io),
             @RcRVPure(arrObjId, arrVal, fnVal, fn, fullArgs, hCall) =>
               match (runFnRcVirtual(ctx, fn, fullArgs, globals, hCall, io)) {
                 @MkRcVirtualExprRes(@Ok(resVal), g1, h2, io1) =>
-                  match (
-                    finishReadViewPure(h2, fnVal, resVal, arrObjId, arrVal)
-                  ) {
-                    @Ok(outRes) =>
-                      MkRcVirtualExprRes(Ok(outRes.val), g1, outRes.heap, io1),
+                  match (boxIndirectCallResult(ctx, h2, fn.retType, resVal)) {
+                    @Ok(boxed) =>
+                      match (
+                        finishReadViewPure(
+                          boxed.heap,
+                          fnVal,
+                          boxed.val,
+                          arrObjId,
+                          arrVal
+                        )
+                      ) {
+                        @Ok(outRes) =>
+                          MkRcVirtualExprRes(
+                            Ok(outRes.val),
+                            g1,
+                            outRes.heap,
+                            io1
+                          ),
+                        @Err(e) =>
+                          MkRcVirtualExprRes(Err(e), g1, boxed.heap, io1)
+                      },
                     @Err(e) => MkRcVirtualExprRes(Err(e), g1, h2, io1)
                   },
                 @MkRcVirtualExprRes(@Err(e), g1, h2, io1) =>
@@ -2872,6 +3304,20 @@ mutual {
         ) {
           @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
           @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io)
+        },
+      @RBox(ty, atom) =>
+        let @Ok(ar) = evalAtomRc(heap, atom, env, "box")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        match (boxRcVal(ctx, ar.heap, ty, ar.val)) {
+          @Ok(r) => MkRcVirtualExprRes(Ok(r.val), globals, r.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io)
+        },
+      @RUnbox(ty, atom) =>
+        let @Ok(ar) = evalAtomRc(heap, atom, env, "unbox")
+          else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
+        match (unboxRcVal(ctx, ar.heap, ty, ar.val)) {
+          @Ok(uv) => MkRcVirtualExprRes(Ok(uv), globals, ar.heap, io),
+          @Err(e) => MkRcVirtualExprRes(Err(e), globals, ar.heap, io)
         }
     }
 
@@ -2887,7 +3333,7 @@ mutual {
   stepBlockRcVirtual <- (ctx, block, env, jps, globals, heap, io) =>
     match (block) {
       @RLet(param, expr, next) =>
-        match (evalExprRcVirtual(ctx, expr, env, globals, heap, io)) {
+        match (evalExprRcVirtual(ctx, param.ty, expr, env, globals, heap, io)) {
           @MkRcVirtualExprRes(@Ok(val), g1, h1, io1) =>
             stepBlockRcVirtual(
               ctx,
@@ -3050,7 +3496,25 @@ mutual {
             else! @Err(e) => RVSDone(Err(e), globals, ar.heap, io) in
           let @Ok(h2) = heapDec(h1, cr.val)
             else! @Err(e) => RVSDone(Err(e), globals, h1, io) in
-          RVSTailCall(fnId, append(envVals, ar.vals), globals, h2, io)
+          let @Ok(prep) = prepareIndirectCallArgs(
+            ctx,
+            h2,
+            fn.params,
+            append(envVals, ar.vals)
+          )
+            else! @Err(e) => RVSDone(Err(e), globals, h2, io) in
+          if isUnboxedRepr(fn.retType) then
+            match (runFnRcVirtual(ctx, fn, prep.vals, globals, prep.heap, io)) {
+              @MkRcVirtualExprRes(@Ok(retVal), g1, h3, io1) =>
+                match (boxIndirectCallResult(ctx, h3, fn.retType, retVal)) {
+                  @Ok(boxed) => RVSDone(Ok(boxed.val), g1, boxed.heap, io1),
+                  @Err(e) => RVSDone(Err(e), g1, h3, io1)
+                },
+              @MkRcVirtualExprRes(@Err(e), g1, h3, io1) =>
+                RVSDone(Err(e), g1, h3, io1)
+            }
+          else
+            RVSTailCall(fnId, prep.vals, globals, prep.heap, io)
         else if actual < expected then
           if argLen == 0 then
             RVSDone(Ok(cr.val), globals, ar.heap, io)
@@ -3155,7 +3619,16 @@ mutual {
   callClosureRcVirtual <- (ctx, fnVal, callArgs, globals, heap, io) =>
     let @Ok(call) = resolveRcClosureCall(ctx, heap, fnVal, callArgs)
       else! @Err(e) => MkRcVirtualExprRes(Err(e), globals, heap, io) in
-    runFnRcVirtual(ctx, call.fn, call.fullArgs, globals, call.heap, io)
+    match (
+      runFnRcVirtual(ctx, call.fn, call.fullArgs, globals, call.heap, io)
+    ) {
+      @MkRcVirtualExprRes(@Ok(retVal), g1, h1, io1) =>
+        match (boxIndirectCallResult(ctx, h1, call.fn.retType, retVal)) {
+          @Ok(boxed) => MkRcVirtualExprRes(Ok(boxed.val), g1, boxed.heap, io1),
+          @Err(e) => MkRcVirtualExprRes(Err(e), g1, h1, io1)
+        },
+      other => other
+    }
 
   parForBlocksLoopRcVirtual: (
     RcEvalCtx,
@@ -3463,13 +3936,15 @@ mutual {
 }
 
 evalOracleRcReal: (
+  RcEvalCtx,
+  CirType,
   String,
   List(RcVal),
   RcGlobalState,
   Heap,
   affine RealIoState
 ) -> RcRealExprRes
-evalOracleRcReal = (oracleId, argVals, globals, heap, state) =>
+evalOracleRcReal = (ctx, expectedTy, oracleId, argVals, globals, heap, state) =>
   match (tryEvalPolyArrayOracle(heap, oracleId, argVals)) {
     @Some(@Ok(res)) => MkRcRealExprRes(Ok(res.val), globals, res.heap, state),
     @Some(@Err(e)) => MkRcRealExprRes(Err(e), globals, heap, state),
@@ -3484,7 +3959,12 @@ evalOracleRcReal = (oracleId, argVals, globals, heap, state) =>
             @Ok(cirArgs) =>
               match (evalPureOracle(oracleId, cirArgs)) {
                 @Ok(cirVal) =>
-                  let res = cirValToRcVal(heap, cirVal) in
+                  let res = cirValToRcValForType(
+                    ctx,
+                    heap,
+                    cirVal,
+                    expectedTy
+                  ) in
                   MkRcRealExprRes(Ok(res.val), globals, res.heap, state),
                 @Err(@UnknownOracle(_)) =>
                   if isEffectOracle(oracleId) then
@@ -3494,7 +3974,12 @@ evalOracleRcReal = (oracleId, argVals, globals, heap, state) =>
                     ) = evalEffectOracleReal(oracleId, cirArgs, state) in
                     match (outcome) {
                       @Ok(cirVal) =>
-                        let res = cirValToRcVal(heap, cirVal) in
+                        let res = cirValToRcValForType(
+                          ctx,
+                          heap,
+                          cirVal,
+                          expectedTy
+                        ) in
                         MkRcRealExprRes(Ok(res.val), globals, res.heap, state1),
                       @Err(e) =>
                         MkRcRealExprRes(
@@ -3521,18 +4006,24 @@ evalOracleRcReal = (oracleId, argVals, globals, heap, state) =>
 mutual {
   evalExprRcReal: (
     RcEvalCtx,
+    CirType,
     RcExpr,
     RcLocalEnv,
     RcGlobalState,
     Heap,
     affine RealIoState
   ) -> RcRealExprRes
-  evalExprRcReal <- (ctx, expr, env, globals, heap, state) =>
+  evalExprRcReal <- (ctx, expectedTy, expr, env, globals, heap, state) =>
     match (expr) {
       @RAtom(atom) =>
-        match (evalAtomRc(heap, atom, env, "atom")) {
-          @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
-          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state)
+        match (expectedTy, atom) {
+          (@TyScalar(_), @ALit(@LitInt(n))) =>
+            MkRcRealExprRes(Ok(RVUnboxedInt(n)), globals, heap, state),
+          _ =>
+            match (evalAtomRc(heap, atom, env, "atom")) {
+              @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+              @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state)
+            }
         },
       @RMakeCtor(tag, name, uniqueId, args) =>
         match (evalAtomsRc(heap, args, env, "make-ctor")) {
@@ -3547,14 +4038,42 @@ mutual {
         match (evalAtomsRc(heap, args, env, "make-record")) {
           @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
           @Ok(ar) =>
-            let r = heapAlloc(ar.heap, HRecord(ar.vals)) in
-            MkRcRealExprRes(Ok(r.val), globals, r.heap, state)
+            match (expectedTy) {
+              @TyUnboxedStruct(layoutId) =>
+                MkRcRealExprRes(
+                  Ok(RVUnboxedStruct(layoutId, ar.vals)),
+                  globals,
+                  ar.heap,
+                  state
+                ),
+              _ =>
+                let r = heapAlloc(ar.heap, HRecord(ar.vals)) in
+                MkRcRealExprRes(Ok(r.val), globals, r.heap, state)
+            }
         },
       @RProj(objAtom, slot, _) =>
         match (evalAtomRc(heap, objAtom, env, "proj")) {
           @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
           @Ok(or) =>
             match (or.val) {
+              @RVUnboxedStruct(_, slots) =>
+                match (recordSlotAtRc(slots, slot)) {
+                  @Some(fieldVal) =>
+                    MkRcRealExprRes(Ok(fieldVal), globals, or.heap, state),
+                  @None =>
+                    MkRcRealExprRes(
+                      Err(
+                        EvalFailure(
+                          RuntimeTrap(
+                            "record projection out of bounds: " + show(slot)
+                          )
+                        )
+                      ),
+                      globals,
+                      or.heap,
+                      state
+                    )
+                },
               @RVRef(id) =>
                 match (heapDerefObj(or.heap, id, "proj")) {
                   @Err(e) => MkRcRealExprRes(Err(e), globals, or.heap, state),
@@ -3683,14 +4202,75 @@ mutual {
                                         state
                                       ),
                                     @Ok(h1) =>
-                                      runFnRcReal(
-                                        ctx,
-                                        fn,
-                                        append(envVals, ar.vals),
-                                        globals,
-                                        h1,
-                                        state
-                                      )
+                                      match (
+                                        prepareIndirectCallArgs(
+                                          ctx,
+                                          h1,
+                                          fn.params,
+                                          append(envVals, ar.vals)
+                                        )
+                                      ) {
+                                        @Err(e) =>
+                                          MkRcRealExprRes(
+                                            Err(e),
+                                            globals,
+                                            h1,
+                                            state
+                                          ),
+                                        @Ok(prep) =>
+                                          match (
+                                            runFnRcReal(
+                                              ctx,
+                                              fn,
+                                              prep.vals,
+                                              globals,
+                                              prep.heap,
+                                              state
+                                            )
+                                          ) {
+                                            @MkRcRealExprRes(
+                                              @Ok(retVal),
+                                              g1,
+                                              h2,
+                                              state1
+                                            ) =>
+                                              match (
+                                                boxIndirectCallResult(
+                                                  ctx,
+                                                  h2,
+                                                  fn.retType,
+                                                  retVal
+                                                )
+                                              ) {
+                                                @Ok(boxed) =>
+                                                  MkRcRealExprRes(
+                                                    Ok(boxed.val),
+                                                    g1,
+                                                    boxed.heap,
+                                                    state1
+                                                  ),
+                                                @Err(e) =>
+                                                  MkRcRealExprRes(
+                                                    Err(e),
+                                                    g1,
+                                                    h2,
+                                                    state1
+                                                  )
+                                              },
+                                            @MkRcRealExprRes(
+                                              @Err(e),
+                                              g1,
+                                              h2,
+                                              state1
+                                            ) =>
+                                              MkRcRealExprRes(
+                                                Err(e),
+                                                g1,
+                                                h2,
+                                                state1
+                                              )
+                                          }
+                                      }
                                   }
                                 else if actual < expected then
                                   if argLen == 0 then
@@ -3793,7 +4373,15 @@ mutual {
                 classifyRcReadViewOracle(ctx, ar.heap, oracleId, ar.vals)
               ) {
                 @RcRVNotReadView =>
-                  evalOracleRcReal(oracleId, ar.vals, globals, ar.heap, state),
+                  evalOracleRcReal(
+                    ctx,
+                    expectedTy,
+                    oracleId,
+                    ar.vals,
+                    globals,
+                    ar.heap,
+                    state
+                  ),
                 @RcRVError(e, hErr) =>
                   MkRcRealExprRes(Err(e), globals, hErr, state),
                 @RcRVPure(arrObjId, arrVal, fnVal, fn, fullArgs, hCall) =>
@@ -3802,15 +4390,28 @@ mutual {
                   ) {
                     @MkRcRealExprRes(@Ok(resVal), g1, h2, state1) =>
                       match (
-                        finishReadViewPure(h2, fnVal, resVal, arrObjId, arrVal)
+                        boxIndirectCallResult(ctx, h2, fn.retType, resVal)
                       ) {
-                        @Ok(outRes) =>
-                          MkRcRealExprRes(
-                            Ok(outRes.val),
-                            g1,
-                            outRes.heap,
-                            state1
-                          ),
+                        @Ok(boxed) =>
+                          match (
+                            finishReadViewPure(
+                              boxed.heap,
+                              fnVal,
+                              boxed.val,
+                              arrObjId,
+                              arrVal
+                            )
+                          ) {
+                            @Ok(outRes) =>
+                              MkRcRealExprRes(
+                                Ok(outRes.val),
+                                g1,
+                                outRes.heap,
+                                state1
+                              ),
+                            @Err(e) =>
+                              MkRcRealExprRes(Err(e), g1, boxed.heap, state1)
+                          },
                         @Err(e) => MkRcRealExprRes(Err(e), g1, h2, state1)
                       },
                     @MkRcRealExprRes(@Err(e), g1, h2, state1) =>
@@ -4018,6 +4619,24 @@ mutual {
                   @Err(e) => MkRcRealExprRes(Err(e), globals, ar.heap, state)
                 }
             }
+        },
+      @RBox(ty, atom) =>
+        match (evalAtomRc(heap, atom, env, "box")) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(ar) =>
+            match (boxRcVal(ctx, ar.heap, ty, ar.val)) {
+              @Ok(r) => MkRcRealExprRes(Ok(r.val), globals, r.heap, state),
+              @Err(e) => MkRcRealExprRes(Err(e), globals, ar.heap, state)
+            }
+        },
+      @RUnbox(ty, atom) =>
+        match (evalAtomRc(heap, atom, env, "unbox")) {
+          @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
+          @Ok(ar) =>
+            match (unboxRcVal(ctx, ar.heap, ty, ar.val)) {
+              @Ok(uv) => MkRcRealExprRes(Ok(uv), globals, ar.heap, state),
+              @Err(e) => MkRcRealExprRes(Err(e), globals, ar.heap, state)
+            }
         }
     }
 
@@ -4033,7 +4652,7 @@ mutual {
   stepBlockRcReal <- (ctx, block, env, jps, globals, heap, state) =>
     match (block) {
       @RLet(param, expr, next) =>
-        match (evalExprRcReal(ctx, expr, env, globals, heap, state)) {
+        match (evalExprRcReal(ctx, param.ty, expr, env, globals, heap, state)) {
           @MkRcRealExprRes(@Ok(val), g1, h1, state1) =>
             stepBlockRcReal(
               ctx,
@@ -4219,13 +4838,84 @@ mutual {
                                         @Err(e) =>
                                           RRSDone(Err(e), globals, h1, state),
                                         @Ok(h2) =>
-                                          RRSTailCall(
-                                            fnId,
-                                            append(envVals, ar.vals),
-                                            globals,
-                                            h2,
-                                            state
-                                          )
+                                          match (
+                                            prepareIndirectCallArgs(
+                                              ctx,
+                                              h2,
+                                              fn.params,
+                                              append(envVals, ar.vals)
+                                            )
+                                          ) {
+                                            @Err(e) =>
+                                              RRSDone(
+                                                Err(e),
+                                                globals,
+                                                h2,
+                                                state
+                                              ),
+                                            @Ok(prep) =>
+                                              if isUnboxedRepr(fn.retType) then
+                                                match (
+                                                  runFnRcReal(
+                                                    ctx,
+                                                    fn,
+                                                    prep.vals,
+                                                    globals,
+                                                    prep.heap,
+                                                    state
+                                                  )
+                                                ) {
+                                                  @MkRcRealExprRes(
+                                                    @Ok(retVal),
+                                                    g1,
+                                                    h3,
+                                                    state1
+                                                  ) =>
+                                                    match (
+                                                      boxIndirectCallResult(
+                                                        ctx,
+                                                        h3,
+                                                        fn.retType,
+                                                        retVal
+                                                      )
+                                                    ) {
+                                                      @Ok(boxed) =>
+                                                        RRSDone(
+                                                          Ok(boxed.val),
+                                                          g1,
+                                                          boxed.heap,
+                                                          state1
+                                                        ),
+                                                      @Err(e) =>
+                                                        RRSDone(
+                                                          Err(e),
+                                                          g1,
+                                                          h3,
+                                                          state1
+                                                        )
+                                                    },
+                                                  @MkRcRealExprRes(
+                                                    @Err(e),
+                                                    g1,
+                                                    h3,
+                                                    state1
+                                                  ) =>
+                                                    RRSDone(
+                                                      Err(e),
+                                                      g1,
+                                                      h3,
+                                                      state1
+                                                    )
+                                                }
+                                              else
+                                                RRSTailCall(
+                                                  fnId,
+                                                  prep.vals,
+                                                  globals,
+                                                  prep.heap,
+                                                  state
+                                                )
+                                          }
                                       }
                                   }
                                 else if actual < expected then
@@ -4414,7 +5104,18 @@ mutual {
     match (resolveRcClosureCall(ctx, heap, fnVal, callArgs)) {
       @Err(e) => MkRcRealExprRes(Err(e), globals, heap, state),
       @Ok(call) =>
-        runFnRcReal(ctx, call.fn, call.fullArgs, globals, call.heap, state)
+        match (
+          runFnRcReal(ctx, call.fn, call.fullArgs, globals, call.heap, state)
+        ) {
+          @MkRcRealExprRes(@Ok(retVal), g1, h1, state1) =>
+            match (boxIndirectCallResult(ctx, h1, call.fn.retType, retVal)) {
+              @Ok(boxed) =>
+                MkRcRealExprRes(Ok(boxed.val), g1, boxed.heap, state1),
+              @Err(e) => MkRcRealExprRes(Err(e), g1, h1, state1)
+            },
+          @MkRcRealExprRes(@Err(e), g1, h1, state1) =>
+            MkRcRealExprRes(Err(e), g1, h1, state1)
+        }
     }
 
   parForBlocksLoopRcReal: (

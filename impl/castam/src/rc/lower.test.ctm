@@ -8,7 +8,7 @@ Maps = import("std:map")
   expectTrue,
   expectAll
 } = import("std:test")
-@{ CtorTag, LayoutDef } = import("erased/ast")
+@{ CtorTag, LayoutDef, SimdKind, MaskKind } = import("erased/ast")
 @{
   VarId,
   FnId,
@@ -832,10 +832,10 @@ testLoopOuterCaptureAndExactJpFreeLive = test(
     expectAll([expectValidRc(rcProg), expectTrue(checksOk)])
 )
 
-// Boxed numeric and Fin types emit RC; TyBool/TyChar/SInt32/SUInt32 skip RC; Nat::S binder is Owned
+// Boxed arbitrary-precision Int/Nat/Fin emit RC; unboxed scalars, SIMD, masks, and unboxed structs emit 0 RC; Nat::S binder is Owned
 testImmediateTypesAndNatSuccOwned: Test
 testImmediateTypesAndNatSuccOwned = test(
-  "TyInt/TyNatPrim/TyFinPrim/SInt64/SUInt64/SFloat32/SFloat64 emit RC, TyBool/TyChar/SInt32/SUInt32 emit 0 RC, and std:Nat:ctor:S binder is Owned",
+  "TyInt/TyNatPrim/TyFinPrim emit RC, unboxed scalars/SIMD/masks/structs emit 0 RC, and std:Nat:ctor:S binder is Owned",
   () =>
     let heapNumFn = mkFn(
       "heapNums",
@@ -876,11 +876,14 @@ testImmediateTypesAndNatSuccOwned = test(
         mkParam(0, "b", TyBool),
         mkParam(1, "c", TyChar),
         mkParam(2, "i32", TyScalar(SInt32)),
-        mkParam(3, "u32", TyScalar(SUInt32))
+        mkParam(3, "u32", TyScalar(SUInt32)),
+        mkParam(4, "v4", TySimd(Simd4f32)),
+        mkParam(5, "m4", TyMask(SimdMask4)),
+        mkParam(6, "pt", TyUnboxedStruct("Pt"))
       ],
       TyRecord(None),
       BLet(
-        mkRecordParam(4, "r"),
+        mkRecordParam(7, "r"),
         EMakeRecord([
           AVar(0),
           AVar(0),
@@ -889,9 +892,15 @@ testImmediateTypesAndNatSuccOwned = test(
           AVar(2),
           AVar(2),
           AVar(3),
-          AVar(3)
+          AVar(3),
+          AVar(4),
+          AVar(4),
+          AVar(5),
+          AVar(5),
+          AVar(6),
+          AVar(6)
         ]),
-        BReturn(AVar(4))
+        BReturn(AVar(7))
       )
     ) in
     let natDropFn = mkFn(
@@ -944,10 +953,10 @@ testImmediateTypesAndNatSuccOwned = test(
       expectValidRc(rcProg),
       expectEq(countBlock(fHeap.body, isIncOf(0, 1)), 1),
       expectEq(countBlock(fHeap.body, isIncOf(1, 1)), 1),
-      expectEq(countBlock(fHeap.body, isIncOf(2, 1)), 1),
-      expectEq(countBlock(fHeap.body, isIncOf(3, 1)), 1),
-      expectEq(countBlock(fHeap.body, isIncOf(4, 1)), 1),
-      expectEq(countBlock(fHeap.body, isIncOf(5, 1)), 1),
+      expectEq(countBlock(fHeap.body, isIncOf(2, 1)), 0),
+      expectEq(countBlock(fHeap.body, isIncOf(3, 1)), 0),
+      expectEq(countBlock(fHeap.body, isIncOf(4, 1)), 0),
+      expectEq(countBlock(fHeap.body, isIncOf(5, 1)), 0),
       expectEq(countBlock(fHeap.body, isIncOf(6, 1)), 1),
       expectEq(countBlock(fImm.body, isAnyInc), 0),
       expectEq(countBlock(fImm.body, isAnyDec), 0),

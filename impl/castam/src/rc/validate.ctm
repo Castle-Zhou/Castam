@@ -1,14 +1,7 @@
 Maps = import("std:map")
 Sets = import("std:set")
 @{ VarId, FnId, JpId, CirAtom, CirGlobalInit } = import("cir/ast")
-@{
-  RcParam,
-  RcExpr,
-  RcAlt,
-  RcBlock,
-  RcFn,
-  CirRcProgram
-} = import("rc/ast")
+@{ RcParam, RcExpr, RcAlt, RcBlock, RcFn, CirRcProgram } = import("rc/ast")
 
 RcValidateError = choice {
   DuplicateFnId(fnId: FnId),
@@ -36,7 +29,12 @@ RcValidateError = choice {
     expectedRecord: Bool,
     actualRecord: Bool
   ),
-  ReuseSlotArityMismatch(fnId: FnId, slotVar: VarId, expected: Int, actual: Int),
+  ReuseSlotArityMismatch(
+    fnId: FnId,
+    slotVar: VarId,
+    expected: Int,
+    actual: Int
+  ),
   ReuseSlotUsedMultipleTimes(fnId: FnId, slotVar: VarId),
   ResetSlotInvalidUse(fnId: FnId, slotVar: VarId, context: String)
 }
@@ -222,11 +220,8 @@ markSeenJp = (fnId, jpId, st) =>
 listLenInt: <A: Type>(List(A)) -> Int
 listLenInt = xs => natToInt(lengthList(xs))
 
-collectFnArities: (
-  List(RcFn),
-  Maps.Map(FnId, Int),
-  List(RcValidateError)
-) -> ArityRes
+collectFnArities: (List(RcFn), Maps.Map(FnId, Int), List(RcValidateError)) ->
+  ArityRes
 collectFnArities <- (fns, arities, errs) =>
   match (fns) {
     @[] => MkArityRes(arities, errs),
@@ -299,12 +294,7 @@ checkValueAtoms <- (env, atoms, context, st) =>
   match (atoms) {
     @[] => st,
     @[a, ...rest] =>
-      checkValueAtoms(
-        env,
-        rest,
-        context,
-        checkValueAtom(env, a, context, st)
-      )
+      checkValueAtoms(env, rest, context, checkValueAtom(env, a, context, st))
   }
 
 checkDirectCall: (BlockEnv, FnId, List(CirAtom), FnState) -> FnState
@@ -354,12 +344,7 @@ checkReuseSlot = (env, slotVar, actualIsRecord, actualArity, st) =>
     let st2 = if info.isRecord != actualIsRecord then
       addFnErr(
         st1,
-        ReuseSlotKindMismatch(
-          env.fnId,
-          slotVar,
-          info.isRecord,
-          actualIsRecord
-        )
+        ReuseSlotKindMismatch(env.fnId, slotVar, info.isRecord, actualIsRecord)
       )
     else if actualArity != info.expectedSlots then
       addFnErr(
@@ -378,7 +363,8 @@ checkReuseSlot = (env, slotVar, actualIsRecord, actualArity, st) =>
       addFnErr(st2, ReuseSlotUsedMultipleTimes(env.fnId, slotVar))
     else
       st2 in
-    let newlyConsumed = if !alreadyConsumed && info.loopDepth == env.loopDepth then
+    let newlyConsumed = if !alreadyConsumed
+      && info.loopDepth == env.loopDepth then
       Sets.insert(Sets.empty(), slotVar)
     else
       Sets.empty() in
@@ -443,28 +429,34 @@ checkExpr = (env, expr, st) =>
       checkReuseSlot(env, slotVar, False, listLenInt(args), st1),
     @RReuseRecord(slotVar, args) =>
       let st1 = checkValueAtoms(env, args, "reuse-record", st) in
-      checkReuseSlot(env, slotVar, True, listLenInt(args), st1)
+      checkReuseSlot(env, slotVar, True, listLenInt(args), st1),
+    @RBox(_, atom) => noConsume(checkValueAtom(env, atom, "box", st)),
+    @RUnbox(_, atom) => noConsume(checkValueAtom(env, atom, "unbox", st))
   }
 
-bindExprSlot: (
-  Maps.Map(VarId, SlotInfo),
-  VarId,
-  RcExpr,
-  Int
-) -> Maps.Map(VarId, SlotInfo)
+bindExprSlot: (Maps.Map(VarId, SlotInfo), VarId, RcExpr, Int) ->
+  Maps.Map(VarId, SlotInfo)
 bindExprSlot = (slots, varId, expr, loopDepth) =>
   match (expr) {
     @RReset(_, expectedSlots) =>
       Maps.insert(
         slots,
         varId,
-        { expectedSlots = expectedSlots, isRecord = False, loopDepth = loopDepth }
+        {
+          expectedSlots = expectedSlots,
+          isRecord = False,
+          loopDepth = loopDepth
+        }
       ),
     @RResetRecord(_, expectedSlots) =>
       Maps.insert(
         slots,
         varId,
-        { expectedSlots = expectedSlots, isRecord = True, loopDepth = loopDepth }
+        {
+          expectedSlots = expectedSlots,
+          isRecord = True,
+          loopDepth = loopDepth
+        }
       ),
     _ => Maps.delete(slots, varId)
   }
@@ -553,7 +545,8 @@ mutual {
             addFnErr(st1, ReuseSlotUsedMultipleTimes(env.fnId, varId))
           else
             st1 in
-          let newlyConsumed = if !alreadyConsumed && info.loopDepth == env.loopDepth then
+          let newlyConsumed = if !alreadyConsumed
+            && info.loopDepth == env.loopDepth then
             Sets.insert(Sets.empty(), varId)
           else
             Sets.empty() in
@@ -698,12 +691,8 @@ mutual {
     }
 }
 
-checkFn: (
-  RcFn,
-  Maps.Map(FnId, Int),
-  Sets.Set(String),
+checkFn: (RcFn, Maps.Map(FnId, Int), Sets.Set(String), List(RcValidateError)) ->
   List(RcValidateError)
-) -> List(RcValidateError)
 checkFn = (f, arities, globalIds, errs) =>
   let initState = MkFnState(Sets.empty(), Sets.empty(), errs) in
   let @MkBindRes(varScope, st1) = bindParams(

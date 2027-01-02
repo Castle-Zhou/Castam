@@ -56,6 +56,7 @@ CirType <- choice {
   TyReadSlice(elem: Maybe(CirType)),
   TyFn,
   TyRecord(layoutId: Maybe(String)),
+  TyUnboxedStruct(layoutId: String),
   TyChoice(layoutId: Maybe(String)),
   TyNewtype(layoutId: String),
   TyPoly,
@@ -93,7 +94,9 @@ CirExpr = choice {
   ECallIndirect(callee: CirAtom, args: List(CirAtom)),
   EOracleCall(oracleId: String, args: List(CirAtom)),
   EForeignCall(ffiId: String, args: List(CirAtom)),
-  EGlobalGet(globalId: String)
+  EGlobalGet(globalId: String),
+  EBox(ty: CirType, atom: CirAtom),
+  EUnbox(ty: CirType, atom: CirAtom)
 }
 
 mutual {
@@ -341,6 +344,8 @@ cirTypeToSexpr <-
     SList([Sym("read-slice"), cirTypeToSexpr(elem)])
   <| @TyFn => Sym("fn")
   <| @TyRecord(layoutId) => SList([Sym("record"), toSexpr(layoutId)])
+  <| @TyUnboxedStruct(layoutId) =>
+    SList([Sym("unboxed-struct"), toSexpr(layoutId)])
   <| @TyChoice(layoutId) => SList([Sym("choice"), toSexpr(layoutId)])
   <| @TyNewtype(layoutId) => SList([Sym("newtype"), toSexpr(layoutId)])
   <| @TyPoly => Sym("poly")
@@ -405,6 +410,8 @@ impl ToSexpr(CirExpr) = {
     <| @EForeignCall(ffiId, args) =>
       SList([Sym("foreign-call"), toSexpr(ffiId), toSexpr(args)])
     <| @EGlobalGet(globalId) => SList([Sym("global-get"), toSexpr(globalId)])
+    <| @EBox(ty, atom) => SList([Sym("box"), toSexpr(ty), toSexpr(atom)])
+    <| @EUnbox(ty, atom) => SList([Sym("unbox"), toSexpr(ty), toSexpr(atom)])
 }
 
 mutual {
@@ -601,6 +608,7 @@ mutual {
       (@TyReadSlice(e1), @TyReadSlice(e2)) => eqMaybeCirType(e1, e2),
       (@TyFn, @TyFn) => True,
       (@TyRecord(l1), @TyRecord(l2)) => eqMaybeStr(l1, l2),
+      (@TyUnboxedStruct(l1), @TyUnboxedStruct(l2)) => l1 == l2,
       (@TyChoice(l1), @TyChoice(l2)) => eqMaybeStr(l1, l2),
       (@TyNewtype(l1), @TyNewtype(l2)) => l1 == l2,
       (@TyPoly, @TyPoly) => True,
@@ -617,6 +625,14 @@ impl Eq(ScalarKind) = {
 impl Eq(CirType) = {
   eq = eqCirType
 }
+
+isUnboxedRepr: CirType -> Bool
+isUnboxedRepr =
+  @TyBool | @TyChar | @TyScalar(
+    _
+  ) | @TySimd(_) | @TyMask(_) | @TyUnboxedStruct(_) =>
+    True
+  <| _ => False
 
 export {
   VarId,
@@ -639,5 +655,6 @@ export {
   eqScalarKind,
   eqSimdKind,
   eqMaskKind,
-  eqCirType
+  eqCirType,
+  isUnboxedRepr
 }

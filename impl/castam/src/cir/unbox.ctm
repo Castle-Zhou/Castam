@@ -1,0 +1,1648 @@
+Maps = import("std:map")
+Sets = import("std:set")
+@{
+  CtorTag,
+  FieldLayout,
+  LayoutDef,
+  MaskKind,
+  MultHint,
+  ReprHint,
+  SimdKind
+} = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  JpId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram,
+  eqCirType,
+  isUnboxedRepr
+} = import("cir/ast")
+
+maxUnboxedStructFields: Int = 4
+
+maxUnboxedStructBytes: Int = 32
+
+UnboxedStructInfo = {
+  layoutId: String,
+  fieldTypes: List(CirType),
+  size: Int,
+  align: Int
+}
+
+FnAbi = { paramTypes: List(CirType), retType: CirType }
+
+OracleSig = { argTypes: List(CirType), retType: CirType }
+
+FieldReprInfo = { ty: CirType, size: Int, align: Int }
+
+UnboxCtx = {
+  unboxedStructs: Maps.Map(String, UnboxedStructInfo),
+  fnAbis: Maps.Map(FnId, FnAbi),
+  curRetType: CirType,
+  varTypes: Maps.Map(VarId, CirType),
+  jpParamTypes: Maps.Map(JpId, List(CirType))
+}
+
+CoerceBinding = { param: CirParam, expr: CirExpr }
+
+CoerceAtomRes = { atom: CirAtom, bindings: List(CoerceBinding), nextVar: VarId }
+
+CoerceAtomsRes = {
+  atoms: List(CirAtom),
+  bindings: List(CoerceBinding),
+  nextVar: VarId
+}
+
+RewriteBlockRes = { block: CirBlock, nextVar: VarId }
+
+RewriteAltsRes = { alts: List(CirAlt), nextVar: VarId }
+
+maxInt: (Int, Int) -> Int
+maxInt = (a, b) => if a > b then a else b
+
+listLenInt: <A: Type>(List(A)) -> Int
+listLenInt = xs => natToInt(lengthList(xs))
+
+alignUp: (Int, Int) -> Int
+alignUp = (offset, align) =>
+  if align <= 1 then
+    offset
+  else
+    let rem = offset % align in
+    if rem == 0 then offset else offset + (align - rem)
+
+boxedTypeOf: CirType -> CirType
+boxedTypeOf =
+  @TyUnboxedStruct(layoutId) => TyRecord(Some(layoutId))
+  <| ty => if isUnboxedRepr(ty) then TyUnknown else ty
+
+promoteType: (Maps.Map(String, UnboxedStructInfo), CirType) -> CirType
+promoteType = (unboxedStructs, ty) =>
+  match (ty) {
+    @TyRecord(@Some(layoutId)) =>
+      if Maps.member(unboxedStructs, layoutId) then
+        TyUnboxedStruct(layoutId)
+      else
+        ty,
+    _ => ty
+  }
+
+// Unboxed struct eligibility analysis (1..4 fields, <= 32B, all unboxed fields)
+
+layoutDefId: LayoutDef -> String
+layoutDefId =
+  @ScalarLayout(id, _, _, _, _) => id
+  <| @ChoiceLayout(id, _, _) => id
+  <| @NewtypeLayout(id, _) => id
+  <| @RecordLayout(id, _) => id
+
+buildLayoutMap: (List(LayoutDef), Maps.Map(String, LayoutDef)) ->
+  Maps.Map(String, LayoutDef)
+buildLayoutMap <- (layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[def, ...rest] =>
+      buildLayoutMap(rest, Maps.insert(acc, layoutDefId(def), def))
+  }
+
+scalarLayoutFieldInfo: (String, Maybe(Int), Bool) -> Maybe(FieldReprInfo)
+scalarLayoutFieldInfo = (kind, bits, signed) =>
+  if kind == ":integer" then
+    match (bits) {
+      @Some(8) =>
+        Some({
+          ty = TyScalar(if signed then SInt8 else SUInt8),
+          size = 1,
+          align = 1
+        }),
+      @Some(16) =>
+        Some({
+          ty = TyScalar(if signed then SInt16 else SUInt16),
+          size = 2,
+          align = 2
+        }),
+      @Some(32) =>
+        Some({
+          ty = TyScalar(if signed then SInt32 else SUInt32),
+          size = 4,
+          align = 4
+        }),
+      @Some(64) =>
+        Some({
+          ty = TyScalar(if signed then SInt64 else SUInt64),
+          size = 8,
+          align = 8
+        }),
+      _ => None
+    }
+  else if kind == ":float" then
+    match (bits) {
+      @Some(32) => Some({ ty = TyScalar(SFloat32), size = 4, align = 4 }),
+      @Some(64) => Some({ ty = TyScalar(SFloat64), size = 8, align = 8 }),
+      _ => None
+    }
+  else
+    None
+
+isErasedField: FieldLayout -> Bool
+isErasedField = f =>
+  match (f.mult) {
+    @MultErased => True,
+    _ =>
+      match (f.repr) {
+        @ReprErased => True,
+        _ => False
+      }
+  }
+
+mutual {
+  classifyFieldRepr: (
+    Maps.Map(String, LayoutDef),
+    Sets.Set(String),
+    ReprHint
+  ) -> Maybe(FieldReprInfo)
+  classifyFieldRepr <- (layoutMap, visited, repr) =>
+    match (repr) {
+      @ReprBool => Some({ ty = TyBool, size = 1, align = 1 }),
+      @ReprChar => Some({ ty = TyChar, size = 4, align = 4 }),
+      @ReprInt8 => Some({ ty = TyScalar(SInt8), size = 1, align = 1 }),
+      @ReprInt16 => Some({ ty = TyScalar(SInt16), size = 2, align = 2 }),
+      @ReprInt32 => Some({ ty = TyScalar(SInt32), size = 4, align = 4 }),
+      @ReprInt64 => Some({ ty = TyScalar(SInt64), size = 8, align = 8 }),
+      @ReprUInt8 => Some({ ty = TyScalar(SUInt8), size = 1, align = 1 }),
+      @ReprUInt16 => Some({ ty = TyScalar(SUInt16), size = 2, align = 2 }),
+      @ReprUInt32 => Some({ ty = TyScalar(SUInt32), size = 4, align = 4 }),
+      @ReprUInt64 => Some({ ty = TyScalar(SUInt64), size = 8, align = 8 }),
+      @ReprFloat32 => Some({ ty = TyScalar(SFloat32), size = 4, align = 4 }),
+      @ReprFloat64 => Some({ ty = TyScalar(SFloat64), size = 8, align = 8 }),
+      @ReprSimd(k) => Some({ ty = TySimd(k), size = 16, align = 16 }),
+      @ReprMask(@SimdMask16) =>
+        Some({ ty = TyMask(SimdMask16), size = 2, align = 2 }),
+      @ReprMask(k) => Some({ ty = TyMask(k), size = 1, align = 1 }),
+      @ReprRef(id) =>
+        if Sets.member(visited, id) then
+          None
+        else
+          match (Maps.lookup(layoutMap, id)) {
+            @Some(@ScalarLayout(_, kind, bits, signed, _)) =>
+              scalarLayoutFieldInfo(kind, bits, signed),
+            @Some(@RecordLayout(subId, subFields)) =>
+              match (
+                classifyRecordLayout(
+                  layoutMap,
+                  Sets.insert(visited, subId),
+                  subId,
+                  subFields
+                )
+              ) {
+                @Some(info) =>
+                  Some({
+                    ty = TyUnboxedStruct(subId),
+                    size = info.size,
+                    align = info.align
+                  }),
+                @None => None
+              },
+            _ => None
+          },
+      _ => None
+    }
+
+  classifyRecordFields: (
+    Maps.Map(String, LayoutDef),
+    Sets.Set(String),
+    List(FieldLayout),
+    Int,
+    Int,
+    Int,
+    List(CirType)
+  ) -> Maybe({ fieldTypes: List(CirType), size: Int, align: Int })
+  classifyRecordFields <- (
+    layoutMap,
+    visited,
+    fields,
+    expectedSlot,
+    offset,
+    maxAlign,
+    revTypes
+  ) =>
+    match (fields) {
+      @[] =>
+        let totalSize = alignUp(offset, maxAlign) in
+        if expectedSlot >= 1
+          && expectedSlot <= maxUnboxedStructFields
+          && totalSize <= maxUnboxedStructBytes then
+          Some({
+            fieldTypes = reverse(revTypes),
+            size = totalSize,
+            align = maxAlign
+          })
+        else
+          None,
+      @[f, ...rest] =>
+        if f.slot != expectedSlot || isErasedField(f) then
+          None
+        else
+          match (classifyFieldRepr(layoutMap, visited, f.repr)) {
+            @None => None,
+            @Some(fi) =>
+              let alignedOff = alignUp(offset, fi.align) in
+              classifyRecordFields(
+                layoutMap,
+                visited,
+                rest,
+                expectedSlot + 1,
+                alignedOff + fi.size,
+                maxInt(maxAlign, fi.align),
+                [fi.ty, ...revTypes]
+              )
+          }
+    }
+
+  classifyRecordLayout: (
+    Maps.Map(String, LayoutDef),
+    Sets.Set(String),
+    String,
+    List(FieldLayout)
+  ) -> Maybe(UnboxedStructInfo)
+  classifyRecordLayout <- (layoutMap, visited, layoutId, fields) =>
+    match (classifyRecordFields(layoutMap, visited, fields, 0, 0, 1, [])) {
+      @None => None,
+      @Some(res) =>
+        Some({
+          layoutId = layoutId,
+          fieldTypes = res.fieldTypes,
+          size = res.size,
+          align = res.align
+        })
+    }
+}
+
+collectUnboxedStructsLoop: (
+  Maps.Map(String, LayoutDef),
+  List(LayoutDef),
+  Maps.Map(String, UnboxedStructInfo)
+) -> Maps.Map(String, UnboxedStructInfo)
+collectUnboxedStructsLoop <- (layoutMap, layouts, acc) =>
+  match (layouts) {
+    @[] => acc,
+    @[def, ...rest] =>
+      let nextAcc = match (def) {
+        @RecordLayout(id, fields) =>
+          match (
+            classifyRecordLayout(
+              layoutMap,
+              Sets.insert(Sets.empty(), id),
+              id,
+              fields
+            )
+          ) {
+            @Some(info) => Maps.insert(acc, id, info),
+            @None => acc
+          },
+        _ => acc
+      } in
+      collectUnboxedStructsLoop(layoutMap, rest, nextAcc)
+  }
+
+collectUnboxedStructs: List(LayoutDef) -> Maps.Map(String, UnboxedStructInfo)
+collectUnboxedStructs = layouts =>
+  let layoutMap = buildLayoutMap(layouts, Maps.empty()) in
+  collectUnboxedStructsLoop(layoutMap, layouts, Maps.empty())
+
+// Bounce guard: any function with a remaining tail call cannot return an unboxed value
+
+mutual {
+  hasNonSelfTailCallAlts: List(CirAlt) -> Bool
+  hasNonSelfTailCallAlts <- alts =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] =>
+        hasNonSelfTailCallBlock(alt.body) || hasNonSelfTailCallAlts(rest)
+    }
+
+  hasNonSelfTailCallBlock: CirBlock -> Bool
+  hasNonSelfTailCallBlock <- block =>
+    match (block) {
+      @BLet(_, _, next) | @BRelease(_, next) => hasNonSelfTailCallBlock(next),
+      @BJoinDecl(_, _, _, jpBody, next) =>
+        hasNonSelfTailCallBlock(jpBody) || hasNonSelfTailCallBlock(next),
+      @BCase(_, alts, default) =>
+        hasNonSelfTailCallAlts(alts)
+          || match (default) {
+            @None => False,
+            @Some(defBlk) => hasNonSelfTailCallBlock(defBlk)
+          },
+      @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) => True,
+      @BJump(_, _) | @BReturn(_) => False
+    }
+}
+
+hasNonSelfTailCall: CirFn -> Bool
+hasNonSelfTailCall = fn => hasNonSelfTailCallBlock(fn.body)
+
+// Function ABI computation
+
+collectGlobalInitFnIds: (List(CirGlobalInit), Sets.Set(FnId)) -> Sets.Set(FnId)
+collectGlobalInitFnIds <- (globals, acc) =>
+  match (globals) {
+    @[] => acc,
+    @[g, ...rest] => collectGlobalInitFnIds(rest, Sets.insert(acc, g.initFnId))
+  }
+
+buildFnAbisLoop: (
+  Maps.Map(String, UnboxedStructInfo),
+  Maybe(FnId),
+  Sets.Set(FnId),
+  List(CirFn),
+  Maps.Map(FnId, FnAbi)
+) -> Maps.Map(FnId, FnAbi)
+buildFnAbisLoop <- (unboxedStructs, entry, globalInitFns, fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[fn, ...rest] =>
+      let isEntry = entry == Some(fn.id) in
+      let isGlobalInit = Sets.member(globalInitFns, fn.id) in
+      let mustBoxRet = isEntry || isGlobalInit || hasNonSelfTailCall(fn) in
+      let paramTypes = map(
+        fn.params,
+        p =>
+          let promoted = promoteType(unboxedStructs, p.ty) in
+          if isEntry then boxedTypeOf(promoted) else promoted
+      ) in
+      let promotedRet = promoteType(unboxedStructs, fn.retType) in
+      let retType = if mustBoxRet then
+        boxedTypeOf(promotedRet)
+      else
+        promotedRet in
+      buildFnAbisLoop(
+        unboxedStructs,
+        entry,
+        globalInitFns,
+        rest,
+        Maps.insert(acc, fn.id, { paramTypes = paramTypes, retType = retType })
+      )
+  }
+
+// Scan maximum VarId in a function to allocate collision-free coercion temps
+
+scanMaxVarParams: (List(CirParam), VarId) -> VarId
+scanMaxVarParams <- (params, maxVar) =>
+  match (params) {
+    @[] => maxVar,
+    @[p, ...rest] => scanMaxVarParams(rest, maxInt(maxVar, p.id))
+  }
+
+mutual {
+  scanMaxVarAlts: (List(CirAlt), VarId) -> VarId
+  scanMaxVarAlts <- (alts, maxVar) =>
+    match (alts) {
+      @[] => maxVar,
+      @[alt, ...rest] =>
+        let m1 = scanMaxVarParams(alt.binders, maxVar) in
+        let m2 = scanMaxVarBlock(alt.body, m1) in
+        scanMaxVarAlts(rest, m2)
+    }
+
+  scanMaxVarBlock: (CirBlock, VarId) -> VarId
+  scanMaxVarBlock <- (block, maxVar) =>
+    match (block) {
+      @BLet(param, _, next) => scanMaxVarBlock(next, maxInt(maxVar, param.id)),
+      @BRelease(_, next) => scanMaxVarBlock(next, maxVar),
+      @BJoinDecl(_, _, params, jpBody, next) =>
+        let m1 = scanMaxVarParams(params, maxVar) in
+        let m2 = scanMaxVarBlock(jpBody, m1) in
+        scanMaxVarBlock(next, m2),
+      @BCase(_, alts, default) =>
+        let m1 = scanMaxVarAlts(alts, maxVar) in
+        let @Some(defBlk) = default else m1 in
+        scanMaxVarBlock(defBlk, m1),
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        maxVar
+    }
+}
+
+// Oracle unboxed ABI signatures (None => all boxed args and boxed return)
+
+scalarBinSig: ScalarKind -> OracleSig
+scalarBinSig = k => {
+  argTypes = [TyScalar(k), TyScalar(k)],
+  retType = TyScalar(k)
+}
+
+scalarUnSig: ScalarKind -> OracleSig
+scalarUnSig = k => { argTypes = [TyScalar(k)], retType = TyScalar(k) }
+
+scalarCmpSig: ScalarKind -> OracleSig
+scalarCmpSig = k => { argTypes = [TyScalar(k), TyScalar(k)], retType = TyBool }
+
+scalarShiftSig: ScalarKind -> OracleSig
+scalarShiftSig = k => {
+  argTypes = [TyScalar(k), TyScalar(SUInt32)],
+  retType = TyScalar(k)
+}
+
+scalarBitCountSig: ScalarKind -> OracleSig
+scalarBitCountSig = k => {
+  argTypes = [TyScalar(k)],
+  retType = TyScalar(SUInt32)
+}
+
+simdBinSig: SimdKind -> OracleSig
+simdBinSig = k => { argTypes = [TySimd(k), TySimd(k)], retType = TySimd(k) }
+
+simdUnSig: SimdKind -> OracleSig
+simdUnSig = k => { argTypes = [TySimd(k)], retType = TySimd(k) }
+
+simdCmpSig: (SimdKind, MaskKind) -> OracleSig
+simdCmpSig = (sk, mk) => {
+  argTypes = [TySimd(sk), TySimd(sk)],
+  retType = TyMask(mk)
+}
+
+simdSelectSig: (MaskKind, SimdKind) -> OracleSig
+simdSelectSig = (mk, sk) => {
+  argTypes = [TyMask(mk), TySimd(sk), TySimd(sk)],
+  retType = TySimd(sk)
+}
+
+oracleUnboxedSig: String -> Maybe(OracleSig)
+oracleUnboxedSig = id =>
+  match (id) {
+    // Int, Nat, String, Char predicates and char transforms
+    "std:eqInt" | "std:ltInt" =>
+      Some({ argTypes = [TyInt, TyInt], retType = TyBool }),
+    "std:eqNat" | "std:lessNat" =>
+      Some({ argTypes = [TyNatPrim, TyNatPrim], retType = TyBool }),
+    "std:isOdd" => Some({ argTypes = [TyNatPrim], retType = TyBool }),
+    "std:eqString" | "std:ltString" | "std:stringStartsWith" | "std:stringEndsWith" | "std:stringContains" =>
+      Some({ argTypes = [TyString, TyString], retType = TyBool }),
+    "std:eqChar" | "std:ltChar" =>
+      Some({ argTypes = [TyChar, TyChar], retType = TyBool }),
+    "std:charIsDigit" | "std:charIsAlpha" | "std:charIsSpace" =>
+      Some({ argTypes = [TyChar], retType = TyBool }),
+    "std:charToUpper" | "std:charToLower" =>
+      Some({ argTypes = [TyChar], retType = TyChar }),
+    "std:charToInt" => Some({ argTypes = [TyChar], retType = TyInt }),
+    // Float64 and Float32
+    "std:eqFloat" | "std:ltFloat" => Some(scalarCmpSig(SFloat64)),
+    "std:addFloat" | "std:mulFloat" | "std:divFloat" =>
+      Some(scalarBinSig(SFloat64)),
+    "std:negFloat" => Some(scalarUnSig(SFloat64)),
+    "std:eqFloat32" | "std:ltFloat32" => Some(scalarCmpSig(SFloat32)),
+    "std:addFloat32" | "std:mulFloat32" | "std:divFloat32" =>
+      Some(scalarBinSig(SFloat32)),
+    "std:negFloat32" => Some(scalarUnSig(SFloat32)),
+    "std:floatFromInt" | "std:bitsToFloat" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SFloat64) }),
+    "std:float32FromInt" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SFloat32) }),
+    "std:float32ToFloat" =>
+      Some({ argTypes = [TyScalar(SFloat32)], retType = TyScalar(SFloat64) }),
+    "std:floatToFloat32" =>
+      Some({ argTypes = [TyScalar(SFloat64)], retType = TyScalar(SFloat32) }),
+    "std:floatFloor" | "std:floatCeil" | "std:floatRound" | "std:floatToBits" =>
+      Some({ argTypes = [TyScalar(SFloat64)], retType = TyInt }),
+    // Int8
+    "std:eqInt8" | "std:ltInt8" => Some(scalarCmpSig(SInt8)),
+    "std:addInt8" | "std:mulInt8" | "std:divInt8" | "std:modInt8" | "std:bitAndInt8" | "std:bitOrInt8" | "std:bitXorInt8" =>
+      Some(scalarBinSig(SInt8)),
+    "std:negInt8" | "std:bitNotInt8" => Some(scalarUnSig(SInt8)),
+    "std:shlInt8" | "std:shrInt8" | "std:sarInt8" | "std:rotlInt8" | "std:rotrInt8" =>
+      Some(scalarShiftSig(SInt8)),
+    "std:popcountInt8" | "std:clzInt8" | "std:ctzInt8" =>
+      Some(scalarBitCountSig(SInt8)),
+    "std:intToInt8" => Some({ argTypes = [TyInt], retType = TyScalar(SInt8) }),
+    "std:int8ToInt" => Some({ argTypes = [TyScalar(SInt8)], retType = TyInt }),
+    // Int16
+    "std:eqInt16" | "std:ltInt16" => Some(scalarCmpSig(SInt16)),
+    "std:addInt16" | "std:mulInt16" | "std:divInt16" | "std:modInt16" | "std:bitAndInt16" | "std:bitOrInt16" | "std:bitXorInt16" =>
+      Some(scalarBinSig(SInt16)),
+    "std:negInt16" | "std:bitNotInt16" => Some(scalarUnSig(SInt16)),
+    "std:shlInt16" | "std:shrInt16" | "std:sarInt16" | "std:rotlInt16" | "std:rotrInt16" =>
+      Some(scalarShiftSig(SInt16)),
+    "std:popcountInt16" | "std:clzInt16" | "std:ctzInt16" =>
+      Some(scalarBitCountSig(SInt16)),
+    "std:intToInt16" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SInt16) }),
+    "std:int16ToInt" =>
+      Some({ argTypes = [TyScalar(SInt16)], retType = TyInt }),
+    // Int32
+    "std:eqInt32" | "std:ltInt32" => Some(scalarCmpSig(SInt32)),
+    "std:addInt32" | "std:mulInt32" | "std:divInt32" | "std:modInt32" | "std:bitAndInt32" | "std:bitOrInt32" | "std:bitXorInt32" =>
+      Some(scalarBinSig(SInt32)),
+    "std:negInt32" | "std:bitNotInt32" => Some(scalarUnSig(SInt32)),
+    "std:shlInt32" | "std:shrInt32" | "std:sarInt32" | "std:rotlInt32" | "std:rotrInt32" =>
+      Some(scalarShiftSig(SInt32)),
+    "std:popcountInt32" | "std:clzInt32" | "std:ctzInt32" =>
+      Some(scalarBitCountSig(SInt32)),
+    "std:intToInt32" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SInt32) }),
+    "std:int32ToInt" =>
+      Some({ argTypes = [TyScalar(SInt32)], retType = TyInt }),
+    // Int64
+    "std:eqInt64" | "std:ltInt64" => Some(scalarCmpSig(SInt64)),
+    "std:addInt64" | "std:mulInt64" | "std:divInt64" | "std:modInt64" | "std:bitAndInt64" | "std:bitOrInt64" | "std:bitXorInt64" =>
+      Some(scalarBinSig(SInt64)),
+    "std:negInt64" | "std:bitNotInt64" => Some(scalarUnSig(SInt64)),
+    "std:shlInt64" | "std:shrInt64" | "std:sarInt64" | "std:rotlInt64" | "std:rotrInt64" =>
+      Some(scalarShiftSig(SInt64)),
+    "std:popcountInt64" | "std:clzInt64" | "std:ctzInt64" =>
+      Some(scalarBitCountSig(SInt64)),
+    "std:intToInt64" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SInt64) }),
+    "std:int64ToInt" =>
+      Some({ argTypes = [TyScalar(SInt64)], retType = TyInt }),
+    // UInt8
+    "std:eqUInt8" | "std:ltUInt8" => Some(scalarCmpSig(SUInt8)),
+    "std:addUInt8" | "std:mulUInt8" | "std:divUInt8" | "std:modUInt8" | "std:bitAndUInt8" | "std:bitOrUInt8" | "std:bitXorUInt8" =>
+      Some(scalarBinSig(SUInt8)),
+    "std:negUInt8" | "std:bitNotUInt8" => Some(scalarUnSig(SUInt8)),
+    "std:shlUInt8" | "std:shrUInt8" | "std:rotlUInt8" | "std:rotrUInt8" =>
+      Some(scalarShiftSig(SUInt8)),
+    "std:popcountUInt8" | "std:clzUInt8" | "std:ctzUInt8" =>
+      Some(scalarBitCountSig(SUInt8)),
+    "std:intToUInt8" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SUInt8) }),
+    "std:uint8ToInt" =>
+      Some({ argTypes = [TyScalar(SUInt8)], retType = TyInt }),
+    // UInt16
+    "std:eqUInt16" | "std:ltUInt16" => Some(scalarCmpSig(SUInt16)),
+    "std:addUInt16" | "std:mulUInt16" | "std:divUInt16" | "std:modUInt16" | "std:bitAndUInt16" | "std:bitOrUInt16" | "std:bitXorUInt16" =>
+      Some(scalarBinSig(SUInt16)),
+    "std:negUInt16" | "std:bitNotUInt16" => Some(scalarUnSig(SUInt16)),
+    "std:shlUInt16" | "std:shrUInt16" | "std:rotlUInt16" | "std:rotrUInt16" =>
+      Some(scalarShiftSig(SUInt16)),
+    "std:popcountUInt16" | "std:clzUInt16" | "std:ctzUInt16" =>
+      Some(scalarBitCountSig(SUInt16)),
+    "std:intToUInt16" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SUInt16) }),
+    "std:uint16ToInt" =>
+      Some({ argTypes = [TyScalar(SUInt16)], retType = TyInt }),
+    // UInt32
+    "std:eqUInt32" | "std:ltUInt32" => Some(scalarCmpSig(SUInt32)),
+    "std:addUInt32" | "std:mulUInt32" | "std:divUInt32" | "std:modUInt32" | "std:bitAndUInt32" | "std:bitOrUInt32" | "std:bitXorUInt32" =>
+      Some(scalarBinSig(SUInt32)),
+    "std:negUInt32" | "std:bitNotUInt32" => Some(scalarUnSig(SUInt32)),
+    "std:shlUInt32" | "std:shrUInt32" | "std:rotlUInt32" | "std:rotrUInt32" =>
+      Some(scalarShiftSig(SUInt32)),
+    "std:popcountUInt32" | "std:clzUInt32" | "std:ctzUInt32" =>
+      Some(scalarBitCountSig(SUInt32)),
+    "std:intToUInt32" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SUInt32) }),
+    "std:uint32ToInt" =>
+      Some({ argTypes = [TyScalar(SUInt32)], retType = TyInt }),
+    // UInt64
+    "std:eqUInt64" | "std:ltUInt64" => Some(scalarCmpSig(SUInt64)),
+    "std:addUInt64" | "std:mulUInt64" | "std:divUInt64" | "std:modUInt64" | "std:bitAndUInt64" | "std:bitOrUInt64" | "std:bitXorUInt64" =>
+      Some(scalarBinSig(SUInt64)),
+    "std:negUInt64" | "std:bitNotUInt64" => Some(scalarUnSig(SUInt64)),
+    "std:shlUInt64" | "std:shrUInt64" | "std:rotlUInt64" | "std:rotrUInt64" =>
+      Some(scalarShiftSig(SUInt64)),
+    "std:popcountUInt64" | "std:clzUInt64" | "std:ctzUInt64" =>
+      Some(scalarBitCountSig(SUInt64)),
+    "std:intToUInt64" =>
+      Some({ argTypes = [TyInt], retType = TyScalar(SUInt64) }),
+    "std:uint64ToInt" =>
+      Some({ argTypes = [TyScalar(SUInt64)], retType = TyInt }),
+    // SIMD Vec16u8 and Mask16
+    "std:vec16u8Splat" =>
+      Some({ argTypes = [TyScalar(SUInt8)], retType = TySimd(Simd16u8) }),
+    "std:vec16u8FromArray" =>
+      Some({ argTypes = [TyUnknown], retType = TySimd(Simd16u8) }),
+    "std:vec16u8LaneAt" =>
+      Some({
+        argTypes = [TySimd(Simd16u8), TyFinPrim],
+        retType = TyScalar(SUInt8)
+      }),
+    "std:vec16u8WithLane" =>
+      Some({
+        argTypes = [TySimd(Simd16u8), TyFinPrim, TyScalar(SUInt8)],
+        retType = TySimd(Simd16u8)
+      }),
+    "std:vec16u8CmpEq" | "std:vec16u8CmpLt" =>
+      Some(simdCmpSig(Simd16u8, SimdMask16)),
+    "std:vec16u8BitAnd" | "std:vec16u8BitOr" | "std:vec16u8BitXor" =>
+      Some(simdBinSig(Simd16u8)),
+    "std:vec16u8Select" => Some(simdSelectSig(SimdMask16, Simd16u8)),
+    "std:mask16ToBitmask" =>
+      Some({ argTypes = [TyMask(SimdMask16)], retType = TyScalar(SUInt32) }),
+    "std:mask16Any" | "std:mask16All" =>
+      Some({ argTypes = [TyMask(SimdMask16)], retType = TyBool }),
+    // SIMD Vec4f32 and Mask4
+    "std:vec4f32Splat" =>
+      Some({ argTypes = [TyScalar(SFloat32)], retType = TySimd(Simd4f32) }),
+    "std:vec4f32From4" =>
+      Some({
+        argTypes = [
+          TyScalar(SFloat32),
+          TyScalar(SFloat32),
+          TyScalar(SFloat32),
+          TyScalar(SFloat32)
+        ],
+        retType = TySimd(Simd4f32)
+      }),
+    "std:vec4f32LaneAt" =>
+      Some({
+        argTypes = [TySimd(Simd4f32), TyFinPrim],
+        retType = TyScalar(SFloat32)
+      }),
+    "std:vec4f32WithLane" =>
+      Some({
+        argTypes = [TySimd(Simd4f32), TyFinPrim, TyScalar(SFloat32)],
+        retType = TySimd(Simd4f32)
+      }),
+    "std:vec4f32Add" | "std:vec4f32Sub" | "std:vec4f32Mul" | "std:vec4f32Div" | "std:vec4f32Min" | "std:vec4f32Max" =>
+      Some(simdBinSig(Simd4f32)),
+    "std:vec4f32Sqrt" | "std:vec4f32Abs" | "std:vec4f32Neg" =>
+      Some(simdUnSig(Simd4f32)),
+    "std:vec4f32Fma" =>
+      Some({
+        argTypes = [TySimd(Simd4f32), TySimd(Simd4f32), TySimd(Simd4f32)],
+        retType = TySimd(Simd4f32)
+      }),
+    "std:vec4f32ReduceAdd" =>
+      Some({ argTypes = [TySimd(Simd4f32)], retType = TyScalar(SFloat32) }),
+    "std:vec4f32CmpEq" | "std:vec4f32CmpLt" | "std:vec4f32CmpLe" =>
+      Some(simdCmpSig(Simd4f32, SimdMask4)),
+    "std:vec4f32Select" => Some(simdSelectSig(SimdMask4, Simd4f32)),
+    "std:mask4ToBitmask" =>
+      Some({ argTypes = [TyMask(SimdMask4)], retType = TyScalar(SUInt32) }),
+    "std:mask4Any" | "std:mask4All" =>
+      Some({ argTypes = [TyMask(SimdMask4)], retType = TyBool }),
+    // SIMD Vec2f64 and Mask2
+    "std:vec2f64Splat" =>
+      Some({ argTypes = [TyScalar(SFloat64)], retType = TySimd(Simd2f64) }),
+    "std:vec2f64From2" =>
+      Some({
+        argTypes = [TyScalar(SFloat64), TyScalar(SFloat64)],
+        retType = TySimd(Simd2f64)
+      }),
+    "std:vec2f64LaneAt" =>
+      Some({
+        argTypes = [TySimd(Simd2f64), TyFinPrim],
+        retType = TyScalar(SFloat64)
+      }),
+    "std:vec2f64WithLane" =>
+      Some({
+        argTypes = [TySimd(Simd2f64), TyFinPrim, TyScalar(SFloat64)],
+        retType = TySimd(Simd2f64)
+      }),
+    "std:vec2f64Add" | "std:vec2f64Sub" | "std:vec2f64Mul" | "std:vec2f64Div" | "std:vec2f64Min" | "std:vec2f64Max" =>
+      Some(simdBinSig(Simd2f64)),
+    "std:vec2f64Sqrt" | "std:vec2f64Abs" | "std:vec2f64Neg" =>
+      Some(simdUnSig(Simd2f64)),
+    "std:vec2f64Fma" =>
+      Some({
+        argTypes = [TySimd(Simd2f64), TySimd(Simd2f64), TySimd(Simd2f64)],
+        retType = TySimd(Simd2f64)
+      }),
+    "std:vec2f64ReduceAdd" =>
+      Some({ argTypes = [TySimd(Simd2f64)], retType = TyScalar(SFloat64) }),
+    "std:vec2f64CmpEq" | "std:vec2f64CmpLt" | "std:vec2f64CmpLe" =>
+      Some(simdCmpSig(Simd2f64, SimdMask2)),
+    "std:vec2f64Select" => Some(simdSelectSig(SimdMask2, Simd2f64)),
+    "std:mask2ToBitmask" =>
+      Some({ argTypes = [TyMask(SimdMask2)], retType = TyScalar(SUInt32) }),
+    "std:mask2Any" | "std:mask2All" =>
+      Some({ argTypes = [TyMask(SimdMask2)], retType = TyBool }),
+    // SIMD Vec4i32
+    "std:vec4i32Splat" =>
+      Some({ argTypes = [TyScalar(SInt32)], retType = TySimd(Simd4i32) }),
+    "std:vec4i32From4" =>
+      Some({
+        argTypes = [
+          TyScalar(SInt32),
+          TyScalar(SInt32),
+          TyScalar(SInt32),
+          TyScalar(SInt32)
+        ],
+        retType = TySimd(Simd4i32)
+      }),
+    "std:vec4i32LaneAt" =>
+      Some({
+        argTypes = [TySimd(Simd4i32), TyFinPrim],
+        retType = TyScalar(SInt32)
+      }),
+    "std:vec4i32WithLane" =>
+      Some({
+        argTypes = [TySimd(Simd4i32), TyFinPrim, TyScalar(SInt32)],
+        retType = TySimd(Simd4i32)
+      }),
+    "std:vec4i32Add" | "std:vec4i32Sub" | "std:vec4i32Mul" | "std:vec4i32BitAnd" | "std:vec4i32BitOr" | "std:vec4i32BitXor" =>
+      Some(simdBinSig(Simd4i32)),
+    "std:vec4i32CmpEq" | "std:vec4i32CmpLt" =>
+      Some(simdCmpSig(Simd4i32, SimdMask4)),
+    "std:vec4i32Select" => Some(simdSelectSig(SimdMask4, Simd4i32)),
+    "std:vec4i32ReduceAdd" =>
+      Some({ argTypes = [TySimd(Simd4i32)], retType = TyScalar(SInt32) }),
+    // SIMD Vec4u32
+    "std:vec4u32Splat" =>
+      Some({ argTypes = [TyScalar(SUInt32)], retType = TySimd(Simd4u32) }),
+    "std:vec4u32From4" =>
+      Some({
+        argTypes = [
+          TyScalar(SUInt32),
+          TyScalar(SUInt32),
+          TyScalar(SUInt32),
+          TyScalar(SUInt32)
+        ],
+        retType = TySimd(Simd4u32)
+      }),
+    "std:vec4u32LaneAt" =>
+      Some({
+        argTypes = [TySimd(Simd4u32), TyFinPrim],
+        retType = TyScalar(SUInt32)
+      }),
+    "std:vec4u32WithLane" =>
+      Some({
+        argTypes = [TySimd(Simd4u32), TyFinPrim, TyScalar(SUInt32)],
+        retType = TySimd(Simd4u32)
+      }),
+    "std:vec4u32Add" | "std:vec4u32Sub" | "std:vec4u32Mul" | "std:vec4u32BitAnd" | "std:vec4u32BitOr" | "std:vec4u32BitXor" =>
+      Some(simdBinSig(Simd4u32)),
+    "std:vec4u32CmpEq" | "std:vec4u32CmpLt" =>
+      Some(simdCmpSig(Simd4u32, SimdMask4)),
+    "std:vec4u32Select" => Some(simdSelectSig(SimdMask4, Simd4u32)),
+    "std:vec4u32ReduceAdd" =>
+      Some({ argTypes = [TySimd(Simd4u32)], retType = TyScalar(SUInt32) }),
+    _ => None
+  }
+
+// Atom representation lookup and automatic boundary coercion
+
+litCirType: CirLit -> CirType
+litCirType =
+  @LitUnit => TyUnit
+  <| @LitBool(_) => TyBool
+  <| @LitChar(_) => TyChar
+  <| @LitInt(_) => TyInt
+  <| @LitFloatBits(_) => TyScalar(SFloat64)
+  <| @LitString(_) => TyString
+  <| @LitNat(_) => TyNatPrim
+  <| @LitFin(_) => TyFinPrim
+
+atomType: (Maps.Map(VarId, CirType), CirAtom) -> CirType
+atomType = (varTypes, atom) =>
+  match (atom) {
+    @ALit(lit) => litCirType(lit),
+    @AVar(id) =>
+      match (Maps.lookup(varTypes, id)) {
+        @Some(ty) => ty,
+        @None => TyUnknown
+      }
+  }
+
+mkTempParam: (VarId, CirType) -> CirParam
+mkTempParam = (id, ty) => { id = id, name = None, ty = ty, mult = Unrestricted }
+
+wrapBindings: (List(CoerceBinding), CirBlock) -> CirBlock
+wrapBindings <- (bindings, body) =>
+  match (bindings) {
+    @[] => body,
+    @[b, ...rest] => BLet(b.param, b.expr, wrapBindings(rest, body))
+  }
+
+coerceAtom: (Maps.Map(VarId, CirType), CirAtom, CirType, VarId) -> CoerceAtomRes
+coerceAtom = (varTypes, srcAtom, expectedTy, nextVar) =>
+  let actualTy = atomType(varTypes, srcAtom) in
+  let actualUnboxed = isUnboxedRepr(actualTy) in
+  let expectedUnboxed = isUnboxedRepr(expectedTy) in
+  if !actualUnboxed && !expectedUnboxed then
+    { atom = srcAtom, bindings = [], nextVar = nextVar }
+  else if actualUnboxed && expectedUnboxed then
+    if eqCirType(actualTy, expectedTy) then
+      { atom = srcAtom, bindings = [], nextVar = nextVar }
+    else
+      let boxParam = mkTempParam(nextVar, boxedTypeOf(actualTy)) in
+      let unboxParam = mkTempParam(nextVar + 1, expectedTy) in
+      {
+        atom = AVar(unboxParam.id),
+        bindings = [
+          { param = boxParam, expr = EBox(actualTy, srcAtom) },
+          { param = unboxParam, expr = EUnbox(expectedTy, AVar(boxParam.id)) }
+        ],
+        nextVar = nextVar + 2
+      }
+  else if actualUnboxed then
+    let boxParam = mkTempParam(nextVar, boxedTypeOf(actualTy)) in
+    {
+      atom = AVar(boxParam.id),
+      bindings = [{ param = boxParam, expr = EBox(actualTy, srcAtom) }],
+      nextVar = nextVar + 1
+    }
+  else
+    let unboxParam = mkTempParam(nextVar, expectedTy) in
+    {
+      atom = AVar(unboxParam.id),
+      bindings = [{ param = unboxParam, expr = EUnbox(expectedTy, srcAtom) }],
+      nextVar = nextVar + 1
+    }
+
+coerceAtomsToTypesLoop: (
+  Maps.Map(VarId, CirType),
+  List(CirAtom),
+  List(CirType),
+  VarId,
+  List(CirAtom),
+  List(CoerceBinding)
+) -> CoerceAtomsRes
+coerceAtomsToTypesLoop <- (
+  varTypes,
+  atoms,
+  expectedTys,
+  nextVar,
+  revAtoms,
+  accBindings
+) =>
+  match (atoms) {
+    @[] => {
+      atoms = reverse(revAtoms),
+      bindings = accBindings,
+      nextVar = nextVar
+    },
+    @[a, ...aRest] =>
+      let expTy = match (expectedTys) {
+        @[t, ..._] => t,
+        @[] => TyUnknown
+      } in
+      let restTys: List(CirType) = match (expectedTys) {
+        @[_, ...ts] => ts,
+        @[] => []
+      } in
+      let r = coerceAtom(varTypes, a, expTy, nextVar) in
+      coerceAtomsToTypesLoop(
+        varTypes,
+        aRest,
+        restTys,
+        r.nextVar,
+        [r.atom, ...revAtoms],
+        append(accBindings, r.bindings)
+      )
+  }
+
+coerceAtomsToTypes: (
+  Maps.Map(VarId, CirType),
+  List(CirAtom),
+  List(CirType),
+  VarId
+) -> CoerceAtomsRes
+coerceAtomsToTypes = (varTypes, atoms, expectedTys, nextVar) =>
+  coerceAtomsToTypesLoop(varTypes, atoms, expectedTys, nextVar, [], [])
+
+coerceAtomsBoxed: (Maps.Map(VarId, CirType), List(CirAtom), VarId) ->
+  CoerceAtomsRes
+coerceAtomsBoxed = (varTypes, atoms, nextVar) =>
+  coerceAtomsToTypesLoop(varTypes, atoms, [], nextVar, [], [])
+
+// Helpers for constructor tags, record fields, and result coercion
+
+isCtorTag: (CtorTag, Maybe(String), String) -> Bool
+isCtorTag = (tag, uniqueId, target) =>
+  uniqueId == Some(target)
+    || match (tag) {
+      @StrTag(s) => s == target,
+      _ => False
+    }
+
+isBoolCtor: (CtorTag, Maybe(String)) -> Bool
+isBoolCtor = (tag, uniqueId) =>
+  isCtorTag(tag, uniqueId, "std:True") || isCtorTag(tag, uniqueId, "std:False")
+
+anyBoolAlt: List(CirAlt) -> Bool
+anyBoolAlt <-
+  @[] => False
+  <| @[alt, ...rest] => isBoolCtor(alt.tag, alt.uniqueId) || anyBoolAlt(rest)
+
+nthType: (List(CirType), Int) -> Maybe(CirType)
+nthType <- (tys, idx) =>
+  match (tys) {
+    @[] => None,
+    @[t, ...rest] =>
+      if idx < 0 then
+        None
+      else if idx == 0 then
+        Some(t)
+      else
+        nthType(rest, idx - 1)
+  }
+
+insertParamTypes: (List(CirParam), Maps.Map(VarId, CirType)) ->
+  Maps.Map(VarId, CirType)
+insertParamTypes <- (params, acc) =>
+  match (params) {
+    @[] => acc,
+    @[p, ...rest] => insertParamTypes(rest, Maps.insert(acc, p.id, p.ty))
+  }
+
+emitCoercedLet: (
+  List(CoerceBinding),
+  CirParam,
+  CirType,
+  CirExpr,
+  CirBlock,
+  VarId
+) -> RewriteBlockRes
+emitCoercedLet = (
+  preBindings,
+  finalParam,
+  producedTy,
+  expr,
+  nextBlk,
+  nextVar
+) =>
+  let targetTy = finalParam.ty in
+  let prodUnboxed = isUnboxedRepr(producedTy) in
+  let targUnboxed = isUnboxedRepr(targetTy) in
+  if !prodUnboxed && !targUnboxed
+    || prodUnboxed && targUnboxed && eqCirType(producedTy, targetTy) then
+    {
+      block = wrapBindings(preBindings, BLet(finalParam, expr, nextBlk)),
+      nextVar = nextVar
+    }
+  else if prodUnboxed && !targUnboxed then
+    let rawParam = mkTempParam(nextVar, producedTy) in
+    let body = BLet(
+      rawParam,
+      expr,
+      BLet(finalParam, EBox(producedTy, AVar(rawParam.id)), nextBlk)
+    ) in
+    { block = wrapBindings(preBindings, body), nextVar = nextVar + 1 }
+  else if !prodUnboxed && targUnboxed then
+    let rawParam = mkTempParam(nextVar, producedTy) in
+    let body = BLet(
+      rawParam,
+      expr,
+      BLet(finalParam, EUnbox(targetTy, AVar(rawParam.id)), nextBlk)
+    ) in
+    { block = wrapBindings(preBindings, body), nextVar = nextVar + 1 }
+  else
+    let rawParam = mkTempParam(nextVar, producedTy) in
+    let boxParam = mkTempParam(nextVar + 1, boxedTypeOf(producedTy)) in
+    let body = BLet(
+      rawParam,
+      expr,
+      BLet(
+        boxParam,
+        EBox(producedTy, AVar(rawParam.id)),
+        BLet(finalParam, EUnbox(targetTy, AVar(boxParam.id)), nextBlk)
+      )
+    ) in
+    { block = wrapBindings(preBindings, body), nextVar = nextVar + 2 }
+
+// Alt binder unboxing: heap constructor payload slots are always boxed
+
+UnboxAltBindersRes = {
+  binders: List(CirParam),
+  unboxLets: List(CoerceBinding),
+  bodyVarTypes: Maps.Map(VarId, CirType),
+  nextVar: VarId
+}
+
+rewriteAltBindersLoop: (
+  Maps.Map(String, UnboxedStructInfo),
+  List(CirParam),
+  Maps.Map(VarId, CirType),
+  VarId,
+  List(CirParam),
+  List(CoerceBinding)
+) -> UnboxAltBindersRes
+rewriteAltBindersLoop <- (
+  unboxedStructs,
+  binders,
+  varTypes,
+  nextVar,
+  revBinders,
+  revLets
+) =>
+  match (binders) {
+    @[] => {
+      binders = reverse(revBinders),
+      unboxLets = reverse(revLets),
+      bodyVarTypes = varTypes,
+      nextVar = nextVar
+    },
+    @[b, ...rest] =>
+      let targetTy = promoteType(unboxedStructs, b.ty) in
+      if isUnboxedRepr(targetTy) then
+        let boxedBinder: CirParam = {
+          id = nextVar,
+          name = b.name,
+          ty = boxedTypeOf(targetTy),
+          mult = b.mult
+        } in
+        let unboxedParam: CirParam = { ...b, ty = targetTy } in
+        let vt1 = Maps.insert(
+          Maps.insert(varTypes, boxedBinder.id, boxedBinder.ty),
+          unboxedParam.id,
+          targetTy
+        ) in
+        rewriteAltBindersLoop(
+          unboxedStructs,
+          rest,
+          vt1,
+          nextVar + 1,
+          [boxedBinder, ...revBinders],
+          [
+            {
+              param = unboxedParam,
+              expr = EUnbox(targetTy, AVar(boxedBinder.id))
+            },
+            ...revLets
+          ]
+        )
+      else
+        let kept: CirParam = { ...b, ty = targetTy } in
+        rewriteAltBindersLoop(
+          unboxedStructs,
+          rest,
+          Maps.insert(varTypes, kept.id, targetTy),
+          nextVar,
+          [kept, ...revBinders],
+          revLets
+        )
+  }
+
+// Block and expression rewriting
+
+directReturnStructTarget: (UnboxCtx, CirParam, List(CirAtom), CirBlock) ->
+  Maybe(UnboxedStructInfo)
+directReturnStructTarget = (ctx, param, args, next) =>
+  let promoted = promoteType(ctx.unboxedStructs, param.ty) in
+  match (promoted) {
+    @TyUnboxedStruct(layoutId) =>
+      match (Maps.lookup(ctx.unboxedStructs, layoutId)) {
+        @Some(info) =>
+          if listLenInt(args) == listLenInt(info.fieldTypes) then
+            Some(info)
+          else
+            None,
+        @None => None
+      },
+    @TyRecord(@None) | @TyUnknown =>
+      match (ctx.curRetType, next) {
+        (@TyUnboxedStruct(layoutId), @BReturn(@AVar(retId))) =>
+          if retId == param.id then
+            match (Maps.lookup(ctx.unboxedStructs, layoutId)) {
+              @Some(info) =>
+                if listLenInt(args) == listLenInt(info.fieldTypes) then
+                  Some(info)
+                else
+                  None,
+              @None => None
+            }
+          else
+            None,
+        _ => None
+      },
+    _ => None
+  }
+
+mutual {
+  rewriteAlts: (UnboxCtx, List(CirAlt), VarId) -> RewriteAltsRes
+  rewriteAlts <- (ctx, alts, nextVar) =>
+    match (alts) {
+      @[] => { alts = [], nextVar = nextVar },
+      @[alt, ...rest] =>
+        let bRes = rewriteAltBindersLoop(
+          ctx.unboxedStructs,
+          alt.binders,
+          ctx.varTypes,
+          nextVar,
+          [],
+          []
+        ) in
+        let bodyCtx: UnboxCtx = { ...ctx, varTypes = bRes.bodyVarTypes } in
+        let bodyRes = rewriteBlock(bodyCtx, alt.body, bRes.nextVar) in
+        let newAlt: CirAlt = {
+          ...alt,
+          binders = bRes.binders,
+          body = wrapBindings(bRes.unboxLets, bodyRes.block)
+        } in
+        let restRes = rewriteAlts(ctx, rest, bodyRes.nextVar) in
+        { alts = [newAlt, ...restRes.alts], nextVar = restRes.nextVar }
+    }
+
+  rewriteLet: (UnboxCtx, CirParam, CirExpr, CirBlock, VarId) -> RewriteBlockRes
+  rewriteLet <- (ctx, param, expr, next, nextVar) =>
+    let baseTargetTy = promoteType(ctx.unboxedStructs, param.ty) in
+    match (expr) {
+      @EAtom(atom) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let actualTy = atomType(ctx.varTypes, atom) in
+        let actualUnboxed = isUnboxedRepr(actualTy) in
+        let targetUnboxed = isUnboxedRepr(baseTargetTy) in
+        let nextRes = rewriteBlock(nextCtx, next, nextVar) in
+        if !actualUnboxed && !targetUnboxed then
+          {
+            block = BLet(finalParam, EAtom(atom), nextRes.block),
+            nextVar = nextRes.nextVar
+          }
+        else if actualUnboxed && targetUnboxed then
+          if eqCirType(actualTy, baseTargetTy) then
+            {
+              block = BLet(finalParam, EAtom(atom), nextRes.block),
+              nextVar = nextRes.nextVar
+            }
+          else
+            let boxParam = mkTempParam(
+              nextRes.nextVar,
+              boxedTypeOf(actualTy)
+            ) in
+            {
+              block = BLet(
+                boxParam,
+                EBox(actualTy, atom),
+                BLet(
+                  finalParam,
+                  EUnbox(baseTargetTy, AVar(boxParam.id)),
+                  nextRes.block
+                )
+              ),
+              nextVar = nextRes.nextVar + 1
+            }
+        else if actualUnboxed then
+          {
+            block = BLet(finalParam, EBox(actualTy, atom), nextRes.block),
+            nextVar = nextRes.nextVar
+          }
+        else
+          {
+            block = BLet(finalParam, EUnbox(baseTargetTy, atom), nextRes.block),
+            nextVar = nextRes.nextVar
+          },
+      @EMakeCtor(tag, name, uniqueId, args) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let isBool = isBoolCtor(tag, uniqueId) && listLenInt(args) == 0 in
+        let aRes = coerceAtomsBoxed(ctx.varTypes, args, nextVar) in
+        let producedTy = if isBool then TyBool else boxedTypeOf(baseTargetTy) in
+        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+        emitCoercedLet(
+          aRes.bindings,
+          finalParam,
+          producedTy,
+          EMakeCtor(tag, name, uniqueId, aRes.atoms),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @EMakeRecord(args) =>
+        match (directReturnStructTarget(ctx, param, args, next)) {
+          @Some(info) =>
+            let structTy = TyUnboxedStruct(info.layoutId) in
+            let finalParam: CirParam = { ...param, ty = structTy } in
+            let nextCtx: UnboxCtx = {
+              ...ctx,
+              varTypes = Maps.insert(ctx.varTypes, finalParam.id, structTy)
+            } in
+            let aRes = coerceAtomsToTypes(
+              ctx.varTypes,
+              args,
+              info.fieldTypes,
+              nextVar
+            ) in
+            let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+            emitCoercedLet(
+              aRes.bindings,
+              finalParam,
+              structTy,
+              EMakeRecord(aRes.atoms),
+              nextRes.block,
+              nextRes.nextVar
+            ),
+          @None =>
+            let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+            let nextCtx: UnboxCtx = {
+              ...ctx,
+              varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+            } in
+            let aRes = coerceAtomsBoxed(ctx.varTypes, args, nextVar) in
+            let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+            emitCoercedLet(
+              aRes.bindings,
+              finalParam,
+              boxedTypeOf(baseTargetTy),
+              EMakeRecord(aRes.atoms),
+              nextRes.block,
+              nextRes.nextVar
+            )
+        },
+      @EProj(obj, slot, key) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let objTy = atomType(ctx.varTypes, obj) in
+        match (objTy) {
+          @TyUnboxedStruct(layoutId) =>
+            let producedTy = match (Maps.lookup(ctx.unboxedStructs, layoutId)) {
+              @Some(info) =>
+                match (nthType(info.fieldTypes, slot)) {
+                  @Some(ft) => ft,
+                  @None => TyUnknown
+                },
+              @None => TyUnknown
+            } in
+            let nextRes = rewriteBlock(nextCtx, next, nextVar) in
+            emitCoercedLet(
+              [],
+              finalParam,
+              producedTy,
+              EProj(obj, slot, key),
+              nextRes.block,
+              nextRes.nextVar
+            ),
+          _ =>
+            let objRes = coerceAtom(ctx.varTypes, obj, TyUnknown, nextVar) in
+            let nextRes = rewriteBlock(nextCtx, next, objRes.nextVar) in
+            emitCoercedLet(
+              objRes.bindings,
+              finalParam,
+              boxedTypeOf(baseTargetTy),
+              EProj(objRes.atom, slot, key),
+              nextRes.block,
+              nextRes.nextVar
+            )
+        },
+      @EMakeClosure(fnId, env) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let eRes = coerceAtomsBoxed(ctx.varTypes, env, nextVar) in
+        let nextRes = rewriteBlock(nextCtx, next, eRes.nextVar) in
+        emitCoercedLet(
+          eRes.bindings,
+          finalParam,
+          TyFn,
+          EMakeClosure(fnId, eRes.atoms),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @ECallDirect(fnId, args) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let expectedArgTys: List(CirType) = match (
+          Maps.lookup(ctx.fnAbis, fnId)
+        ) {
+          @Some(abi) => abi.paramTypes,
+          @None => []
+        } in
+        let producedTy = match (Maps.lookup(ctx.fnAbis, fnId)) {
+          @Some(abi) => abi.retType,
+          @None => TyUnknown
+        } in
+        let aRes = coerceAtomsToTypes(
+          ctx.varTypes,
+          args,
+          expectedArgTys,
+          nextVar
+        ) in
+        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+        emitCoercedLet(
+          aRes.bindings,
+          finalParam,
+          producedTy,
+          ECallDirect(fnId, aRes.atoms),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @ECallIndirect(callee, args) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let cRes = coerceAtom(ctx.varTypes, callee, TyFn, nextVar) in
+        let aRes = coerceAtomsBoxed(ctx.varTypes, args, cRes.nextVar) in
+        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+        emitCoercedLet(
+          append(cRes.bindings, aRes.bindings),
+          finalParam,
+          TyUnknown,
+          ECallIndirect(cRes.atom, aRes.atoms),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @EOracleCall(oracleId, args) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        match (oracleUnboxedSig(oracleId)) {
+          @Some(sig) =>
+            let aRes = coerceAtomsToTypes(
+              ctx.varTypes,
+              args,
+              sig.argTypes,
+              nextVar
+            ) in
+            let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+            emitCoercedLet(
+              aRes.bindings,
+              finalParam,
+              sig.retType,
+              EOracleCall(oracleId, aRes.atoms),
+              nextRes.block,
+              nextRes.nextVar
+            ),
+          @None =>
+            let aRes = coerceAtomsBoxed(ctx.varTypes, args, nextVar) in
+            let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+            emitCoercedLet(
+              aRes.bindings,
+              finalParam,
+              boxedTypeOf(baseTargetTy),
+              EOracleCall(oracleId, aRes.atoms),
+              nextRes.block,
+              nextRes.nextVar
+            )
+        },
+      @EForeignCall(ffiId, args) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let aRes = coerceAtomsBoxed(ctx.varTypes, args, nextVar) in
+        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+        emitCoercedLet(
+          aRes.bindings,
+          finalParam,
+          TyUnknown,
+          EForeignCall(ffiId, aRes.atoms),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @EGlobalGet(globalId) =>
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let nextRes = rewriteBlock(nextCtx, next, nextVar) in
+        emitCoercedLet(
+          [],
+          finalParam,
+          boxedTypeOf(baseTargetTy),
+          EGlobalGet(globalId),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @EBox(ty, atom) =>
+        let promotedInner = promoteType(ctx.unboxedStructs, ty) in
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let aRes = coerceAtom(ctx.varTypes, atom, promotedInner, nextVar) in
+        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+        emitCoercedLet(
+          aRes.bindings,
+          finalParam,
+          boxedTypeOf(promotedInner),
+          EBox(promotedInner, aRes.atom),
+          nextRes.block,
+          nextRes.nextVar
+        ),
+      @EUnbox(ty, atom) =>
+        let promotedInner = promoteType(ctx.unboxedStructs, ty) in
+        let finalParam: CirParam = { ...param, ty = baseTargetTy } in
+        let nextCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = Maps.insert(ctx.varTypes, finalParam.id, baseTargetTy)
+        } in
+        let aRes = coerceAtom(
+          ctx.varTypes,
+          atom,
+          boxedTypeOf(promotedInner),
+          nextVar
+        ) in
+        let nextRes = rewriteBlock(nextCtx, next, aRes.nextVar) in
+        emitCoercedLet(
+          aRes.bindings,
+          finalParam,
+          promotedInner,
+          EUnbox(promotedInner, aRes.atom),
+          nextRes.block,
+          nextRes.nextVar
+        )
+    }
+
+  rewriteBlock: (UnboxCtx, CirBlock, VarId) -> RewriteBlockRes
+  rewriteBlock <- (ctx, block, nextVar) =>
+    match (block) {
+      @BLet(param, expr, next) => rewriteLet(ctx, param, expr, next, nextVar),
+      @BRelease(varId, next) =>
+        let nextRes = rewriteBlock(ctx, next, nextVar) in
+        { block = BRelease(varId, nextRes.block), nextVar = nextRes.nextVar },
+      @BJoinDecl(jpId, isLoop, params, jpBody, next) =>
+        let promotedParams = map(
+          params,
+          p => { ...p, ty = promoteType(ctx.unboxedStructs, p.ty) }
+        ) in
+        let jpTys = map(promotedParams, p => p.ty) in
+        let nextJpMap = Maps.insert(ctx.jpParamTypes, jpId, jpTys) in
+        let bodyCtx: UnboxCtx = {
+          ...ctx,
+          varTypes = insertParamTypes(promotedParams, ctx.varTypes),
+          jpParamTypes = if isLoop then nextJpMap else ctx.jpParamTypes
+        } in
+        let bodyRes = rewriteBlock(bodyCtx, jpBody, nextVar) in
+        let nextCtx: UnboxCtx = { ...ctx, jpParamTypes = nextJpMap } in
+        let nextRes = rewriteBlock(nextCtx, next, bodyRes.nextVar) in
+        {
+          block = BJoinDecl(
+            jpId,
+            isLoop,
+            promotedParams,
+            bodyRes.block,
+            nextRes.block
+          ),
+          nextVar = nextRes.nextVar
+        },
+      @BCase(scrutinee, alts, default) =>
+        let expectedScrutTy = if anyBoolAlt(alts) then TyBool else TyUnknown in
+        let sRes = coerceAtom(
+          ctx.varTypes,
+          scrutinee,
+          expectedScrutTy,
+          nextVar
+        ) in
+        let altsRes = rewriteAlts(ctx, alts, sRes.nextVar) in
+        match (default) {
+          @None => {
+            block = wrapBindings(
+              sRes.bindings,
+              BCase(sRes.atom, altsRes.alts, None)
+            ),
+            nextVar = altsRes.nextVar
+          },
+          @Some(defBlk) =>
+            let defRes = rewriteBlock(ctx, defBlk, altsRes.nextVar) in
+            {
+              block = wrapBindings(
+                sRes.bindings,
+                BCase(sRes.atom, altsRes.alts, Some(defRes.block))
+              ),
+              nextVar = defRes.nextVar
+            }
+        },
+      @BJump(jpId, args) =>
+        let expectedTys: List(CirType) = match (
+          Maps.lookup(ctx.jpParamTypes, jpId)
+        ) {
+          @Some(tys) => tys,
+          @None => []
+        } in
+        let aRes = coerceAtomsToTypes(
+          ctx.varTypes,
+          args,
+          expectedTys,
+          nextVar
+        ) in
+        {
+          block = wrapBindings(aRes.bindings, BJump(jpId, aRes.atoms)),
+          nextVar = aRes.nextVar
+        },
+      @BTailCallDirect(targetFnId, args) =>
+        let expectedArgTys: List(CirType) = match (
+          Maps.lookup(ctx.fnAbis, targetFnId)
+        ) {
+          @Some(abi) => abi.paramTypes,
+          @None => []
+        } in
+        let calleeRetTy = match (Maps.lookup(ctx.fnAbis, targetFnId)) {
+          @Some(abi) => abi.retType,
+          @None => TyUnknown
+        } in
+        let aRes = coerceAtomsToTypes(
+          ctx.varTypes,
+          args,
+          expectedArgTys,
+          nextVar
+        ) in
+        if isUnboxedRepr(calleeRetTy) then
+          let tmpParam = mkTempParam(aRes.nextVar, calleeRetTy) in
+          let boxParam = mkTempParam(
+            aRes.nextVar + 1,
+            boxedTypeOf(calleeRetTy)
+          ) in
+          let lowered = BLet(
+            tmpParam,
+            ECallDirect(targetFnId, aRes.atoms),
+            BLet(
+              boxParam,
+              EBox(calleeRetTy, AVar(tmpParam.id)),
+              BReturn(AVar(boxParam.id))
+            )
+          ) in
+          {
+            block = wrapBindings(aRes.bindings, lowered),
+            nextVar = aRes.nextVar + 2
+          }
+        else
+          {
+            block = wrapBindings(
+              aRes.bindings,
+              BTailCallDirect(targetFnId, aRes.atoms)
+            ),
+            nextVar = aRes.nextVar
+          },
+      @BTailCallIndirect(callee, args) =>
+        let cRes = coerceAtom(ctx.varTypes, callee, TyFn, nextVar) in
+        let aRes = coerceAtomsBoxed(ctx.varTypes, args, cRes.nextVar) in
+        {
+          block = wrapBindings(
+            append(cRes.bindings, aRes.bindings),
+            BTailCallIndirect(cRes.atom, aRes.atoms)
+          ),
+          nextVar = aRes.nextVar
+        },
+      @BReturn(atom) =>
+        let rRes = coerceAtom(ctx.varTypes, atom, ctx.curRetType, nextVar) in
+        {
+          block = wrapBindings(rRes.bindings, BReturn(rRes.atom)),
+          nextVar = rRes.nextVar
+        }
+    }
+}
+
+zipParamTypes: (List(CirParam), List(CirType)) -> List(CirParam)
+zipParamTypes <- (params, tys) =>
+  match (params, tys) {
+    (@[], _) => [],
+    (@[p, ...pRest], @[t, ...tRest]) => [
+      { ...p, ty = t },
+      ...zipParamTypes(pRest, tRest)
+    ],
+    (@[p, ...pRest], @[]) => [p, ...zipParamTypes(pRest, [])]
+  }
+
+unboxFn: (Maps.Map(String, UnboxedStructInfo), Maps.Map(FnId, FnAbi), CirFn) ->
+  CirFn
+unboxFn = (unboxedStructs, fnAbis, fn) =>
+  let abi: FnAbi = match (Maps.lookup(fnAbis, fn.id)) {
+    @Some(a) => a,
+    @None => { paramTypes = map(fn.params, p => p.ty), retType = fn.retType }
+  } in
+  let newParams = zipParamTypes(fn.params, abi.paramTypes) in
+  let maxVar = scanMaxVarBlock(fn.body, scanMaxVarParams(fn.params, -1)) in
+  let ctx: UnboxCtx = {
+    unboxedStructs = unboxedStructs,
+    fnAbis = fnAbis,
+    curRetType = abi.retType,
+    varTypes = insertParamTypes(newParams, Maps.empty()),
+    jpParamTypes = Maps.empty()
+  } in
+  let res = rewriteBlock(ctx, fn.body, maxVar + 1) in
+  { ...fn, params = newParams, retType = abi.retType, body = res.block }
+
+unboxProgram: CirProgram -> CirProgram
+unboxProgram = prog =>
+  let unboxedStructs = collectUnboxedStructs(prog.layouts) in
+  let globalInitFns = collectGlobalInitFnIds(prog.globals, Sets.empty()) in
+  let fnAbis = buildFnAbisLoop(
+    unboxedStructs,
+    prog.entry,
+    globalInitFns,
+    prog.fns,
+    Maps.empty()
+  ) in
+  let newFns = map(prog.fns, fn => unboxFn(unboxedStructs, fnAbis, fn)) in
+  { ...prog, fns = newFns }
+
+export {
+  UnboxedStructInfo,
+  collectUnboxedStructs,
+  hasNonSelfTailCall,
+  unboxProgram
+}

@@ -1,0 +1,1058 @@
+@{
+  Test,
+  TestResult,
+  suite,
+  test,
+  expectEq,
+  expectTrue,
+  expectAll
+} = import("std:test")
+Floats = import("std:float")
+Maps = import("std:map")
+Strings = import("std:string")
+@{
+  CtorTag,
+  EntryKind,
+  LayoutDef,
+  MaskKind,
+  MultHint,
+  ReprHint,
+  SimdKind
+} = import("erased/ast")
+@{
+  VarId,
+  FnId,
+  Mult,
+  ScalarKind,
+  CirType,
+  CirParam,
+  CirLit,
+  CirAtom,
+  CirExpr,
+  CirAlt,
+  CirBlock,
+  CirFn,
+  CirGlobalInit,
+  CirProgram,
+  eqCirType,
+  isUnboxedRepr
+} = import("cir/ast")
+import impl "cir/ast"
+@{ optimizeTailRec } = import("cir/tro")
+@{
+  collectUnboxedStructs,
+  hasNonSelfTailCall,
+  unboxProgram
+} = import("cir/unbox")
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+@{ evalProgramPure, formatCirVal } = import("cir/eval")
+import impl "cir/oracle"
+@{ emitClProgram } = import("backend/cl")
+@{ RcAlt, RcBlock, RcExpr, RcFn, CirRcProgram } = import("rc/ast")
+@{ lowerToCirRc } = import("rc/lower")
+@{ validateCirRc } = import("rc/validate")
+import impl "rc/validate"
+@{ emptyVirtualIo } = import("cir/oracle")
+@{ evalProgramRcVirtual } = import("rc/eval")
+import impl "rc/eval"
+
+mkParam: (VarId, String, CirType) -> CirParam
+mkParam = (id, name, ty) => {
+  id = id,
+  name = Some(name),
+  ty = ty,
+  mult = Unrestricted
+}
+
+mkProg: (List(LayoutDef), List(CirGlobalInit), List(CirFn), Maybe(FnId)) ->
+  CirProgram
+mkProg = (layouts, globals, fns, entry) => {
+  layouts = layouts,
+  oracles = [],
+  ffi = [],
+  globals = globals,
+  fns = fns,
+  entry = entry,
+  entryKind = Some(EntryZero)
+}
+
+findFn: (List(CirFn), FnId) -> Maybe(CirFn)
+findFn <- (fns, id) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == id then Some(f) else findFn(rest, id)
+  }
+
+findRcFn: (List(RcFn), FnId) -> Maybe(RcFn)
+findRcFn <- (fns, id) =>
+  match (fns) {
+    @[] => None,
+    @[f, ...rest] => if f.id == id then Some(f) else findRcFn(rest, id)
+  }
+
+mutual {
+  countExprInAlts: (List(CirAlt), CirExpr -> Bool) -> Int
+  countExprInAlts <- (alts, pred) =>
+    match (alts) {
+      @[] => 0,
+      @[alt, ...rest] =>
+        countExprInBlock(alt.body, pred) + countExprInAlts(rest, pred)
+    }
+
+  countExprInBlock: (CirBlock, CirExpr -> Bool) -> Int
+  countExprInBlock <- (blk, pred) =>
+    match (blk) {
+      @BLet(_, expr, next) =>
+        (if pred(expr) then 1 else 0) + countExprInBlock(next, pred),
+      @BRelease(_, next) => countExprInBlock(next, pred),
+      @BJoinDecl(_, _, _, jpBody, next) =>
+        countExprInBlock(jpBody, pred) + countExprInBlock(next, pred),
+      @BCase(_, alts, default) =>
+        countExprInAlts(alts, pred)
+          + match (default) {
+            @None => 0,
+            @Some(d) => countExprInBlock(d, pred)
+          },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        0
+    }
+}
+
+mutual {
+  countRcOpsAlts: List(RcAlt) -> Int
+  countRcOpsAlts <- alts =>
+    match (alts) {
+      @[] => 0,
+      @[alt, ...rest] => countRcOpsBlock(alt.body) + countRcOpsAlts(rest)
+    }
+
+  countRcOpsBlock: RcBlock -> Int
+  countRcOpsBlock <- blk =>
+    match (blk) {
+      @RLet(_, _, next) | @RMarkShared(_, next) | @RRelease(_, next) =>
+        countRcOpsBlock(next),
+      @RInc(_, _, next) | @RDec(_, next) => 1 + countRcOpsBlock(next),
+      @RJoinDecl(_, _, _, jpBody, next) =>
+        countRcOpsBlock(jpBody) + countRcOpsBlock(next),
+      @RCase(_, alts, default) =>
+        countRcOpsAlts(alts)
+          + match (default) {
+            @None => 0,
+            @Some(d) => countRcOpsBlock(d)
+          },
+      @RJump(
+        _,
+        _
+      ) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
+        0
+    }
+}
+
+isBoxExpr: CirExpr -> Bool
+isBoxExpr = @EBox(_, _) => True <| _ => False
+
+isUnboxExpr: CirExpr -> Bool
+isUnboxExpr = @EUnbox(_, _) => True <| _ => False
+
+// Run full pipeline: unboxProgram -> validateCir -> cir/eval -> lowerToCirRc -> validateCirRc -> rc/eval (0 leaks)
+verifyUnboxedPipeline: (CirProgram, String) -> TestResult
+verifyUnboxedPipeline = (prog, expectedFormatted) =>
+  let unboxed = unboxProgram(prog) in
+  let @Ok(_) = validateCir(unboxed)
+    else! @Err(errs) =>
+      expectEq("validateCir failed: " + show(map(errs, show)), "Ok") in
+  let @Ok(cirRes) = evalProgramPure(unboxed, [], [])
+    else! @Err(err) =>
+      expectEq("cir/eval failed: " + show(err), expectedFormatted) in
+  let rcProg = lowerToCirRc(unboxed) in
+  let @Ok(_) = validateCirRc(rcProg)
+    else! @Err(errs) =>
+      expectEq("validateCirRc failed: " + show(map(errs, show)), "Ok") in
+  let @Ok(rcRes) = evalProgramRcVirtual(rcProg, emptyVirtualIo([], []))
+    else! @Err(err) =>
+      expectEq("rc/eval failed: " + show(err), expectedFormatted) in
+  expectAll([
+    expectEq(formatCirVal(cirRes.value), expectedFormatted),
+    expectEq(rcRes.formatted, expectedFormatted),
+    expectEq(rcRes.stats.finalLive, 0)
+  ])
+
+f64Lit: Float -> CirAtom
+f64Lit = f => ALit(LitFloatBits(Floats.toBits(f)))
+
+tests: List(Test)
+tests = [
+  suite(
+    "cir/unbox",
+    [
+      test(
+        "unboxed Float64, Float32, large UInt64 (>2^62), and negative Int64 (<-2^62) run with zero RC and zero leaks",
+        () =>
+          let f64Helper: CirFn = {
+            id = "f64MulAdd",
+            name = Some("f64MulAdd"),
+            params = [
+              mkParam(0, "a", TyScalar(SFloat64)),
+              mkParam(1, "b", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(2, "p", TyScalar(SFloat64)),
+              EOracleCall("std:mulFloat", [AVar(0), AVar(1)]),
+              BLet(
+                mkParam(3, "s", TyScalar(SFloat64)),
+                EOracleCall("std:addFloat", [AVar(2), f64Lit(1.5)]),
+                BReturn(AVar(3))
+              )
+            )
+          } in
+          let f32Helper: CirFn = {
+            id = "f32Add",
+            name = Some("f32Add"),
+            params = [
+              mkParam(0, "x", TyScalar(SFloat32)),
+              mkParam(1, "y", TyScalar(SFloat32))
+            ],
+            retType = TyScalar(SFloat32),
+            body = BLet(
+              mkParam(2, "s", TyScalar(SFloat32)),
+              EOracleCall("std:addFloat32", [AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          } in
+          let u64Helper: CirFn = {
+            id = "u64Big",
+            name = Some("u64Big"),
+            params = [
+              mkParam(0, "a", TyScalar(SUInt64)),
+              mkParam(1, "b", TyScalar(SUInt64))
+            ],
+            retType = TyScalar(SUInt64),
+            body = BLet(
+              mkParam(2, "s", TyScalar(SUInt64)),
+              EOracleCall("std:addUInt64", [AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          } in
+          let i64Helper: CirFn = {
+            id = "i64BigNeg",
+            name = Some("i64BigNeg"),
+            params = [mkParam(0, "a", TyScalar(SInt64))],
+            retType = TyScalar(SInt64),
+            body = BLet(
+              mkParam(1, "d", TyScalar(SInt64)),
+              EOracleCall("std:addInt64", [AVar(0), ALit(LitInt(-10))]),
+              BReturn(AVar(1))
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "r64", TyScalar(SFloat64)),
+              ECallDirect("f64MulAdd", [f64Lit(2.0), f64Lit(3.0)]),
+              BLet(
+                mkParam(1, "x32", TyScalar(SFloat32)),
+                EOracleCall("std:float32FromInt", [ALit(LitInt(4))]),
+                BLet(
+                  mkParam(2, "y32", TyScalar(SFloat32)),
+                  EOracleCall("std:float32FromInt", [ALit(LitInt(5))]),
+                  BLet(
+                    mkParam(3, "r32", TyScalar(SFloat32)),
+                    ECallDirect("f32Add", [AVar(1), AVar(2)]),
+                    BLet(
+                      mkParam(4, "u1", TyScalar(SUInt64)),
+                      EOracleCall(
+                        "std:intToUInt64",
+                        [ALit(LitInt(9223372036854775808))]
+                      ),
+                      BLet(
+                        mkParam(5, "u2", TyScalar(SUInt64)),
+                        EOracleCall("std:intToUInt64", [ALit(LitInt(42))]),
+                        BLet(
+                          mkParam(6, "ru64", TyScalar(SUInt64)),
+                          ECallDirect("u64Big", [AVar(4), AVar(5)]),
+                          BLet(
+                            mkParam(7, "i1", TyScalar(SInt64)),
+                            EOracleCall(
+                              "std:intToInt64",
+                              [ALit(LitInt(-5000000000000000000))]
+                            ),
+                            BLet(
+                              mkParam(8, "ri64", TyScalar(SInt64)),
+                              ECallDirect("i64BigNeg", [AVar(7)]),
+                              BLet(
+                                mkParam(9, "out", TyRecord(None)),
+                                EMakeRecord([
+                                  AVar(0),
+                                  AVar(3),
+                                  AVar(6),
+                                  AVar(8)
+                                ]),
+                                BReturn(AVar(9))
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let prog = mkProg(
+            [],
+            [],
+            [f64Helper, f32Helper, u64Helper, i64Helper, mainFn],
+            Some("main")
+          ) in
+          let unboxed = unboxProgram(prog) in
+          let rcProg = lowerToCirRc(unboxed) in
+          let helperChecks = match (
+            findFn(unboxed.fns, "f64MulAdd"),
+            findRcFn(rcProg.fns, "f64MulAdd"),
+            findRcFn(rcProg.fns, "u64Big")
+          ) {
+            (@Some(uf), @Some(rcF64), @Some(rcU64)) =>
+              expectAll([
+                expectTrue(eqCirType(uf.retType, TyScalar(SFloat64))),
+                expectEq(countExprInBlock(uf.body, isBoxExpr), 0),
+                expectEq(countRcOpsBlock(rcF64.body), 0),
+                expectEq(countRcOpsBlock(rcU64.body), 0)
+              ]),
+            _ => expectEq("missing helper", "found")
+          } in
+          expectAll([
+            helperChecks,
+            verifyUnboxedPipeline(
+              prog,
+              "{7.5, 9.0, 9223372036854775850, -5000000000000000010}"
+            )
+          ])
+      ),
+      test(
+        "unboxed SIMD Vec4f32 FMA and Vec16u8 Mask16 run with zero RC ops and zero leaks",
+        () =>
+          let simdDot: CirFn = {
+            id = "simdDot",
+            name = Some("simdDot"),
+            params = [
+              mkParam(0, "a", TySimd(Simd4f32)),
+              mkParam(1, "b", TySimd(Simd4f32)),
+              mkParam(2, "acc", TySimd(Simd4f32))
+            ],
+            retType = TyScalar(SFloat32),
+            body = BLet(
+              mkParam(3, "fma", TySimd(Simd4f32)),
+              EOracleCall("std:vec4f32Fma", [AVar(0), AVar(1), AVar(2)]),
+              BLet(
+                mkParam(4, "sum", TyScalar(SFloat32)),
+                EOracleCall("std:vec4f32ReduceAdd", [AVar(3)]),
+                BReturn(AVar(4))
+              )
+            )
+          } in
+          let maskCheck: CirFn = {
+            id = "maskCheck",
+            name = Some("maskCheck"),
+            params = [mkParam(0, "b", TyScalar(SUInt8))],
+            retType = TyScalar(SUInt32),
+            body = BLet(
+              mkParam(1, "v1", TySimd(Simd16u8)),
+              EOracleCall("std:vec16u8Splat", [AVar(0)]),
+              BLet(
+                mkParam(2, "v2", TySimd(Simd16u8)),
+                EOracleCall("std:vec16u8Splat", [AVar(0)]),
+                BLet(
+                  mkParam(3, "m", TyMask(SimdMask16)),
+                  EOracleCall("std:vec16u8CmpEq", [AVar(1), AVar(2)]),
+                  BLet(
+                    mkParam(4, "bits", TyScalar(SUInt32)),
+                    EOracleCall("std:mask16ToBitmask", [AVar(3)]),
+                    BReturn(AVar(4))
+                  )
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(None),
+            body = BLet(
+              mkParam(0, "two", TyScalar(SFloat32)),
+              EOracleCall("std:float32FromInt", [ALit(LitInt(2))]),
+              BLet(
+                mkParam(1, "three", TyScalar(SFloat32)),
+                EOracleCall("std:float32FromInt", [ALit(LitInt(3))]),
+                BLet(
+                  mkParam(2, "one", TyScalar(SFloat32)),
+                  EOracleCall("std:float32FromInt", [ALit(LitInt(1))]),
+                  BLet(
+                    mkParam(3, "va", TySimd(Simd4f32)),
+                    EOracleCall("std:vec4f32Splat", [AVar(0)]),
+                    BLet(
+                      mkParam(4, "vb", TySimd(Simd4f32)),
+                      EOracleCall("std:vec4f32Splat", [AVar(1)]),
+                      BLet(
+                        mkParam(5, "vc", TySimd(Simd4f32)),
+                        EOracleCall("std:vec4f32Splat", [AVar(2)]),
+                        BLet(
+                          mkParam(6, "dot", TyScalar(SFloat32)),
+                          ECallDirect("simdDot", [AVar(3), AVar(4), AVar(5)]),
+                          BLet(
+                            mkParam(7, "u8", TyScalar(SUInt8)),
+                            EOracleCall("std:intToUInt8", [ALit(LitInt(7))]),
+                            BLet(
+                              mkParam(8, "mbits", TyScalar(SUInt32)),
+                              ECallDirect("maskCheck", [AVar(7)]),
+                              BLet(
+                                mkParam(9, "out", TyRecord(None)),
+                                EMakeRecord([AVar(6), AVar(8)]),
+                                BReturn(AVar(9))
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let prog = mkProg(
+            [],
+            [],
+            [simdDot, maskCheck, mainFn],
+            Some("main")
+          ) in
+          let unboxed = unboxProgram(prog) in
+          let rcProg = lowerToCirRc(unboxed) in
+          let simdChecks = match (
+            findRcFn(rcProg.fns, "simdDot"),
+            findRcFn(rcProg.fns, "maskCheck")
+          ) {
+            (@Some(rcDot), @Some(rcMask)) =>
+              expectAll([
+                expectEq(countRcOpsBlock(rcDot.body), 0),
+                expectEq(countRcOpsBlock(rcMask.body), 0)
+              ]),
+            _ => expectEq("missing simd fn", "found")
+          } in
+          expectAll([simdChecks, verifyUnboxedPipeline(prog, "{28.0, 65535}")])
+      ),
+      test(
+        "TyUnboxedStruct eligibility enforces <=4 fields, <=32B, no heap/Int fields, and executes with zero RC",
+        () =>
+          let layouts: List(LayoutDef) = [
+            RecordLayout(
+              "Point2D",
+              [
+                {
+                  slot = 0,
+                  name = "x",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                { slot = 1, name = "y", mult = MultDefault, repr = ReprFloat64 }
+              ]
+            ),
+            RecordLayout(
+              "QuadF64",
+              [
+                {
+                  slot = 0,
+                  name = "a",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                {
+                  slot = 1,
+                  name = "b",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                {
+                  slot = 2,
+                  name = "c",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                { slot = 3, name = "d", mult = MultDefault, repr = ReprFloat64 }
+              ]
+            ),
+            RecordLayout(
+              "SimdAcc",
+              [
+                {
+                  slot = 0,
+                  name = "v",
+                  mult = MultDefault,
+                  repr = ReprSimd(Simd4f32)
+                },
+                { slot = 1, name = "s", mult = MultDefault, repr = ReprFloat32 }
+              ]
+            ),
+            RecordLayout(
+              "TooManyFields",
+              [
+                {
+                  slot = 0,
+                  name = "a",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                {
+                  slot = 1,
+                  name = "b",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                {
+                  slot = 2,
+                  name = "c",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                {
+                  slot = 3,
+                  name = "d",
+                  mult = MultDefault,
+                  repr = ReprFloat64
+                },
+                { slot = 4, name = "e", mult = MultDefault, repr = ReprFloat64 }
+              ]
+            ),
+            RecordLayout(
+              "TooLargeBytes",
+              [
+                {
+                  slot = 0,
+                  name = "v1",
+                  mult = MultDefault,
+                  repr = ReprSimd(Simd4f32)
+                },
+                {
+                  slot = 1,
+                  name = "v2",
+                  mult = MultDefault,
+                  repr = ReprSimd(Simd4f32)
+                },
+                { slot = 2, name = "s", mult = MultDefault, repr = ReprFloat32 }
+              ]
+            ),
+            RecordLayout(
+              "HasIntField",
+              [
+                { slot = 0, name = "n", mult = MultDefault, repr = ReprInt },
+                { slot = 1, name = "x", mult = MultDefault, repr = ReprFloat64 }
+              ]
+            ),
+            RecordLayout(
+              "HasStringField",
+              [
+                { slot = 0, name = "s", mult = MultDefault, repr = ReprString },
+                { slot = 1, name = "x", mult = MultDefault, repr = ReprFloat64 }
+              ]
+            ),
+            RecordLayout(
+              "CyclicRec",
+              [
+                {
+                  slot = 0,
+                  name = "self",
+                  mult = MultDefault,
+                  repr = ReprRef("CyclicRec")
+                }
+              ]
+            )
+          ] in
+          let eligible = collectUnboxedStructs(layouts) in
+          let mkPointFn: CirFn = {
+            id = "mkPoint",
+            name = Some("mkPoint"),
+            params = [
+              mkParam(0, "x", TyScalar(SFloat64)),
+              mkParam(1, "y", TyScalar(SFloat64))
+            ],
+            retType = TyRecord(Some("Point2D")),
+            body = BLet(
+              mkParam(2, "pt", TyRecord(Some("Point2D"))),
+              EMakeRecord([AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          } in
+          let addPointFn: CirFn = {
+            id = "addPoint",
+            name = Some("addPoint"),
+            params = [
+              mkParam(0, "p1", TyRecord(Some("Point2D"))),
+              mkParam(1, "p2", TyRecord(Some("Point2D")))
+            ],
+            retType = TyRecord(Some("Point2D")),
+            body = BLet(
+              mkParam(2, "x1", TyScalar(SFloat64)),
+              EProj(AVar(0), 0, Some("x")),
+              BLet(
+                mkParam(3, "y1", TyScalar(SFloat64)),
+                EProj(AVar(0), 1, Some("y")),
+                BLet(
+                  mkParam(4, "x2", TyScalar(SFloat64)),
+                  EProj(AVar(1), 0, Some("x")),
+                  BLet(
+                    mkParam(5, "y2", TyScalar(SFloat64)),
+                    EProj(AVar(1), 1, Some("y")),
+                    BLet(
+                      mkParam(6, "sx", TyScalar(SFloat64)),
+                      EOracleCall("std:addFloat", [AVar(2), AVar(4)]),
+                      BLet(
+                        mkParam(7, "sy", TyScalar(SFloat64)),
+                        EOracleCall("std:addFloat", [AVar(3), AVar(5)]),
+                        BLet(
+                          mkParam(8, "res", TyRecord(Some("Point2D"))),
+                          EMakeRecord([AVar(6), AVar(7)]),
+                          BReturn(AVar(8))
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyRecord(Some("Point2D")),
+            body = BLet(
+              mkParam(0, "p1", TyRecord(Some("Point2D"))),
+              ECallDirect("mkPoint", [f64Lit(1.5), f64Lit(2.5)]),
+              BLet(
+                mkParam(1, "p2", TyRecord(Some("Point2D"))),
+                ECallDirect("mkPoint", [f64Lit(3.5), f64Lit(4.5)]),
+                BLet(
+                  mkParam(2, "sum", TyRecord(Some("Point2D"))),
+                  ECallDirect("addPoint", [AVar(0), AVar(1)]),
+                  BReturn(AVar(2))
+                )
+              )
+            )
+          } in
+          let prog = mkProg(
+            layouts,
+            [],
+            [mkPointFn, addPointFn, mainFn],
+            Some("main")
+          ) in
+          let unboxed = unboxProgram(prog) in
+          let rcProg = lowerToCirRc(unboxed) in
+          let structChecks = match (
+            findFn(unboxed.fns, "addPoint"),
+            findFn(unboxed.fns, "main"),
+            findRcFn(rcProg.fns, "addPoint")
+          ) {
+            (@Some(uAdd), @Some(uMain), @Some(rcAdd)) =>
+              expectAll([
+                expectTrue(Maps.member(eligible, "Point2D")),
+                expectTrue(Maps.member(eligible, "QuadF64")),
+                expectTrue(Maps.member(eligible, "SimdAcc")),
+                expectEq(Maps.member(eligible, "TooManyFields"), False),
+                expectEq(Maps.member(eligible, "TooLargeBytes"), False),
+                expectEq(Maps.member(eligible, "HasIntField"), False),
+                expectEq(Maps.member(eligible, "HasStringField"), False),
+                expectEq(Maps.member(eligible, "CyclicRec"), False),
+                expectTrue(eqCirType(uAdd.retType, TyUnboxedStruct("Point2D"))),
+                expectTrue(eqCirType(uMain.retType, TyRecord(Some("Point2D")))),
+                expectEq(countRcOpsBlock(rcAdd.body), 0)
+              ]),
+            _ => expectEq("missing struct fn", "found")
+          } in
+          expectAll([structChecks, verifyUnboxedPipeline(prog, "{5.0, 7.0}")])
+      ),
+      test(
+        "hasNonSelfTailCall bounce guard keeps non-self tail-call returns boxed while TRO self-loops unbox fully",
+        () =>
+          let selfSumFn: CirFn = {
+            id = "selfSum",
+            name = Some("selfSum"),
+            params = [
+              mkParam(0, "n", TyInt),
+              mkParam(1, "acc", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(2, "done", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(2),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(AVar(1))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkParam(3, "n1", TyInt),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BLet(
+                        mkParam(4, "acc1", TyScalar(SFloat64)),
+                        EOracleCall("std:addFloat", [AVar(1), f64Lit(2.5)]),
+                        BTailCallDirect("selfSum", [AVar(3), AVar(4)])
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let pingFn: CirFn = {
+            id = "ping",
+            name = Some("ping"),
+            params = [
+              mkParam(0, "n", TyInt),
+              mkParam(1, "acc", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(2, "done", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(2),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(AVar(1))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkParam(3, "n1", TyInt),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BLet(
+                        mkParam(4, "acc1", TyScalar(SFloat64)),
+                        EOracleCall("std:addFloat", [AVar(1), f64Lit(1.0)]),
+                        BTailCallDirect("pong", [AVar(3), AVar(4)])
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let pongFn: CirFn = {
+            id = "pong",
+            name = Some("pong"),
+            params = [
+              mkParam(0, "n", TyInt),
+              mkParam(1, "acc", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(2, "done", TyBool),
+              EOracleCall("std:eqInt", [AVar(0), ALit(LitInt(0))]),
+              BCase(
+                AVar(2),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BReturn(AVar(1))
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BLet(
+                      mkParam(3, "n1", TyInt),
+                      EOracleCall("std:addInt", [AVar(0), ALit(LitInt(-1))]),
+                      BLet(
+                        mkParam(4, "acc1", TyScalar(SFloat64)),
+                        EOracleCall("std:addFloat", [AVar(1), f64Lit(2.0)]),
+                        BTailCallDirect("ping", [AVar(3), AVar(4)])
+                      )
+                    )
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let tailToLeafFn: CirFn = {
+            id = "tailToLeaf",
+            name = Some("tailToLeaf"),
+            params = [mkParam(0, "n", TyInt)],
+            retType = TyScalar(SFloat64),
+            body = BTailCallDirect("selfSum", [AVar(0), f64Lit(0.0)])
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(0, "s1", TyScalar(SFloat64)),
+              ECallDirect("tailToLeaf", [ALit(LitInt(4))]),
+              BLet(
+                mkParam(1, "s2", TyScalar(SFloat64)),
+                ECallDirect("ping", [ALit(LitInt(4)), f64Lit(0.0)]),
+                BLet(
+                  mkParam(2, "tot", TyScalar(SFloat64)),
+                  EOracleCall("std:addFloat", [AVar(0), AVar(1)]),
+                  BReturn(AVar(2))
+                )
+              )
+            )
+          } in
+          let progAfterTro = optimizeTailRec(
+            mkProg(
+              [],
+              [],
+              [selfSumFn, pingFn, pongFn, tailToLeafFn, mainFn],
+              Some("main")
+            )
+          ) in
+          let unboxed = unboxProgram(progAfterTro) in
+          let guardChecks = match (
+            findFn(unboxed.fns, "selfSum"),
+            findFn(unboxed.fns, "ping"),
+            findFn(unboxed.fns, "pong"),
+            findFn(unboxed.fns, "tailToLeaf"),
+            findFn(unboxed.fns, "main")
+          ) {
+            (
+              @Some(uSelf),
+              @Some(uPing),
+              @Some(uPong),
+              @Some(uTailLeaf),
+              @Some(uMain)
+            ) =>
+              expectAll([
+                expectEq(hasNonSelfTailCall(uSelf), False),
+                expectTrue(eqCirType(uSelf.retType, TyScalar(SFloat64))),
+                expectEq(countExprInBlock(uSelf.body, isBoxExpr), 0),
+                expectEq(hasNonSelfTailCall(uPing), True),
+                expectEq(isUnboxedRepr(uPing.retType), False),
+                expectEq(hasNonSelfTailCall(uPong), True),
+                expectEq(isUnboxedRepr(uPong.retType), False),
+                expectEq(isUnboxedRepr(uTailLeaf.retType), False),
+                expectEq(isUnboxedRepr(uMain.retType), False)
+              ]),
+            _ => expectEq("missing guard fn", "found")
+          } in
+          expectAll([guardChecks, verifyUnboxedPipeline(progAfterTro, "16.0")])
+      ),
+      test(
+        "globalInit boxed-return guard, EMakeClosure/ECallIndirect, and BCase payload unboxing run with zero leaks",
+        () =>
+          let initPiFn: CirFn = {
+            id = "init_pi",
+            name = Some("init_pi"),
+            params = [],
+            retType = TyScalar(SFloat64),
+            body = BReturn(f64Lit(3.0))
+          } in
+          let addCapturedFn: CirFn = {
+            id = "addCaptured",
+            name = Some("addCaptured"),
+            params = [
+              mkParam(0, "cap", TyScalar(SFloat64)),
+              mkParam(1, "x", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(2, "sum", TyScalar(SFloat64)),
+              EOracleCall("std:addFloat", [AVar(0), AVar(1)]),
+              BReturn(AVar(2))
+            )
+          } in
+          let indirectTailFn: CirFn = {
+            id = "callTail",
+            name = Some("callTail"),
+            params = [
+              mkParam(0, "f", TyFn),
+              mkParam(1, "x", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BTailCallIndirect(AVar(0), [AVar(1)])
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(0, "pi", TyScalar(SFloat64)),
+              EGlobalGet("g:pi"),
+              BLet(
+                mkParam(1, "cl", TyFn),
+                EMakeClosure("addCaptured", [AVar(0)]),
+                BLet(
+                  mkParam(2, "r1", TyScalar(SFloat64)),
+                  ECallIndirect(AVar(1), [f64Lit(4.0)]),
+                  BLet(
+                    mkParam(3, "r2", TyScalar(SFloat64)),
+                    ECallDirect("callTail", [AVar(1), f64Lit(5.0)]),
+                    BLet(
+                      mkParam(4, "wrapped", TyChoice(Some("std:Maybe"))),
+                      EMakeCtor(IntTag(1), Some("Some"), None, [AVar(2)]),
+                      BCase(
+                        AVar(4),
+                        [
+                          {
+                            tag = IntTag(1),
+                            ctorName = Some("Some"),
+                            uniqueId = None,
+                            binders = [mkParam(5, "u", TyScalar(SFloat64))],
+                            body = BLet(
+                              mkParam(6, "tot", TyScalar(SFloat64)),
+                              EOracleCall("std:addFloat", [AVar(5), AVar(3)]),
+                              BReturn(AVar(6))
+                            )
+                          }
+                        ],
+                        Some(BReturn(f64Lit(0.0)))
+                      )
+                    )
+                  )
+                )
+              )
+            )
+          } in
+          let prog = mkProg(
+            [],
+            [{ id = "g:pi", initFnId = "init_pi" }],
+            [initPiFn, addCapturedFn, indirectTailFn, mainFn],
+            Some("main")
+          ) in
+          let unboxed = unboxProgram(prog) in
+          let clCode = emitClProgram(unboxed) in
+          let boundaryChecks = match (
+            findFn(unboxed.fns, "init_pi"),
+            findFn(unboxed.fns, "callTail"),
+            findFn(unboxed.fns, "main")
+          ) {
+            (@Some(uInit), @Some(uTail), @Some(uMain)) =>
+              expectAll([
+                expectEq(isUnboxedRepr(uInit.retType), False),
+                expectEq(isUnboxedRepr(uTail.retType), False),
+                expectTrue(countExprInBlock(uMain.body, isBoxExpr) >= 2),
+                expectTrue(countExprInBlock(uMain.body, isUnboxExpr) >= 3),
+                expectTrue(Strings.contains(clCode, "|fn:main|"))
+              ]),
+            _ => expectEq("missing boundary fn", "found")
+          } in
+          expectAll([boundaryChecks, verifyUnboxedPipeline(prog, "15.0")])
+      ),
+      test(
+        "BJoinDecl branch coercion handles mixed boxed/unboxed jumps and unboxProgram is idempotent",
+        () =>
+          let joinMergeFn: CirFn = {
+            id = "joinMerge",
+            name = Some("joinMerge"),
+            params = [
+              mkParam(0, "flag", TyBool),
+              mkParam(1, "boxedVal", TyUnknown),
+              mkParam(2, "unboxedVal", TyScalar(SFloat64))
+            ],
+            retType = TyScalar(SFloat64),
+            body = BJoinDecl(
+              0,
+              False,
+              [mkParam(3, "res", TyScalar(SFloat64))],
+              BLet(
+                mkParam(4, "doubled", TyScalar(SFloat64)),
+                EOracleCall("std:addFloat", [AVar(3), AVar(3)]),
+                BReturn(AVar(4))
+              ),
+              BCase(
+                AVar(0),
+                [
+                  {
+                    tag = StrTag("std:True"),
+                    ctorName = Some("True"),
+                    uniqueId = Some("std:True"),
+                    binders = [],
+                    body = BJump(0, [AVar(1)])
+                  },
+                  {
+                    tag = StrTag("std:False"),
+                    ctorName = Some("False"),
+                    uniqueId = Some("std:False"),
+                    binders = [],
+                    body = BJump(0, [AVar(2)])
+                  }
+                ],
+                None
+              )
+            )
+          } in
+          let mainFn: CirFn = {
+            id = "main",
+            name = Some("main"),
+            params = [],
+            retType = TyScalar(SFloat64),
+            body = BLet(
+              mkParam(0, "b", TyUnknown),
+              EBox(TyScalar(SFloat64), f64Lit(4.5)),
+              BLet(
+                mkParam(1, "r1", TyScalar(SFloat64)),
+                ECallDirect(
+                  "joinMerge",
+                  [ALit(LitBool(True)), AVar(0), f64Lit(1.0)]
+                ),
+                BLet(
+                  mkParam(2, "r2", TyScalar(SFloat64)),
+                  ECallDirect(
+                    "joinMerge",
+                    [ALit(LitBool(False)), AVar(0), f64Lit(1.5)]
+                  ),
+                  BLet(
+                    mkParam(3, "sum", TyScalar(SFloat64)),
+                    EOracleCall("std:addFloat", [AVar(1), AVar(2)]),
+                    BReturn(AVar(3))
+                  )
+                )
+              )
+            )
+          } in
+          let prog = mkProg([], [], [joinMergeFn, mainFn], Some("main")) in
+          let u1 = unboxProgram(prog) in
+          let u2 = unboxProgram(u1) in
+          expectAll([
+            expectEq(show(u1), show(u2)),
+            verifyUnboxedPipeline(prog, "12.0")
+          ])
+      )
+    ]
+  )
+]
+
+export { tests }

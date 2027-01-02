@@ -33,17 +33,11 @@ Sets = import("std:set")
 
 ActiveSlot = { slotVar: VarId, expectedSlots: Int }
 
-TakeSlotRes = choice {
-  MkTakeSlot(slotVar: VarId, remaining: List(ActiveSlot))
-}
+TakeSlotRes = choice { MkTakeSlot(slotVar: VarId, remaining: List(ActiveSlot)) }
 
-BlockConvertRes = choice {
-  MkBlockConvertRes(block: RcBlock, nextVar: VarId)
-}
+BlockConvertRes = choice { MkBlockConvertRes(block: RcBlock, nextVar: VarId) }
 
-AltsConvertRes = choice {
-  MkAltsConvertRes(alts: List(RcAlt), nextVar: VarId)
-}
+AltsConvertRes = choice { MkAltsConvertRes(alts: List(RcAlt), nextVar: VarId) }
 
 ReuseCtx = {
   recordArities: Maps.Map(String, Int),
@@ -89,11 +83,8 @@ resolveDerivedRoot = (roots, varId) =>
   let @Some(root) = Maps.lookup(roots, varId) else varId in
   root
 
-insertDerivedBinders: (
-  List(CirParam),
-  Maybe(VarId),
+insertDerivedBinders: (List(CirParam), Maybe(VarId), Maps.Map(VarId, VarId)) ->
   Maps.Map(VarId, VarId)
-) -> Maps.Map(VarId, VarId)
 insertDerivedBinders <- (binders, rootOpt, acc) =>
   let @Some(root) = rootOpt else acc in
   match (binders) {
@@ -178,10 +169,12 @@ exprUsedVars = expr =>
     @EProj(obj, _, _) => addAtomVar(obj, empty),
     @EMakeClosure(_, env) => addAtomVars(env, empty),
     @ECallDirect(_, args) => addAtomVars(args, empty),
-    @ECallIndirect(callee, args) => addAtomVar(callee, addAtomVars(args, empty)),
+    @ECallIndirect(callee, args) =>
+      addAtomVar(callee, addAtomVars(args, empty)),
     @EOracleCall(_, args) => addAtomVars(args, empty),
     @EForeignCall(_, args) => addAtomVars(args, empty),
-    @EGlobalGet(_) => empty
+    @EGlobalGet(_) => empty,
+    @EBox(_, atom) | @EUnbox(_, atom) => addAtomVar(atom, empty)
   }
 
 mutual {
@@ -248,9 +241,9 @@ hasCapturedDerivedInSet = (rootVar, usedVars, enclosingJpFree, derivedRoots) =>
     False,
     (found, entry) =>
       found
-        || (entry.second == rootVar
+        || entry.second == rootVar
           && Sets.member(enclosingJpFree, entry.first)
-          && Sets.member(usedVars, entry.first))
+          && Sets.member(usedVars, entry.first)
   )
 
 varUsedOrCapturedInBlock: (
@@ -314,7 +307,8 @@ mutual {
       @BLet(_, expr, next) =>
         let matched = match (expr) {
           @EMakeCtor(tag, _, uniqueId, args) =>
-            !isPrimitiveCtor(tag, uniqueId) && listLenInt(args) == expectedSlots,
+            !isPrimitiveCtor(tag, uniqueId)
+              && listLenInt(args) == expectedSlots,
           _ => False
         } in
         matched || hasMatchingCtorInRegion(next, expectedSlots),
@@ -335,12 +329,8 @@ mutual {
 }
 
 mutual {
-  findMatchingRecArityAlts: (
-    List(CirAlt),
-    Maybe(Int),
-    Int,
-    List(ActiveSlot)
-  ) -> Maybe(Int)
+  findMatchingRecArityAlts: (List(CirAlt), Maybe(Int), Int, List(ActiveSlot)) ->
+    Maybe(Int)
   findMatchingRecArityAlts <- (alts, knownArity, minSlots, recSlots) =>
     match (alts) {
       @[] => None,
@@ -350,30 +340,30 @@ mutual {
           knownArity,
           minSlots,
           recSlots
-        ) else! found => found in
+        )
+          else! found => found in
         findMatchingRecArityAlts(rest, knownArity, minSlots, recSlots)
     }
 
-  findMatchingRecArityInRegion: (
-    CirBlock,
-    Maybe(Int),
-    Int,
-    List(ActiveSlot)
-  ) -> Maybe(Int)
+  findMatchingRecArityInRegion: (CirBlock, Maybe(Int), Int, List(ActiveSlot)) ->
+    Maybe(Int)
   findMatchingRecArityInRegion <- (block, knownArity, minSlots, recSlots) =>
     match (block) {
-      @BLet(_, expr, next) =>
+      @BLet(param, expr, next) =>
         let matched = match (expr) {
           @EMakeRecord(args) =>
-            let k = listLenInt(args) in
-            let arityOk = match (knownArity) {
-              @Some(expected) => k == expected && k >= 1,
-              @None => k >= minSlots && k >= 1
-            } in
-            if arityOk && !hasSlotWithArity(recSlots, k) then
-              Some(k)
+            if isStaticallyImmediate(param.ty) then
+              None
             else
-              None,
+              let k = listLenInt(args) in
+              let arityOk = match (knownArity) {
+                @Some(expected) => k == expected && k >= 1,
+                @None => k >= minSlots && k >= 1
+              } in
+              if arityOk && !hasSlotWithArity(recSlots, k) then
+                Some(k)
+              else
+                None,
           _ => None
         } in
         let @None = matched else! found => found in
@@ -387,7 +377,8 @@ mutual {
           knownArity,
           minSlots,
           recSlots
-        ) else! found => found in
+        )
+          else! found => found in
         let @Some(defBlock) = default else None in
         findMatchingRecArityInRegion(defBlock, knownArity, minSlots, recSlots),
       @BJump(
@@ -427,17 +418,18 @@ convertParamsWithModes: (List(CirParam), List(RcOwnership)) -> List(RcParam)
 convertParamsWithModes <- (params, modes) =>
   match (params, modes) {
     (@[], _) => [],
-    (@[p, ...restP], @[m, ...restM]) =>
-      [toRcParam(p, m), ...convertParamsWithModes(restP, restM)],
-    (@[p, ...restP], @[]) =>
-      [toRcParam(p, Owned), ...convertParamsWithModes(restP, [])]
+    (@[p, ...restP], @[m, ...restM]) => [
+      toRcParam(p, m),
+      ...convertParamsWithModes(restP, restM)
+    ],
+    (@[p, ...restP], @[]) => [
+      toRcParam(p, Owned),
+      ...convertParamsWithModes(restP, [])
+    ]
   }
 
-collectOwnedParamIds: (
-  List(CirParam),
-  List(RcOwnership),
+collectOwnedParamIds: (List(CirParam), List(RcOwnership), Sets.Set(VarId)) ->
   Sets.Set(VarId)
-) -> Sets.Set(VarId)
 collectOwnedParamIds <- (params, modes, acc) =>
   match (params, modes) {
     (@[], _) => acc,
@@ -462,18 +454,14 @@ convertPlainExpr =
   <| @EOracleCall(oracleId, args) => ROracleCall(oracleId, args)
   <| @EForeignCall(ffiId, args) => RForeignCall(ffiId, args)
   <| @EGlobalGet(globalId) => RGlobalGet(globalId)
+  <| @EBox(ty, atom) => RBox(ty, atom)
+  <| @EUnbox(ty, atom) => RUnbox(ty, atom)
 
 // Convert CIR blocks to CIR-RC while inserting Ctor and Record Reset/Reuse
 
 mutual {
-  convertAlts: (
-    ReuseCtx,
-    Maybe(VarId),
-    Bool,
-    Bool,
-    List(CirAlt),
-    VarId
-  ) -> AltsConvertRes
+  convertAlts: (ReuseCtx, Maybe(VarId), Bool, Bool, List(CirAlt), VarId) ->
+    AltsConvertRes
   convertAlts <- (ctx, scrutVar, scrutPrimType, scrutIsNat, alts, nextVar) =>
     match (alts) {
       @[] => MkAltsConvertRes([], nextVar),
@@ -515,8 +503,7 @@ mutual {
                 ctx.enclosingJpFree,
                 ctx.derivedRoots
               )
-              && hasMatchingCtorInRegion(alt.body, k)
-            then
+              && hasMatchingCtorInRegion(alt.body, k) then
               Some(x)
             else
               None,
@@ -725,50 +712,65 @@ mutual {
             },
           @EMakeRecord(args) =>
             let rcParam = toRcParam(param, Owned) in
-            let nextLoop = Sets.insert(ctx.currentLoopOwned, param.id) in
-            match (takeMatchingSlot(ctx.recSlots, listLenInt(args))) {
-              @Some(@MkTakeSlot(slotVar, restRecSlots)) =>
-                let nextCtx: ReuseCtx = {
-                  ...ctx,
-                  varTypes = nextVarTypes,
-                  currentLoopOwned = nextLoop,
-                  recSlots = restRecSlots
-                } in
-                let @MkBlockConvertRes(nextRc, nv) = convertBlock(
-                  nextCtx,
-                  next,
-                  nextVar
-                ) in
-                MkBlockConvertRes(
-                  RLet(rcParam, RReuseRecord(slotVar, args), nextRc),
-                  nv
-                ),
-              @None =>
-                let nextCtx: ReuseCtx = {
-                  ...ctx,
-                  varTypes = nextVarTypes,
-                  currentLoopOwned = nextLoop
-                } in
-                let @MkBlockConvertRes(nextRc, nv) = convertBlock(
-                  nextCtx,
-                  next,
-                  nextVar
-                ) in
-                MkBlockConvertRes(RLet(rcParam, RMakeRecord(args), nextRc), nv)
-            },
+            if isStaticallyImmediate(param.ty) then
+              let nextCtx: ReuseCtx = { ...ctx, varTypes = nextVarTypes } in
+              let @MkBlockConvertRes(nextRc, nv) = convertBlock(
+                nextCtx,
+                next,
+                nextVar
+              ) in
+              MkBlockConvertRes(RLet(rcParam, RMakeRecord(args), nextRc), nv)
+            else
+              let nextLoop = Sets.insert(ctx.currentLoopOwned, param.id) in
+              match (takeMatchingSlot(ctx.recSlots, listLenInt(args))) {
+                @Some(@MkTakeSlot(slotVar, restRecSlots)) =>
+                  let nextCtx: ReuseCtx = {
+                    ...ctx,
+                    varTypes = nextVarTypes,
+                    currentLoopOwned = nextLoop,
+                    recSlots = restRecSlots
+                  } in
+                  let @MkBlockConvertRes(nextRc, nv) = convertBlock(
+                    nextCtx,
+                    next,
+                    nextVar
+                  ) in
+                  MkBlockConvertRes(
+                    RLet(rcParam, RReuseRecord(slotVar, args), nextRc),
+                    nv
+                  ),
+                @None =>
+                  let nextCtx: ReuseCtx = {
+                    ...ctx,
+                    varTypes = nextVarTypes,
+                    currentLoopOwned = nextLoop
+                  } in
+                  let @MkBlockConvertRes(nextRc, nv) = convertBlock(
+                    nextCtx,
+                    next,
+                    nextVar
+                  ) in
+                  MkBlockConvertRes(
+                    RLet(rcParam, RMakeRecord(args), nextRc),
+                    nv
+                  )
+              },
           _ =>
             let rcParam = toRcParam(param, Owned) in
             let rcExpr = convertPlainExpr(expr) in
-            // Exclude borrowed aliases, literals, and immortal globals from resettable ownership
-            let nextLoop = match (expr) {
-              @EAtom(@AVar(src)) =>
-                if Sets.member(ctx.currentLoopOwned, src) then
-                  Sets.insert(ctx.currentLoopOwned, param.id)
-                else
-                  ctx.currentLoopOwned,
-              @EAtom(@ALit(_)) | @EGlobalGet(_) => ctx.currentLoopOwned,
-              _ => Sets.insert(ctx.currentLoopOwned, param.id)
-            } in
+            // Exclude borrowed aliases, literals, unboxed immediates, and immortal globals from resettable ownership
+            let nextLoop = if isStaticallyImmediate(param.ty) then
+              ctx.currentLoopOwned
+            else
+              match (expr) {
+                @EAtom(@AVar(src)) =>
+                  if Sets.member(ctx.currentLoopOwned, src) then
+                    Sets.insert(ctx.currentLoopOwned, param.id)
+                  else
+                    ctx.currentLoopOwned,
+                @EAtom(@ALit(_)) | @EGlobalGet(_) => ctx.currentLoopOwned,
+                _ => Sets.insert(ctx.currentLoopOwned, param.id)
+              } in
             let nextCtx: ReuseCtx = {
               ...ctx,
               varTypes = nextVarTypes,
@@ -859,10 +861,7 @@ mutual {
               defBlock,
               nextVar1
             ) in
-            MkBlockConvertRes(
-              RCase(scrutinee, rcAlts, Some(defRc)),
-              nextVar2
-            )
+            MkBlockConvertRes(RCase(scrutinee, rcAlts, Some(defRc)), nextVar2)
         },
       @BJump(jpId, args) => MkBlockConvertRes(RJump(jpId, args), nextVar),
       @BTailCallDirect(fnId, args) =>

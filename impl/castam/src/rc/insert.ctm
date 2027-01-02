@@ -1,14 +1,7 @@
 Maps = import("std:map")
 Sets = import("std:set")
 @{ CtorTag } = import("erased/ast")
-@{
-  VarId,
-  FnId,
-  JpId,
-  Mult,
-  CirType,
-  CirAtom
-} = import("cir/ast")
+@{ VarId, FnId, JpId, Mult, CirType, CirAtom } = import("cir/ast")
 @{
   RcOwnership,
   RcParam,
@@ -28,10 +21,7 @@ VarInfo = {
   isResetSlot: Bool
 }
 
-LoopFrame = {
-  jpId: JpId,
-  ownedOuterCaptured: Sets.Set(VarId)
-}
+LoopFrame = { jpId: JpId, ownedOuterCaptured: Sets.Set(VarId) }
 
 // Liveness-annotated mirror of RcBlock so the top-down insertion pass runs in O(N)
 
@@ -45,18 +35,8 @@ mutual {
   }
 
   LiveBlock <- choice {
-    LLet(
-      liveIn: Sets.Set(VarId),
-      var: RcParam,
-      expr: RcExpr,
-      next: LiveBlock
-    ),
-    LInc(
-      liveIn: Sets.Set(VarId),
-      varId: VarId,
-      count: Int,
-      next: LiveBlock
-    ),
+    LLet(liveIn: Sets.Set(VarId), var: RcParam, expr: RcExpr, next: LiveBlock),
+    LInc(liveIn: Sets.Set(VarId), varId: VarId, count: Int, next: LiveBlock),
     LDec(liveIn: Sets.Set(VarId), varId: VarId, next: LiveBlock),
     LMarkShared(liveIn: Sets.Set(VarId), varId: VarId, next: LiveBlock),
     LRelease(liveIn: Sets.Set(VarId), varId: VarId, next: LiveBlock),
@@ -76,11 +56,7 @@ mutual {
       default: Maybe(LiveBlock)
     ),
     LJump(liveIn: Sets.Set(VarId), jpId: JpId, args: List(CirAtom)),
-    LTailCallDirect(
-      liveIn: Sets.Set(VarId),
-      fnId: FnId,
-      args: List(CirAtom)
-    ),
+    LTailCallDirect(liveIn: Sets.Set(VarId), fnId: FnId, args: List(CirAtom)),
     LTailCallIndirect(
       liveIn: Sets.Set(VarId),
       callee: CirAtom,
@@ -100,10 +76,7 @@ InsertCtx = {
   loopStack: List(LoopFrame)
 }
 
-TailCallTarget = choice {
-  DirectTail(FnId),
-  IndirectTail(CirAtom)
-}
+TailCallTarget = choice { DirectTail(FnId), IndirectTail(CirAtom) }
 
 BlockRes = choice { MkBlockRes(block: RcBlock, nextVar: VarId) }
 
@@ -211,7 +184,8 @@ exprReadVars = expr =>
     @RProj(obj, _, _) => addAtomVar(obj, empty),
     @RMakeClosure(_, env) => addAtomVars(env, empty),
     @RCallDirect(_, args) => addAtomVars(args, empty),
-    @RCallIndirect(callee, args) => addAtomVar(callee, addAtomVars(args, empty)),
+    @RCallIndirect(callee, args) =>
+      addAtomVar(callee, addAtomVars(args, empty)),
     @ROracleCall(_, args) => addAtomVars(args, empty),
     @RForeignCall(_, args) => addAtomVars(args, empty),
     @RGlobalGet(_) => empty,
@@ -220,7 +194,8 @@ exprReadVars = expr =>
     @RReuse(slotVar, _, _, _, args) =>
       Sets.insert(addAtomVars(args, empty), slotVar),
     @RReuseRecord(slotVar, args) =>
-      Sets.insert(addAtomVars(args, empty), slotVar)
+      Sets.insert(addAtomVars(args, empty), slotVar),
+    @RBox(_, atom) | @RUnbox(_, atom) => addAtomVar(atom, empty)
   }
 
 liveInOf: LiveBlock -> Sets.Set(VarId)
@@ -276,15 +251,20 @@ mutual {
         ),
       @RInc(varId, _, next) =>
         Sets.insert(computeLiveIn(next, jpFreeLive), varId),
-      @RDec(varId, next) =>
-        Sets.insert(computeLiveIn(next, jpFreeLive), varId),
+      @RDec(varId, next) => Sets.insert(computeLiveIn(next, jpFreeLive), varId),
       @RMarkShared(varId, next) =>
         Sets.insert(computeLiveIn(next, jpFreeLive), varId),
       @RRelease(varId, next) =>
         Sets.insert(computeLiveIn(next, jpFreeLive), varId),
       @RJoinDecl(jpId, isLoop, params, jpBody, next) =>
         let jpFree = if isLoop then
-          computeLoopFreeFixpoint(jpId, params, jpBody, jpFreeLive, Sets.empty())
+          computeLoopFreeFixpoint(
+            jpId,
+            params,
+            jpBody,
+            jpFreeLive,
+            Sets.empty()
+          )
         else
           removeParamIds(computeLiveIn(jpBody, jpFreeLive), params) in
         computeLiveIn(next, Maps.insert(jpFreeLive, jpId, jpFree)),
@@ -501,48 +481,42 @@ ownedManagedParamIds <- (params, acc) =>
       ownedManagedParamIds(rest, nextAcc)
   }
 
-bindAltParams: (
-  List(RcParam),
-  Maybe(VarId),
+bindAltParams: (List(RcParam), Maybe(VarId), Maps.Map(VarId, VarInfo)) ->
   Maps.Map(VarId, VarInfo)
-) -> Maps.Map(VarId, VarInfo)
 bindAltParams <- (binders, scrutRoot, varEnv) =>
   match (binders) {
     @[] => varEnv,
     @[b, ...rest] =>
       let info: VarInfo = match (b.ownership) {
-        @Owned =>
-          {
-            ty = b.ty,
-            ownership = Owned,
-            rootId = None,
-            isResetSlot = False
-          },
-        @Borrowed =>
-          {
-            ty = b.ty,
-            ownership = Borrowed,
-            rootId = if isStaticallyImmediate(b.ty) then
-              None
-            else
-              scrutRoot,
-            isResetSlot = False
-          }
+        @Owned => {
+          ty = b.ty,
+          ownership = Owned,
+          rootId = None,
+          isResetSlot = False
+        },
+        @Borrowed => {
+          ty = b.ty,
+          ownership = Borrowed,
+          rootId = if isStaticallyImmediate(b.ty) then None else scrutRoot,
+          isResetSlot = False
+        }
       } in
       bindAltParams(rest, scrutRoot, Maps.insert(varEnv, b.id, info))
   }
 
-markVarsBorrowedInEnv: (
-  List(VarId),
+markVarsBorrowedInEnv: (List(VarId), Maps.Map(VarId, VarInfo)) ->
   Maps.Map(VarId, VarInfo)
-) -> Maps.Map(VarId, VarInfo)
 markVarsBorrowedInEnv <- (vars, varEnv) =>
   match (vars) {
     @[] => varEnv,
     @[v, ...rest] =>
       let nextEnv = match (Maps.lookup(varEnv, v)) {
         @Some(info) =>
-          Maps.insert(varEnv, v, { ...info, ownership = Borrowed, rootId = None }),
+          Maps.insert(
+            varEnv,
+            v,
+            { ...info, ownership = Borrowed, rootId = None }
+          ),
         @None => varEnv
       } in
       markVarsBorrowedInEnv(rest, nextEnv)
@@ -558,18 +532,12 @@ addIncCount = (counts, varId, delta) =>
   } in
   Maps.insert(counts, varId, prev + delta)
 
-addBorrowedRoot: (
-  CirAtom,
-  Maps.Map(VarId, VarInfo),
+addBorrowedRoot: (CirAtom, Maps.Map(VarId, VarInfo), Sets.Set(VarId)) ->
   Sets.Set(VarId)
-) -> Sets.Set(VarId)
 addBorrowedRoot = (atom, varEnv, acc) =>
   let @AVar(v) = atom else acc in
   let @Some(info) = Maps.lookup(varEnv, v) else acc in
-  if !isManagedInfo(info) then
-    acc
-  else
-    Sets.insert(acc, resolveRoot(varEnv, v))
+  if !isManagedInfo(info) then acc else Sets.insert(acc, resolveRoot(varEnv, v))
 
 collectBorrowedRootsByModes: (
   List(CirAtom),
@@ -589,8 +557,7 @@ collectBorrowedRootsByModes <- (atoms, modes, varEnv, acc) =>
       ),
     (@[_, ...restA], @[@Owned, ...restM]) =>
       collectBorrowedRootsByModes(restA, restM, varEnv, acc),
-    (@[_, ...restA], @[]) =>
-      collectBorrowedRootsByModes(restA, [], varEnv, acc)
+    (@[_, ...restA], @[]) => collectBorrowedRootsByModes(restA, [], varEnv, acc)
   }
 
 collectAllBorrowedRoots: (
@@ -609,8 +576,10 @@ collectOwnedAtomsByModes: (List(CirAtom), List(RcOwnership)) -> List(CirAtom)
 collectOwnedAtomsByModes <- (atoms, modes) =>
   match (atoms, modes) {
     (@[], _) => [],
-    (@[a, ...restA], @[@Owned, ...restM]) =>
-      [a, ...collectOwnedAtomsByModes(restA, restM)],
+    (@[a, ...restA], @[@Owned, ...restM]) => [
+      a,
+      ...collectOwnedAtomsByModes(restA, restM)
+    ],
     (@[_, ...restA], @[@Borrowed, ...restM]) =>
       collectOwnedAtomsByModes(restA, restM),
     (@[a, ...restA], @[]) => [a, ...collectOwnedAtomsByModes(restA, [])]
@@ -656,11 +625,8 @@ scanOwnedAtomsRev <- (revAtoms, keepAlive, varEnv, incCounts, moved) =>
           )
   }
 
-planOwnedAtoms: (
-  List(CirAtom),
-  Sets.Set(VarId),
-  Maps.Map(VarId, VarInfo)
-) -> OwnedScanRes
+planOwnedAtoms: (List(CirAtom), Sets.Set(VarId), Maps.Map(VarId, VarInfo)) ->
+  OwnedScanRes
 planOwnedAtoms = (ownedAtoms, keepAlive, varEnv) =>
   scanOwnedAtomsRev(
     reverse(ownedAtoms),
@@ -692,11 +658,14 @@ promoteDerivedForReset = (rRoot, nextLiveIn, varEnv, enclosingJpFree) =>
       if isDerivedOfRoot
         && isManagedInfo(dInfo)
         && Sets.member(nextLiveIn, dId)
-        && !Sets.member(enclosingJpFree, dId)
-      then
+        && !Sets.member(enclosingJpFree, dId) then
         MkPromoteRes(
           addIncCount(incs, dId, 1),
-          Maps.insert(envAcc, dId, { ...dInfo, ownership = Owned, rootId = None })
+          Maps.insert(
+            envAcc,
+            dId,
+            { ...dInfo, ownership = Owned, rootId = None }
+          )
         )
       else
         acc
@@ -704,7 +673,8 @@ promoteDerivedForReset = (rRoot, nextLiveIn, varEnv, enclosingJpFree) =>
 
 // Loop stack helpers
 
-exitedLoopCapturedTop: (List(LoopFrame), Int, Sets.Set(VarId)) -> Sets.Set(VarId)
+exitedLoopCapturedTop: (List(LoopFrame), Int, Sets.Set(VarId)) ->
+  Sets.Set(VarId)
 exitedLoopCapturedTop <- (frames, popCount, acc) =>
   if popCount <= 0 then
     acc
@@ -818,7 +788,10 @@ emitTailCall = (
     Sets.difference(enteringOwned, moved),
     exitedLoopOwned
   ) in
-  let postCallDecs = Sets.filter(allToDec, v => Sets.member(borrowedRoots, v)) in
+  let postCallDecs = Sets.filter(
+    allToDec,
+    v => Sets.member(borrowedRoots, v)
+  ) in
   let preCallDecs = Sets.difference(allToDec, postCallDecs) in
   if Sets.isEmpty(postCallDecs) then
     let term = match (target) {
@@ -844,10 +817,7 @@ emitTailCall = (
       callExpr,
       emitDecSet(postCallDecs, RReturn(AVar(retId)))
     ) in
-    MkBlockRes(
-      emitPreIncsAndDecs(incCounts, preCallDecs, demoted),
-      retId + 1
-    )
+    MkBlockRes(emitPreIncsAndDecs(incCounts, preCallDecs, demoted), retId + 1)
 
 mutual {
   transformAlts: (
@@ -1002,6 +972,7 @@ mutual {
             collectBorrowedRootsByModes(args, modes, ctx.varEnv, Sets.empty()),
           @RForeignCall(_, args) =>
             collectAllBorrowedRoots(args, ctx.varEnv, Sets.empty()),
+          @RUnbox(_, atom) => addBorrowedRoot(atom, ctx.varEnv, Sets.empty()),
           _ => Sets.empty()
         } in
         let ownedAtoms = match (expr) {
@@ -1186,7 +1157,10 @@ mutual {
           ctx.varEnv
         ) in
         let preDecs = Sets.union(
-          Sets.difference(Sets.difference(enteringOwned, moved), targetOwnedLive),
+          Sets.difference(
+            Sets.difference(enteringOwned, moved),
+            targetOwnedLive
+          ),
           exitedLoopOwned
         ) in
         MkBlockRes(
@@ -1259,8 +1233,10 @@ mutual {
   peepholeAlts <- alts =>
     match (alts) {
       @[] => [],
-      @[alt, ...rest] =>
-        [{ ...alt, body = peepholeBlock(alt.body) }, ...peepholeAlts(rest)]
+      @[alt, ...rest] => [
+        { ...alt, body = peepholeBlock(alt.body) },
+        ...peepholeAlts(rest)
+      ]
     }
 
   peepholeBlock: RcBlock -> RcBlock
@@ -1286,7 +1262,10 @@ mutual {
           @Some(defBlock) => Some(peepholeBlock(defBlock))
         } in
         RCase(scrutinee, peepholeAlts(alts), cleanDef),
-      @RJump(_, _) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
+      @RJump(
+        _,
+        _
+      ) | @RTailCallDirect(_, _) | @RTailCallIndirect(_, _) | @RReturn(_) =>
         block
     }
 }
@@ -1313,7 +1292,9 @@ insertRcFn = (borrowInfo, fn) =>
   { ...fn, body = cleanBody }
 
 insertRc: (CirRcProgram, BorrowInfo) -> CirRcProgram
-insertRc = (prog, borrowInfo) =>
-  { ...prog, fns = map(prog.fns, fn => insertRcFn(borrowInfo, fn)) }
+insertRc = (prog, borrowInfo) => {
+  ...prog,
+  fns = map(prog.fns, fn => insertRcFn(borrowInfo, fn))
+}
 
 export { insertRc }

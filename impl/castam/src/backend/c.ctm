@@ -854,7 +854,11 @@ scanExpr = (ctx, expr, st) =>
       pool = addLitsFromAtoms(st.pool, args)
     },
     @RResetRecord(_, _) => st,
-    @RReuseRecord(_, args) => { ...st, pool = addLitsFromAtoms(st.pool, args) }
+    @RReuseRecord(_, args) => { ...st, pool = addLitsFromAtoms(st.pool, args) },
+    @RBox(_, atom) | @RUnbox(_, atom) => {
+      ...st,
+      pool = addLitFromAtom(st.pool, atom)
+    }
   }
 
 mutual {
@@ -1977,6 +1981,10 @@ emitLetExpr = (buf, ctx, indent, targetVar, expr) =>
               ]
             )`
       },
+    @RBox(_, atom) | @RUnbox(_, atom) =>
+      buf
+        |> `pushLinePrefix(_, indent)`
+        |> `pushChunks(_, [lhs, " = ", emitAtom(ctx, atom), ";\n"])`,
     @RReset(varId, expectedSlots) =>
       buf
         |> `pushLinePrefix(_, indent)`
@@ -2854,6 +2862,8 @@ exprWeight =
   <| @RReuse(_, _, _, _, args) => 2 + listLenInt(args)
   <| @RResetRecord(_, _) => 1
   <| @RReuseRecord(_, args) => 2 + listLenInt(args)
+  <| @RBox(_, _) => 1
+  <| @RUnbox(_, _) => 1
 
 mutual {
   altsWeight: (List(RcAlt), Int) -> Int

@@ -19,6 +19,7 @@ import impl "cir/ast"
 import impl "cir/lower"
 @{ optimizeTailRec } = import("cir/tro")
 @{ propagateTypes } = import("cir/typeprop")
+@{ unboxProgram } = import("cir/unbox")
 @{ validateCir } = import("cir/validate")
 import impl "cir/validate"
 import impl "cir/oracle"
@@ -258,7 +259,8 @@ compileCirFromErased = erased =>
   let @Ok(cir0) = lowerProgram(erased)
     else! @Err(e) => Err("lower error: " + show(e)) in
   let cir1 = optimizeTailRec(cir0) in
-  let cir = propagateTypes(cir1) in
+  let cir2 = propagateTypes(cir1) in
+  let cir = unboxProgram(cir2) in
   let @Ok(_) = validateCir(cir)
     else! @Err(errs) =>
       Err("validate error: " + Strings.join(map(errs, show), "; ")) in
@@ -487,14 +489,25 @@ validateEmitCOpts = cOpts =>
     (@Some(_), @Some(_)) =>
       Some("error: --out (-o) and --split-dir cannot be used together"),
     _ =>
-      match (cOpts.chunks) {
-        @Some(n) =>
-          if n <= 0 then
-            Some("error: --chunks must be a positive integer")
-          else
-            None,
-        @None => None
-      }
+      let emptySplitDir = match (cOpts.splitDir) {
+        @Some(dir) => Strings.trim(dir) == "",
+        @None => False
+      } in
+      if emptySplitDir then
+        Some("error: --split-dir must be a non-empty directory path")
+      else
+        match (cOpts.chunks) {
+          @Some(n) =>
+            match (cOpts.splitDir) {
+              @None => Some("error: --chunks requires --split-dir"),
+              @Some(_) =>
+                if n <= 0 then
+                  Some("error: --chunks must be a positive integer")
+                else
+                  None
+            },
+          @None => None
+        }
   }
 
 runEmitCCmd: (

@@ -389,7 +389,8 @@ emitExprToBuf = (buf, ctx, expr) =>
         ["(cir-rt:unsupported-foreign ", emitClString(ffiId), ")"]
       ),
     @EGlobalGet(globalId) =>
-      pushChunks(buf, ["(cir-rt:force-global ", globalSym(globalId), ")"])
+      pushChunks(buf, ["(cir-rt:force-global ", globalSym(globalId), ")"]),
+    @EBox(_, atom) | @EUnbox(_, atom) => pushChunk(buf, emitAtom(atom))
   }
 
 // Block and case emission

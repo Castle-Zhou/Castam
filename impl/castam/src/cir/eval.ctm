@@ -682,7 +682,8 @@ mutual {
     VirtualExprRes
   evalExprVirtual <- (ctx, expr, env, globals, io) =>
     match (expr) {
-      @EAtom(atom) => MkVirtualExprRes(evalAtom(atom, env), globals, io),
+      @EAtom(atom) | @EBox(_, atom) | @EUnbox(_, atom) =>
+        MkVirtualExprRes(evalAtom(atom, env), globals, io),
       @EMakeCtor(tag, name, uniqueId, args) =>
         let @Ok(vals) = evalAtoms(args, env)
           else! @Err(e) => MkVirtualExprRes(Err(e), globals, io) in
@@ -1322,7 +1323,8 @@ mutual {
     RealExprRes
   evalExprReal <- (ctx, expr, env, globals, state) =>
     match (expr) {
-      @EAtom(atom) => MkRealExprRes(evalAtom(atom, env), globals, state),
+      @EAtom(atom) | @EBox(_, atom) | @EUnbox(_, atom) =>
+        MkRealExprRes(evalAtom(atom, env), globals, state),
       @EMakeCtor(tag, name, uniqueId, args) =>
         match (evalAtoms(args, env)) {
           @Ok(vals) =>
