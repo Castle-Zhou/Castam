@@ -1,0 +1,1446 @@
+@{ Test, TestResult, suite, test, expectAll, fail } = import("std:test")
+Strings = import("std:string")
+@{
+  Multiplicity,
+  Visibility,
+  BinderRole,
+  LiteralValue,
+  CoreDefKind,
+  RuntimeRepr,
+  Binder,
+  Key,
+  RecordEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  makeBinder,
+  makeKey,
+  emptyGlobalEnv,
+  lookupCoreDef,
+  setGlobalDef,
+  coreVisit
+} = import("core/ast")
+import impl "core/ast"
+@{ devirtProgram } = import("mono/devirt")
+@{ maxClonesPerFn, maxSpecDepth, specializeProgram } = import("mono/specialize")
+@{ eraseProgram } = import("erase/erase")
+@{ buildErasedProgram } = import("erase/layout")
+@{ CirBlock, CirAlt, CirFn } = import("cir/ast")
+@{ lowerProgram } = import("cir/lower")
+import impl "cir/lower"
+@{ optimizeTailRec } = import("cir/tro")
+@{ validateCir } = import("cir/validate")
+import impl "cir/validate"
+
+typeZero: CoreTerm = Universe(Global("std:Z", None), None)
+
+intTy: CoreTerm = Global("std:Int", None)
+
+natTy: CoreTerm = Global("std:Nat", None)
+
+boolTy: CoreTerm = Global("std:Bool", None)
+
+mkBinder: (String, CoreTerm, Multiplicity) -> Binder
+mkBinder = (name, ty, mult) =>
+  makeBinder(Some(name), ty, mult, Explicit, NoneRole, None)
+
+mkTypeBinder: String -> Binder
+mkTypeBinder = name =>
+  makeBinder(Some(name), typeZero, Erased, Implicit, NoneRole, None)
+
+mkErasedBinder: (String, CoreTerm) -> Binder
+mkErasedBinder = (name, ty) =>
+  makeBinder(Some(name), ty, Erased, Implicit, NoneRole, None)
+
+mkDictBinder: (String, String, List(CoreTerm)) -> Binder
+mkDictBinder = (name, ifaceId, args) =>
+  makeBinder(
+    Some(name),
+    AppGroup(Global(ifaceId, None), args, None),
+    Default,
+    Implicit,
+    Dictionary(ifaceId, args),
+    None
+  )
+
+mkEntry: (String, CoreTerm) -> RecordEntry
+mkEntry = (name, value) => { name = name, value = value, span = None }
+
+mkPi: (List(Binder), CoreTerm) -> CoreTerm
+mkPi = (binders, res) => PiGroup(binders, res, True, Default, Default, None)
+
+mkDef: (String, CoreDefKind, CoreTerm, Maybe(CoreTerm)) -> CoreDef
+mkDef = (id, kind, sig, body) => {
+  id = id,
+  kind = kind,
+  signature = sig,
+  body = body,
+  totalP = True,
+  pureP = True,
+  coverageCompleteP = True,
+  valueMultiplicity = Default,
+  unrestrictedP = True,
+  runtimeRepresentation = ReprValue,
+  mutualGroupId = None,
+  span = None
+}
+
+mkIntLit: Int -> CoreTerm
+mkIntLit = n => Literal(IntVal(n), None)
+
+assertEqStr: (String, String, String) -> TestResult
+assertEqStr = (actual, expected, label) =>
+  if actual == expected then
+    Pass
+  else
+    fail(label + "\n  expected: " + expected + "\n  actual:   " + actual)
+
+assertEqInt: (Int, Int, String) -> TestResult
+assertEqInt = (actual, expected, label) =>
+  if actual == expected then
+    Pass
+  else
+    fail(
+      label
+        + "\n  expected: "
+        + show(expected)
+        + "\n  actual:   "
+        + show(actual)
+    )
+
+assertTrue: (Bool, String) -> TestResult
+assertTrue = (cond, label) => if cond then Pass else fail(label)
+
+assertFalse: (Bool, String) -> TestResult
+assertFalse = (cond, label) => if cond then fail(label) else Pass
+
+addDefsToEnv: (GlobalEnv, List(CoreDef)) -> GlobalEnv
+addDefsToEnv <- (env, defs) =>
+  match (defs) {
+    @[] => env,
+    @[d, ...rest] => addDefsToEnv(setGlobalDef(env, d), rest)
+  }
+
+findDefById: (List(CoreDef), String) -> Maybe(CoreDef)
+findDefById <- (defs, id) =>
+  match (defs) {
+    @[] => None,
+    @[d, ...rest] => if d.id == id then Some(d) else findDefById(rest, id)
+  }
+
+hasDefId: (List(CoreDef), String) -> Bool
+hasDefId = (defs, id) => isSome(findDefById(defs, id))
+
+countDefsWithPrefix: (List(CoreDef), String) -> Int
+countDefsWithPrefix <- (defs, prefix) =>
+  match (defs) {
+    @[] => 0,
+    @[d, ...rest] =>
+      (if Strings.startsWith(d.id, prefix) then 1 else 0)
+        + countDefsWithPrefix(rest, prefix)
+  }
+
+countGlobalRefs: (CoreTerm, String) -> Int
+countGlobalRefs = (term, targetId) =>
+  coreVisit<Int>(
+    term,
+    0,
+    0,
+    False,
+    (acc, node, _) =>
+      match (node) {
+        @Global(id, _) => if id == targetId then acc + 1 else acc,
+        _ => acc
+      }
+  )
+
+countProjNodes: CoreTerm -> Int
+countProjNodes = term =>
+  coreVisit<Int>(
+    term,
+    0,
+    0,
+    False,
+    (acc, node, _) =>
+      match (node) {
+        @Projection(_, _, _) => acc + 1,
+        _ => acc
+      }
+  )
+
+baseFixtureDefs: () -> List(CoreDef)
+baseFixtureDefs = () =>
+  let binIntSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    intTy
+  ) in
+  let cmpIntSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    boolTy
+  ) in
+  let eqIfaceDef = mkDef(
+    "std:Eq",
+    DefAlias,
+    mkPi([mkBinder("A", typeZero, Default)], typeZero),
+    Some(
+      LamGroup(
+        [mkBinder("A", typeZero, Default)],
+        RecordType(
+          [
+            makeKey(
+              "eq",
+              mkPi(
+                [
+                  mkBinder("x", Var(0, None), Default),
+                  mkBinder("y", Var(1, None), Default)
+                ],
+                boolTy
+              ),
+              Default,
+              None
+            )
+          ],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let listTyDef = mkDef(
+    "std:List",
+    DefTypeFamily,
+    mkPi([mkBinder("A", typeZero, Default)], typeZero),
+    None
+  ) in
+  let vectTyDef = mkDef(
+    "std:Vect",
+    DefTypeFamily,
+    mkPi(
+      [mkBinder("n", natTy, Default), mkBinder("A", typeZero, Default)],
+      typeZero
+    ),
+    None
+  ) in
+  let eqIntInst = mkDef(
+    "std:$instanceEqInt",
+    DefAlias,
+    AppGroup(Global("std:Eq", None), [intTy], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "eq",
+            LamGroup(
+              [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+              AppGroup(
+                Global("std:eqInt", None),
+                [Var(1, None), Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  let eqBoolInst = mkDef(
+    "std:$instanceEqBool",
+    DefAlias,
+    AppGroup(Global("std:Eq", None), [boolTy], None),
+    Some(
+      RecordValue(
+        [
+          mkEntry(
+            "eq",
+            LamGroup(
+              [mkBinder("x", boolTy, Default), mkBinder("y", boolTy, Default)],
+              AppGroup(
+                Global("std:eqBool", None),
+                [Var(1, None), Var(0, None)],
+                None
+              ),
+              None
+            )
+          )
+        ],
+        None
+      )
+    )
+  ) in
+  [
+    mkDef("std:Z", DefNominal, natTy, None),
+    mkDef("std:Int", DefNominal, typeZero, None),
+    mkDef("std:Nat", DefNominal, typeZero, None),
+    mkDef("std:Bool", DefNominal, typeZero, None),
+    mkDef("std:addInt", DefOracle, binIntSig, None),
+    mkDef("std:subInt", DefOracle, binIntSig, None),
+    mkDef("std:eqInt", DefOracle, cmpIntSig, None),
+    mkDef(
+      "std:eqBool",
+      DefOracle,
+      mkPi(
+        [mkBinder("x", boolTy, Default), mkBinder("y", boolTy, Default)],
+        boolTy
+      ),
+      None
+    ),
+    eqIfaceDef,
+    listTyDef,
+    vectTyDef,
+    eqIntInst,
+    eqBoolInst
+  ]
+
+mkCheckedProgram: List(CoreDef) -> CheckedProgram
+mkCheckedProgram = defs =>
+  let allDefs = appendList<CoreDef>(baseFixtureDefs(), defs) in
+  let oracles = filter<CoreDef>(allDefs, d => d.kind == DefOracle) in
+  {
+    definitions = allDefs,
+    globalEnv = addDefsToEnv(emptyGlobalEnv(), allDefs),
+    runtimeDefinitions = allDefs,
+    oracles = oracles
+  }
+
+mutual {
+  blockHasLoopAlts: List(CirAlt) -> Bool
+  blockHasLoopAlts <- alts =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] => blockHasLoop(alt.body) || blockHasLoopAlts(rest)
+    }
+
+  blockHasLoop: CirBlock -> Bool
+  blockHasLoop <- block =>
+    match (block) {
+      @BJoinDecl(_, isLoop, _, jpBody, next) =>
+        isLoop || blockHasLoop(jpBody) || blockHasLoop(next),
+      @BLet(_, _, next) | @BRelease(_, next) => blockHasLoop(next),
+      @BCase(_, alts, defOpt) =>
+        blockHasLoopAlts(alts)
+          || match (defOpt) {
+            @None => False,
+            @Some(db) => blockHasLoop(db)
+          },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        False
+    }
+
+  blockHasMakeClosureAlts: List(CirAlt) -> Bool
+  blockHasMakeClosureAlts <- alts =>
+    match (alts) {
+      @[] => False,
+      @[alt, ...rest] =>
+        blockHasMakeClosure(alt.body) || blockHasMakeClosureAlts(rest)
+    }
+
+  blockHasMakeClosure: CirBlock -> Bool
+  blockHasMakeClosure <- block =>
+    match (block) {
+      @BLet(_, expr, next) =>
+        let isClos = match (expr) {
+          @EMakeClosure(_, _) => True,
+          _ => False
+        } in
+        isClos || blockHasMakeClosure(next),
+      @BRelease(_, next) => blockHasMakeClosure(next),
+      @BJoinDecl(_, _, _, jpBody, next) =>
+        blockHasMakeClosure(jpBody) || blockHasMakeClosure(next),
+      @BCase(_, alts, defOpt) =>
+        blockHasMakeClosureAlts(alts)
+          || match (defOpt) {
+            @None => False,
+            @Some(db) => blockHasMakeClosure(db)
+          },
+      @BJump(
+        _,
+        _
+      ) | @BTailCallDirect(_, _) | @BTailCallIndirect(_, _) | @BReturn(_) =>
+        False
+    }
+}
+
+findCirFn: (List(CirFn), String) -> Maybe(CirFn)
+findCirFn <- (fns, id) =>
+  match (fns) {
+    @[] => None,
+    @[fn, ...rest] => if fn.id == id then Some(fn) else findCirFn(rest, id)
+  }
+
+testPolyDictSpecializationAndDevirt: () -> TestResult
+testPolyDictSpecializationAndDevirt = () =>
+  let sameSig = mkPi(
+    [mkTypeBinder("K"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    mkPi(
+      [
+        mkBinder("x", Var(1, None), Default),
+        mkBinder("y", Var(2, None), Default)
+      ],
+      boolTy
+    )
+  ) in
+  let sameBody = LamGroup(
+    [mkTypeBinder("K"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    LamGroup(
+      [
+        mkBinder("x", Var(1, None), Default),
+        mkBinder("y", Var(2, None), Default)
+      ],
+      AppGroup(
+        Projection(Var(2, None), "eq", None),
+        [Var(1, None), Var(0, None)],
+        None
+      ),
+      None
+    ),
+    None
+  ) in
+  let sameDef = mkDef("mod:same", DefFunction, sameSig, Some(sameBody)) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], boolTy),
+    Some(
+      LamGroup(
+        [],
+        AppGroup(
+          AppGroup(
+            Global("mod:same", None),
+            [intTy, Global("std:$instanceEqInt", None)],
+            None
+          ),
+          [mkIntLit(7), mkIntLit(7)],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let prog0 = devirtProgram(mkCheckedProgram([sameDef, mainDef])) in
+  let prog1 = specializeProgram(prog0, Some("mod:main")) in
+  let specOpt = findDefById(prog1.runtimeDefinitions, "mod:same$mono$1") in
+  let mainOpt = findDefById(prog1.runtimeDefinitions, "mod:main") in
+  let inEnv = isSome(lookupCoreDef(prog1.globalEnv, "mod:same$mono$1")) in
+  let expectedSpecBody = LamGroup(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    AppGroup(Global("std:eqInt", None), [Var(1, None), Var(0, None)], None),
+    None
+  ) in
+  let expectedSpecSig = mkPi(
+    [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+    boolTy
+  ) in
+  let eraseOk = match (eraseProgram(prog1, None)) {
+    @Ok(_) => True,
+    @Err(_) => False
+  } in
+  expectAll([
+    assertTrue(isSome(specOpt), "specializes mod:same into mod:same$mono$1"),
+    assertTrue(inEnv, "registers specialized def in globalEnv"),
+    assertFalse(
+      hasDefId(prog1.runtimeDefinitions, "mod:same"),
+      "prunes unreachable original polymorphic mod:same"
+    ),
+    assertFalse(
+      hasDefId(prog1.runtimeDefinitions, "std:$instanceEqInt"),
+      "prunes fully devirtualized dictionary global"
+    ),
+    match (specOpt) {
+      @None => fail("missing mod:same$mono$1"),
+      @Some(sd) =>
+        expectAll([
+          assertEqStr(
+            show(sd.signature),
+            show(expectedSpecSig),
+            "synchronized PiGroup signature has concrete Int binders"
+          ),
+          match (sd.body) {
+            @None => fail("missing body"),
+            @Some(b) =>
+              expectAll([
+                assertEqStr(
+                  show(b),
+                  show(expectedSpecBody),
+                  "specialized body devirtualizes eq directly to std:eqInt"
+                ),
+                assertEqInt(
+                  countProjNodes(b),
+                  0,
+                  "no dictionary projection remains"
+                )
+              ])
+          }
+        ])
+    },
+    match (mainOpt) {
+      @None => fail("missing mod:main"),
+      @Some(md) =>
+        match (md.body) {
+          @None => fail("missing main body"),
+          @Some(mb) =>
+            expectAll([
+              assertEqInt(
+                countGlobalRefs(mb, "mod:same$mono$1"),
+                1,
+                "main calls mod:same$mono$1 directly"
+              ),
+              assertEqInt(
+                countGlobalRefs(mb, "mod:same"),
+                0,
+                "main has zero references to original mod:same"
+              )
+            ])
+        }
+    },
+    assertTrue(
+      eraseOk,
+      "erased program succeeds with synchronized PiGroup/LamGroup"
+    )
+  ])
+
+testSelfRecursiveLoopAndUncurryingIntoTro: () -> TestResult
+testSelfRecursiveLoopAndUncurryingIntoTro = () =>
+  // Modeled on std:flat-hash-map:checkMatchBits: <K | Eq(K)>(n: Int, target: K, cur: K) -> Bool
+  let checkSig = mkPi(
+    [mkTypeBinder("K"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    mkPi(
+      [
+        mkBinder("n", intTy, Default),
+        mkBinder("target", Var(2, None), Default),
+        mkBinder("cur", Var(3, None), Default)
+      ],
+      boolTy
+    )
+  ) in
+  let checkBody = LamGroup(
+    [mkTypeBinder("K"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    LamGroup(
+      [
+        mkBinder("n", intTy, Default),
+        mkBinder("target", Var(2, None), Default),
+        mkBinder("cur", Var(3, None), Default)
+      ],
+      AppGroup(
+        AppGroup(
+          Global("mod:checkMatchLoop", None),
+          [Var(4, None), Var(3, None)],
+          None
+        ),
+        [
+          AppGroup(
+            Global("std:addInt", None),
+            [Var(2, None), mkIntLit(-1)],
+            None
+          ),
+          Var(1, None),
+          Var(0, None)
+        ],
+        None
+      ),
+      None
+    ),
+    None
+  ) in
+  let checkDef = mkDef(
+    "mod:checkMatchLoop",
+    DefRecursiveFunction,
+    checkSig,
+    Some(checkBody)
+  ) in
+  // Modeled on hpc-bench:scanReadView: <tag: erase Nat>(n: Int, acc: Int) -> Int
+  // Called with a non-closed local Var(0) for tag to test multi-group uncurrying.
+  let scanSig = mkPi(
+    [mkErasedBinder("tag", natTy)],
+    mkPi(
+      [mkBinder("n", intTy, Default), mkBinder("acc", intTy, Default)],
+      intTy
+    )
+  ) in
+  let scanBody = LamGroup(
+    [mkErasedBinder("tag", natTy)],
+    LamGroup(
+      [mkBinder("n", intTy, Default), mkBinder("acc", intTy, Default)],
+      AppGroup(
+        AppGroup(Global("mod:scanLoop", None), [Var(2, None)], None),
+        [
+          AppGroup(
+            Global("std:addInt", None),
+            [Var(1, None), mkIntLit(-1)],
+            None
+          ),
+          AppGroup(
+            Global("std:addInt", None),
+            [Var(0, None), mkIntLit(1)],
+            None
+          )
+        ],
+        None
+      ),
+      None
+    ),
+    None
+  ) in
+  let scanDef = mkDef(
+    "mod:scanLoop",
+    DefRecursiveFunction,
+    scanSig,
+    Some(scanBody)
+  ) in
+  let scanCallerDef = mkDef(
+    "mod:runScan",
+    DefFunction,
+    mkPi([mkErasedBinder("t", natTy)], intTy),
+    Some(
+      LamGroup(
+        [mkErasedBinder("t", natTy)],
+        AppGroup(
+          AppGroup(Global("mod:scanLoop", None), [Var(0, None)], None),
+          [mkIntLit(10), mkIntLit(0)],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], boolTy),
+    Some(
+      LamGroup(
+        [],
+        Let(
+          mkBinder("_s", intTy, Default),
+          AppGroup(Global("mod:runScan", None), [Global("std:Z", None)], None),
+          AppGroup(
+            AppGroup(
+              Global("mod:checkMatchLoop", None),
+              [intTy, Global("std:$instanceEqInt", None)],
+              None
+            ),
+            [mkIntLit(5), mkIntLit(42), mkIntLit(42)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let prog0 = devirtProgram(
+    mkCheckedProgram([checkDef, scanDef, scanCallerDef, mainDef])
+  ) in
+  let prog1 = specializeProgram(prog0, Some("mod:main")) in
+  let checkSpecOpt = findDefById(
+    prog1.runtimeDefinitions,
+    "mod:checkMatchLoop$mono$1"
+  ) in
+  let scanSpecOpt = findDefById(
+    prog1.runtimeDefinitions,
+    "mod:scanLoop$mono$1"
+  ) in
+  let cirCheck = match (eraseProgram(prog1, None)) {
+    @Err(e) => fail("eraseProgram failed: " + e.message),
+    @Ok(erasedDefs) =>
+      let erasedProg = buildErasedProgram(
+        prog1,
+        erasedDefs,
+        [],
+        Some("mod:main")
+      ) in
+      match (lowerProgram(erasedProg)) {
+        @Err(le) => fail("lowerProgram failed: " + show(le)),
+        @Ok(cir0) =>
+          let cir = optimizeTailRec(cir0) in
+          let valOk = match (validateCir(cir)) {
+            @Ok(_) => True,
+            @Err(_) => False
+          } in
+          let checkFnOpt = findCirFn(cir.fns, "mod:checkMatchLoop$mono$1") in
+          let scanFnOpt = findCirFn(cir.fns, "mod:scanLoop$mono$1") in
+          expectAll([
+            assertTrue(valOk, "CIR validates cleanly after specialize + tro"),
+            match (checkFnOpt) {
+              @None => fail("missing CIR fn mod:checkMatchLoop$mono$1"),
+              @Some(fn) =>
+                expectAll([
+                  assertEqInt(
+                    listLenInt(fn.params),
+                    3,
+                    "checkMatchLoop$mono$1 has 3 uncurried runtime params"
+                  ),
+                  assertTrue(
+                    blockHasLoop(fn.body),
+                    "cir/tro converts checkMatchLoop$mono$1 self-recursion into a loop"
+                  ),
+                  assertFalse(
+                    blockHasMakeClosure(fn.body),
+                    "checkMatchLoop$mono$1 allocates zero closures"
+                  )
+                ])
+            },
+            match (scanFnOpt) {
+              @None => fail("missing CIR fn mod:scanLoop$mono$1"),
+              @Some(fn) =>
+                expectAll([
+                  assertEqInt(
+                    listLenInt(fn.params),
+                    2,
+                    "scanLoop$mono$1 erases merged tag and keeps 2 runtime params"
+                  ),
+                  assertTrue(
+                    blockHasLoop(fn.body),
+                    "cir/tro converts uncurried scanLoop$mono$1 into a loop"
+                  ),
+                  assertFalse(
+                    blockHasMakeClosure(fn.body),
+                    "scanLoop$mono$1 allocates zero closures"
+                  )
+                ])
+            }
+          ])
+      }
+  } in
+  expectAll([
+    assertTrue(isSome(checkSpecOpt), "checkMatchLoop$mono$1 exists"),
+    assertTrue(isSome(scanSpecOpt), "scanLoop$mono$1 exists"),
+    match (checkSpecOpt) {
+      @None => fail("missing checkMatchLoop$mono$1"),
+      @Some(cd) =>
+        match (cd.body) {
+          @None => fail("missing body"),
+          @Some(b) =>
+            expectAll([
+              assertEqInt(
+                countGlobalRefs(b, "mod:checkMatchLoop$mono$1"),
+                1,
+                "self-call redirects to mod:checkMatchLoop$mono$1"
+              ),
+              assertEqInt(
+                countGlobalRefs(b, "mod:checkMatchLoop"),
+                0,
+                "no call to unspecialized mod:checkMatchLoop remains"
+              )
+            ])
+        }
+    },
+    cirCheck
+  ])
+
+testSingleGroupPrefixAndNonLeadingShift: () -> TestResult
+testSingleGroupPrefixAndNonLeadingShift = () =>
+  // Single LamGroup with static prefix m = 2 < k = 4: [A, $dEq, x: A, y: A]
+  let prefixSig = mkPi(
+    [
+      mkTypeBinder("A"),
+      mkDictBinder("$dEq", "std:Eq", [Var(0, None)]),
+      mkBinder("x", Var(1, None), Default),
+      mkBinder("y", Var(2, None), Default)
+    ],
+    boolTy
+  ) in
+  let prefixBody = LamGroup(
+    [
+      mkTypeBinder("A"),
+      mkDictBinder("$dEq", "std:Eq", [Var(0, None)]),
+      mkBinder("x", Var(1, None), Default),
+      mkBinder("y", Var(2, None), Default)
+    ],
+    AppGroup(
+      Projection(Var(2, None), "eq", None),
+      [Var(1, None), Var(0, None)],
+      None
+    ),
+    None
+  ) in
+  let prefixDef = mkDef(
+    "mod:singlePrefix",
+    DefFunction,
+    prefixSig,
+    Some(prefixBody)
+  ) in
+  // Non-leading static arg: [n: Nat, A: Type, xs: Vect(n, A)] -> Nat
+  // Binder 2 type is Vect(Var(1), Var(0)) which must shift to Vect(Var(0), Int)
+  let nonLeadSig = mkPi(
+    [
+      mkBinder("n", natTy, Default),
+      mkTypeBinder("A"),
+      mkBinder(
+        "xs",
+        AppGroup(Global("std:Vect", None), [Var(1, None), Var(0, None)], None),
+        Default
+      )
+    ],
+    natTy
+  ) in
+  let nonLeadBody = LamGroup(
+    [
+      mkBinder("n", natTy, Default),
+      mkTypeBinder("A"),
+      mkBinder(
+        "xs",
+        AppGroup(Global("std:Vect", None), [Var(1, None), Var(0, None)], None),
+        Default
+      )
+    ],
+    Var(2, None),
+    None
+  ) in
+  let nonLeadDef = mkDef(
+    "mod:nonLead",
+    DefFunction,
+    nonLeadSig,
+    Some(nonLeadBody)
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], boolTy),
+    Some(
+      LamGroup(
+        [],
+        Let(
+          mkBinder(
+            "v",
+            AppGroup(
+              Global("std:Vect", None),
+              [Global("std:Z", None), intTy],
+              None
+            ),
+            Default
+          ),
+          Global("mod:dummyVect", None),
+          Let(
+            mkBinder("_n", natTy, Default),
+            AppGroup(
+              Global("mod:nonLead", None),
+              [Global("std:Z", None), intTy, Var(0, None)],
+              None
+            ),
+            AppGroup(
+              Global("mod:singlePrefix", None),
+              [
+                intTy,
+                Global("std:$instanceEqInt", None),
+                mkIntLit(3),
+                mkIntLit(4)
+              ],
+              None
+            ),
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let dummyVectDef = mkDef(
+    "mod:dummyVect",
+    DefOracle,
+    AppGroup(Global("std:Vect", None), [Global("std:Z", None), intTy], None),
+    None
+  ) in
+  let prog0 = devirtProgram(
+    mkCheckedProgram([dummyVectDef, prefixDef, nonLeadDef, mainDef])
+  ) in
+  let prog1 = specializeProgram(prog0, Some("mod:main")) in
+  let expectedNonLeadSig = mkPi(
+    [
+      mkBinder("n", natTy, Default),
+      mkBinder(
+        "xs",
+        AppGroup(Global("std:Vect", None), [Var(0, None), intTy], None),
+        Default
+      )
+    ],
+    natTy
+  ) in
+  let eraseOk = match (eraseProgram(prog1, None)) {
+    @Ok(_) => True,
+    @Err(_) => False
+  } in
+  expectAll([
+    match (findDefById(prog1.runtimeDefinitions, "mod:singlePrefix$mono$1")) {
+      @None => fail("missing mod:singlePrefix$mono$1"),
+      @Some(sd) =>
+        assertEqStr(
+          show(sd.signature),
+          show(
+            mkPi(
+              [mkBinder("x", intTy, Default), mkBinder("y", intTy, Default)],
+              boolTy
+            )
+          ),
+          "prefix-stripped PiGroup has shifted concrete Int binders"
+        )
+    },
+    match (findDefById(prog1.runtimeDefinitions, "mod:nonLead$mono$1")) {
+      @None => fail("missing mod:nonLead$mono$1"),
+      @Some(nd) =>
+        expectAll([
+          assertEqStr(
+            show(nd.signature),
+            show(expectedNonLeadSig),
+            "non-leading static strip shifts dependent binder Vect(Var(1), Var(0)) to Vect(Var(0), Int)"
+          ),
+          match (nd.body) {
+            @None => fail("missing nonLead body"),
+            @Some(b) =>
+              assertEqStr(
+                show(b),
+                show(
+                  LamGroup(
+                    [
+                      mkBinder("n", natTy, Default),
+                      mkBinder(
+                        "xs",
+                        AppGroup(
+                          Global("std:Vect", None),
+                          [Var(0, None), intTy],
+                          None
+                        ),
+                        Default
+                      )
+                    ],
+                    Var(1, None),
+                    None
+                  )
+                ),
+                "non-leading static strip shifts body Var(2) to Var(1)"
+              )
+          }
+        ])
+    },
+    assertTrue(eraseOk, "erasure succeeds on prefix-stripped and shifted defs")
+  ])
+
+testMutualRecursionSpecialization: () -> TestResult
+testMutualRecursionSpecialization = () =>
+  let sig = mkPi(
+    [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+    mkPi([mkBinder("x", Var(1, None), Default)], boolTy)
+  ) in
+  let evenDef = mkDef(
+    "mod:even",
+    DefRecursiveFunction,
+    sig,
+    Some(
+      LamGroup(
+        [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+        LamGroup(
+          [mkBinder("x", Var(1, None), Default)],
+          AppGroup(
+            AppGroup(
+              Global("mod:odd", None),
+              [Var(2, None), Var(1, None)],
+              None
+            ),
+            [Var(0, None)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let oddDef = mkDef(
+    "mod:odd",
+    DefRecursiveFunction,
+    sig,
+    Some(
+      LamGroup(
+        [mkTypeBinder("A"), mkDictBinder("$dEq", "std:Eq", [Var(0, None)])],
+        LamGroup(
+          [mkBinder("x", Var(1, None), Default)],
+          AppGroup(
+            AppGroup(
+              Global("mod:even", None),
+              [Var(2, None), Var(1, None)],
+              None
+            ),
+            [Var(0, None)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], boolTy),
+    Some(
+      LamGroup(
+        [],
+        AppGroup(
+          AppGroup(
+            Global("mod:even", None),
+            [intTy, Global("std:$instanceEqInt", None)],
+            None
+          ),
+          [mkIntLit(10)],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let prog1 = specializeProgram(
+    devirtProgram(mkCheckedProgram([evenDef, oddDef, mainDef])),
+    Some("mod:main")
+  ) in
+  let evenSpec = findDefById(prog1.runtimeDefinitions, "mod:even$mono$1") in
+  let oddSpec = findDefById(prog1.runtimeDefinitions, "mod:odd$mono$1") in
+  expectAll([
+    assertTrue(isSome(evenSpec), "even$mono$1 generated"),
+    assertTrue(isSome(oddSpec), "odd$mono$1 generated"),
+    assertFalse(
+      hasDefId(prog1.runtimeDefinitions, "mod:even"),
+      "original polymorphic even pruned"
+    ),
+    assertFalse(
+      hasDefId(prog1.runtimeDefinitions, "mod:odd"),
+      "original polymorphic odd pruned"
+    ),
+    match (evenSpec) {
+      @None => fail("missing even$mono$1"),
+      @Some(ed) =>
+        match (ed.body) {
+          @None => fail("missing even body"),
+          @Some(b) =>
+            assertEqInt(
+              countGlobalRefs(b, "mod:odd$mono$1"),
+              1,
+              "even$mono$1 calls odd$mono$1"
+            )
+        }
+    },
+    match (oddSpec) {
+      @None => fail("missing odd$mono$1"),
+      @Some(od) =>
+        match (od.body) {
+          @None => fail("missing odd body"),
+          @Some(b) =>
+            assertEqInt(
+              countGlobalRefs(b, "mod:even$mono$1"),
+              1,
+              "odd$mono$1 calls even$mono$1 (mutual cycle broken by memo)"
+            )
+        }
+    }
+  ])
+
+testPolymorphicRecursionFallback: () -> TestResult
+testPolymorphicRecursionFallback = () =>
+  // polyRec<A>(n: Int) -> Int calls polyRec<List(A)>(n - 1)
+  let polySig = mkPi(
+    [mkTypeBinder("A")],
+    mkPi([mkBinder("n", intTy, Default)], intTy)
+  ) in
+  let polyBody = LamGroup(
+    [mkTypeBinder("A")],
+    LamGroup(
+      [mkBinder("n", intTy, Default)],
+      AppGroup(
+        AppGroup(
+          Global("mod:polyRec", None),
+          [AppGroup(Global("std:List", None), [Var(1, None)], None)],
+          None
+        ),
+        [
+          AppGroup(
+            Global("std:addInt", None),
+            [Var(0, None), mkIntLit(-1)],
+            None
+          )
+        ],
+        None
+      ),
+      None
+    ),
+    None
+  ) in
+  let polyDef = mkDef(
+    "mod:polyRec",
+    DefRecursiveFunction,
+    polySig,
+    Some(polyBody)
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], intTy),
+    Some(
+      LamGroup(
+        [],
+        AppGroup(
+          AppGroup(Global("mod:polyRec", None), [intTy], None),
+          [mkIntLit(5)],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let prog1 = specializeProgram(
+    devirtProgram(mkCheckedProgram([polyDef, mainDef])),
+    Some("mod:main")
+  ) in
+  let cloneCount = countDefsWithPrefix(
+    prog1.runtimeDefinitions,
+    "mod:polyRec$mono$"
+  ) in
+  expectAll([
+    assertTrue(
+      cloneCount > 0
+        && cloneCount <= maxSpecDepth + 1
+        && cloneCount <= maxClonesPerFn,
+      "polymorphic recursion terminates within depth cap (got cloneCount="
+        + show(cloneCount)
+        + ")"
+    ),
+    assertTrue(
+      hasDefId(prog1.runtimeDefinitions, "mod:polyRec"),
+      "original polymorphic mod:polyRec is preserved as fallback"
+    )
+  ])
+
+mkNominalTypesLoop: (Int, Int, List(CoreDef)) -> List(CoreDef)
+mkNominalTypesLoop <- (i, limit, revAcc) =>
+  if i >= limit then
+    reverse<CoreDef>(revAcc)
+  else
+    let d = mkDef("mod:T" + show(i), DefNominal, typeZero, None) in
+    mkNominalTypesLoop(i + 1, limit, [d, ...revAcc])
+
+mkManyPolyCallsLoop: (Int, Int, CoreTerm) -> CoreTerm
+mkManyPolyCallsLoop <- (i, limit, acc) =>
+  if i >= limit then
+    acc
+  else
+    let call = AppGroup(
+      AppGroup(
+        Global("mod:polyId", None),
+        [Global("mod:T" + show(i), None)],
+        None
+      ),
+      [mkIntLit(i)],
+      None
+    ) in
+    let next = Let(mkBinder("_x", intTy, Default), call, acc, None) in
+    mkManyPolyCallsLoop(i + 1, limit, next)
+
+testCloneCapFallback: () -> TestResult
+testCloneCapFallback = () =>
+  let polySig = mkPi(
+    [mkTypeBinder("A")],
+    mkPi([mkBinder("n", intTy, Default)], intTy)
+  ) in
+  let polyBody = LamGroup(
+    [mkTypeBinder("A")],
+    LamGroup([mkBinder("n", intTy, Default)], Var(0, None), None),
+    None
+  ) in
+  let polyDef = mkDef("mod:polyId", DefFunction, polySig, Some(polyBody)) in
+  let nominalTypes = mkNominalTypesLoop(0, 35, []) in
+  let mainBody = LamGroup([], mkManyPolyCallsLoop(0, 35, mkIntLit(0)), None) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], intTy),
+    Some(mainBody)
+  ) in
+  let prog1 = specializeProgram(
+    devirtProgram(
+      mkCheckedProgram(appendList<CoreDef>(nominalTypes, [polyDef, mainDef]))
+    ),
+    Some("mod:main")
+  ) in
+  let cloneCount = countDefsWithPrefix(
+    prog1.runtimeDefinitions,
+    "mod:polyId$mono$"
+  ) in
+  let mainFallbackCalls = match (
+    findDefById(prog1.runtimeDefinitions, "mod:main")
+  ) {
+    @Some(md) =>
+      match (md.body) {
+        @Some(b) => countGlobalRefs(b, "mod:polyId"),
+        @None => 0
+      },
+    @None => 0
+  } in
+  expectAll([
+    assertEqInt(
+      cloneCount,
+      maxClonesPerFn,
+      "stops cloning at exact maxClonesPerFn = 32"
+    ),
+    assertEqInt(
+      mainFallbackCalls,
+      3,
+      "calls 33..35 fall back cleanly to original mod:polyId"
+    ),
+    assertTrue(
+      hasDefId(prog1.runtimeDefinitions, "mod:polyId"),
+      "original mod:polyId is kept when clone cap triggers fallback"
+    )
+  ])
+
+testDeadPruningPreservesImpureInitializers: () -> TestResult
+testDeadPruningPreservesImpureInitializers = () =>
+  let usedHelper = mkDef(
+    "mod:usedHelper",
+    DefFunction,
+    mkPi([], intTy),
+    Some(LamGroup([], mkIntLit(1), None))
+  ) in
+  let deadHelper = mkDef(
+    "mod:deadHelper",
+    DefFunction,
+    mkPi([], intTy),
+    Some(LamGroup([], mkIntLit(2), None))
+  ) in
+  let impureSub = mkDef(
+    "mod:impureSub",
+    DefFunction,
+    mkPi([], intTy),
+    Some(LamGroup([], mkIntLit(3), None))
+  ) in
+  let impureInit: CoreDef = {
+    ...mkDef(
+      "mod:impureInit",
+      DefAlias,
+      intTy,
+      Some(AppGroup(Global("mod:impureSub", None), [], None))
+    ),
+    pureP = False
+  } in
+  let partialInit: CoreDef = {
+    ...mkDef("mod:partialInit", DefAlias, intTy, Some(mkIntLit(99))),
+    totalP = False
+  } in
+  let deadPureConst = mkDef(
+    "mod:deadPureConst",
+    DefAlias,
+    intTy,
+    Some(mkIntLit(4))
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], intTy),
+    Some(LamGroup([], AppGroup(Global("mod:usedHelper", None), [], None), None))
+  ) in
+  let prog = mkCheckedProgram([
+    usedHelper,
+    deadHelper,
+    impureSub,
+    impureInit,
+    partialInit,
+    deadPureConst,
+    mainDef
+  ]) in
+  let pruned = specializeProgram(prog, Some("mod:main")) in
+  let unpruned = specializeProgram(prog, None) in
+  expectAll([
+    assertTrue(
+      hasDefId(pruned.runtimeDefinitions, "mod:usedHelper"),
+      "keeps reachable usedHelper"
+    ),
+    assertFalse(
+      hasDefId(pruned.runtimeDefinitions, "mod:deadHelper"),
+      "prunes unreachable pure deadHelper"
+    ),
+    assertFalse(
+      hasDefId(pruned.runtimeDefinitions, "mod:deadPureConst"),
+      "prunes unreachable pure constant"
+    ),
+    assertTrue(
+      hasDefId(pruned.runtimeDefinitions, "mod:impureInit"),
+      "preserves impure top-level initializer"
+    ),
+    assertTrue(
+      hasDefId(pruned.runtimeDefinitions, "mod:impureSub"),
+      "preserves helpers reachable from impure top-level initializer"
+    ),
+    assertTrue(
+      hasDefId(pruned.runtimeDefinitions, "mod:partialInit"),
+      "preserves partial top-level initializer"
+    ),
+    assertTrue(
+      hasDefId(unpruned.runtimeDefinitions, "mod:deadHelper"),
+      "does not prune when entryId is None"
+    )
+  ])
+
+testUsesDevirtualizedRuntimeDefsNotStaleGlobalEnv: () -> TestResult
+testUsesDevirtualizedRuntimeDefsNotStaleGlobalEnv = () =>
+  // Simulate devirtProgram leaving stale body in globalEnv while updating runtimeDefinitions
+  let staleDef = mkDef(
+    "mod:polyOp",
+    DefFunction,
+    mkPi([mkTypeBinder("A")], mkPi([mkBinder("x", intTy, Default)], intTy)),
+    Some(
+      LamGroup(
+        [mkTypeBinder("A")],
+        LamGroup([mkBinder("x", intTy, Default)], mkIntLit(999), None),
+        None
+      )
+    )
+  ) in
+  let devirtedDef = mkDef(
+    "mod:polyOp",
+    DefFunction,
+    mkPi([mkTypeBinder("A")], mkPi([mkBinder("x", intTy, Default)], intTy)),
+    Some(
+      LamGroup(
+        [mkTypeBinder("A")],
+        LamGroup(
+          [mkBinder("x", intTy, Default)],
+          AppGroup(
+            Global("std:addInt", None),
+            [Var(0, None), mkIntLit(1)],
+            None
+          ),
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], intTy),
+    Some(
+      LamGroup(
+        [],
+        AppGroup(
+          AppGroup(Global("mod:polyOp", None), [intTy], None),
+          [mkIntLit(5)],
+          None
+        ),
+        None
+      )
+    )
+  ) in
+  let base = baseFixtureDefs() in
+  let checked: CheckedProgram = {
+    definitions = appendList<CoreDef>(base, [devirtedDef, mainDef]),
+    globalEnv = addDefsToEnv(
+      emptyGlobalEnv(),
+      appendList<CoreDef>(base, [staleDef, mainDef])
+    ),
+    runtimeDefinitions = appendList<CoreDef>(base, [devirtedDef, mainDef]),
+    oracles = filter<CoreDef>(base, d => d.kind == DefOracle)
+  } in
+  let out = specializeProgram(checked, Some("mod:main")) in
+  match (findDefById(out.runtimeDefinitions, "mod:polyOp$mono$1")) {
+    @None => fail("missing mod:polyOp$mono$1"),
+    @Some(sd) =>
+      match (sd.body) {
+        @None => fail("missing body"),
+        @Some(b) =>
+          assertEqInt(
+            countGlobalRefs(b, "std:addInt"),
+            1,
+            "specializes from devirtualized runtimeDefinitions body, not stale globalEnv"
+          )
+      }
+  }
+
+testNeverPromotesNonLambdaPolyToGlobalInit: () -> TestResult
+testNeverPromotesNonLambdaPolyToGlobalInit = () =>
+  // LamGroup([A], RecordValue(...)) must NOT specialize into a non-lambda global init
+  let recTy = RecordType([makeKey("v", intTy, Default, None)], None) in
+  let polyValDef = mkDef(
+    "mod:mkBox",
+    DefFunction,
+    mkPi([mkTypeBinder("A")], recTy),
+    Some(
+      LamGroup(
+        [mkTypeBinder("A")],
+        RecordValue([mkEntry("v", mkIntLit(42))], None),
+        None
+      )
+    )
+  ) in
+  let mainDef = mkDef(
+    "mod:main",
+    DefFunction,
+    mkPi([], recTy),
+    Some(LamGroup([], AppGroup(Global("mod:mkBox", None), [intTy], None), None))
+  ) in
+  let out = specializeProgram(
+    devirtProgram(mkCheckedProgram([polyValDef, mainDef])),
+    Some("mod:main")
+  ) in
+  expectAll([
+    assertEqInt(
+      countDefsWithPrefix(out.runtimeDefinitions, "mod:mkBox$mono$"),
+      0,
+      "non-lambda polymorphic value is never promoted to a startup global"
+    ),
+    assertTrue(
+      hasDefId(out.runtimeDefinitions, "mod:mkBox"),
+      "original mod:mkBox is preserved"
+    )
+  ])
+
+tests: List(Test) = [
+  suite(
+    "mono/specialize",
+    [
+      test(
+        "polymorphic and dictionary specialization with devirtualization",
+        testPolyDictSpecializationAndDevirt
+      ),
+      test(
+        "self-recursive loop specialization and uncurrying into cir/tro",
+        testSelfRecursiveLoopAndUncurryingIntoTro
+      ),
+      test(
+        "single-LamGroup prefix and non-leading static binder shifting",
+        testSingleGroupPrefixAndNonLeadingShift
+      ),
+      test(
+        "mutual recursion specialization terminates via memo registration",
+        testMutualRecursionSpecialization
+      ),
+      test(
+        "polymorphic recursion terminates and falls back cleanly",
+        testPolymorphicRecursionFallback
+      ),
+      test(
+        "clone cap stops at maxClonesPerFn and falls back cleanly",
+        testCloneCapFallback
+      ),
+      test(
+        "dead-def pruning preserves impure and partial top-level initializers",
+        testDeadPruningPreservesImpureInitializers
+      ),
+      test(
+        "uses devirtualized runtimeDefinitions instead of stale globalEnv",
+        testUsesDevirtualizedRuntimeDefsNotStaleGlobalEnv
+      ),
+      test(
+        "never promotes non-lambda polymorphic value to startup global",
+        testNeverPromotesNonLambdaPolyToGlobalInit
+      )
+    ]
+  )
+]
+
+export { tests }

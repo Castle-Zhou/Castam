@@ -1677,6 +1677,17 @@ remapDefsLoop <- (env, idx, defs, rewrittenMap, revAcc) =>
       remapDefsLoop(env, idx, rest, rewrittenMap, [updated, ...revAcc])
   }
 
+devirtTermWithIndex: (GlobalEnv, GlobalIndex, String, CoreTerm) -> CoreTerm
+devirtTermWithIndex = (env, idx, ownerId, term) =>
+  devirtTerm(
+    makeRootDevirtCtx(
+      env,
+      idx,
+      SetMod.insert<String>(SetMod.empty<String>(), ownerId)
+    ),
+    term
+  )
+
 devirtTermInEnv: (GlobalEnv, CoreTerm) -> CoreTerm
 devirtTermInEnv = (env, term) =>
   devirtTerm(
@@ -1710,4 +1721,15 @@ devirtProgram = checked =>
       { ...checked, definitions = newDefs, runtimeDefinitions = r.defs }
   }
 
-export { devirtTermInEnv, devirtDef, devirtProgram }
+export {
+  GlobalIndex,
+  buildGlobalIndex,
+  isTypeBinder,
+  isTypeSignature,
+  termSize,
+  termHasAnyFreeVar,
+  devirtTermWithIndex,
+  devirtTermInEnv,
+  devirtDef,
+  devirtProgram
+}

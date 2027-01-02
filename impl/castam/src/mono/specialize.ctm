@@ -1,0 +1,1476 @@
+M = import("std:map")
+SetMod = import("std:set")
+Strings = import("std:string")
+@{ Span } = import("frontend/span")
+@{
+  Multiplicity,
+  BinderRole,
+  CoreDefKind,
+  Binder,
+  RecordEntry,
+  CaseAlternative,
+  RecEntry,
+  CoreTerm,
+  CoreDef,
+  GlobalEnv,
+  CheckedProgram,
+  listLenInt,
+  listGetInt,
+  globalEnvMember,
+  setGlobalDef,
+  coreWalk,
+  coreTermHasMeta
+} = import("core/ast")
+import impl "core/ast"
+@{
+  GlobalIndex,
+  buildGlobalIndex,
+  isTypeBinder,
+  isTypeSignature,
+  termSize,
+  termHasAnyFreeVar,
+  devirtTermWithIndex
+} = import("mono/devirt")
+
+maxClonesPerFn: Int = 32
+
+maxSpecDepth: Int = 16
+
+maxStaticArgSize: Int = 64
+
+maxErasedStaticArgSize: Int = 256
+
+maxKeyChars: Int = 1024
+
+maxTotalClones: Int = 4096
+
+SpecSlot = choice { SlotStatic(term: CoreTerm), SlotDynamic }
+
+AppGroupEntry = { args: List(CoreTerm), span: Maybe(Span) }
+
+PeeledLayer = {
+  lamBinders: List(Binder),
+  piBinders: List(Binder),
+  slots: List(SpecSlot),
+  isTotal: Bool,
+  resultMult: Multiplicity,
+  piMult: Multiplicity,
+  lamSpan: Maybe(Span),
+  piSpan: Maybe(Span)
+}
+
+PeelPlan = {
+  layers: List(PeeledLayer),
+  bodyTail: CoreTerm,
+  sigTail: CoreTerm,
+  mergedIntoLam: Bool,
+  totalStatic: Int,
+  totalDyn: Int,
+  layerCount: Int,
+  canonKey: String
+}
+
+SpecSubstEntry = choice {
+  KeepAtLevel(outLevel: Int),
+  ReplaceClosed(term: CoreTerm)
+}
+
+WorkItem = choice {
+  WorkOrig(id: String),
+  WorkSpec(origFnId: String, specId: String, plan: PeelPlan, depth: Int)
+}
+
+SpecState = {
+  defMap: M.Map(String, CoreDef),
+  globalEnv: GlobalEnv,
+  globalIndex: GlobalIndex,
+  entryIdOpt: Maybe(String),
+  memo: M.Map(String, String),
+  usedSpecIds: SetMod.Set(String),
+  cloneCounts: M.Map(String, Int),
+  totalClones: Int,
+  visitedOrig: SetMod.Set(String),
+  pendingHead: List(WorkItem),
+  pendingTail: List(WorkItem),
+  rewrittenOrigs: M.Map(String, CoreDef),
+  specDefs: M.Map(String, CoreDef),
+  specOrderRev: List(String)
+}
+
+isRuntimeValueDef: CoreDef -> Bool
+isRuntimeValueDef = def =>
+  (def.kind == DefAlias
+    || def.kind == DefFunction
+    || def.kind == DefRecursiveFunction)
+    && def.valueMultiplicity != Erased
+    && !isTypeSignature(def.signature)
+
+isSpecializableTargetDef: CoreDef -> Bool
+isSpecializableTargetDef = def =>
+  if !isRuntimeValueDef(def) then
+    False
+  else
+    match (def.body) {
+      @Some(@LamGroup(_, _, _)) =>
+        match (def.signature) {
+          @PiGroup(_, _, _, resMult, _, _) => resMult != Erased,
+          _ => False
+        },
+      _ => False
+    }
+
+unwrapCoerce: CoreTerm -> CoreTerm
+unwrapCoerce <- term =>
+  match (term) {
+    @Coerce(inner, _, _) => unwrapCoerce(inner),
+    _ => term
+  }
+
+isLamBodyOpt: Maybe(CoreTerm) -> Bool
+isLamBodyOpt = bodyOpt =>
+  match (bodyOpt) {
+    @Some(b) =>
+      match (unwrapCoerce(b)) {
+        @LamGroup(_, _, _) => True,
+        _ => False
+      },
+    @None => False
+  }
+
+isImpureOrPartialInitializer: CoreDef -> Bool
+isImpureOrPartialInitializer = def =>
+  isRuntimeValueDef(def)
+    && (!def.pureP || !def.totalP)
+    && !isLamBodyOpt(def.body)
+
+isSyntacticTypeOrProofTerm: CoreTerm -> Bool
+isSyntacticTypeOrProofTerm =
+  @Universe(_, _) => True
+  <| @PiGroup(_, _, _, _, _, _) => True
+  <| @RecordType(_, _) => True
+  <| @Choice(_, _, _) => True
+  <| @Newtype(_, _, _) => True
+  <| @CoreRefl(_, _, _) => True
+  <| @Rewrite(_, _, _, _) => True
+  <| @CoreAcc(_, _, _, _) => True
+  <| @CoreAccIntro(_, _, _, _, _) => True
+  <| @MultiplicityType(_, _, _) => True
+  <| _ => False
+
+isDictRole: BinderRole -> Bool
+isDictRole = @Dictionary(_, _) => True <| _ => False
+
+isErasedOrTypeBinder: Binder -> Bool
+isErasedOrTypeBinder = b =>
+  isTypeBinder(b)
+    || isTypeSignature(b.type)
+    || b.multiplicity == Erased
+    || match (b.role) {
+      @Proof => True,
+      _ => False
+    }
+
+isTypeOrErasedPair: (Binder, Binder) -> Bool
+isTypeOrErasedPair = (lamB, piB) =>
+  isErasedOrTypeBinder(lamB) || isErasedOrTypeBinder(piB)
+
+isDictPair: (Binder, Binder) -> Bool
+isDictPair = (lamB, piB) =>
+  (isDictRole(lamB.role) || isDictRole(piB.role))
+    && lamB.multiplicity == Default
+    && piB.multiplicity == Default
+
+isPureParamDictBuilder: (M.Map(String, CoreDef), String) -> Bool
+isPureParamDictBuilder = (defMap, id) =>
+  match (M.lookup<String, CoreDef>(defMap, id)) {
+    @None => False,
+    @Some(def) =>
+      isRuntimeValueDef(def)
+        && def.pureP
+        && def.totalP
+        && match (def.body) {
+          @Some(@LamGroup(_, @RecordValue(_, _), _)) => True,
+          _ => False
+        }
+  }
+
+mutual {
+  allStaticDictArgs: (M.Map(String, CoreDef), List(CoreTerm)) -> Bool
+  allStaticDictArgs <- (defMap, args) =>
+    match (args) {
+      @[] => True,
+      @[a, ...rest] =>
+        if isClosedStaticDictOrTypeArg(defMap, a) then
+          allStaticDictArgs(defMap, rest)
+        else
+          False
+    }
+
+  allStaticPureRecordEntries: (M.Map(String, CoreDef), List(RecordEntry)) ->
+    Bool
+  allStaticPureRecordEntries <- (defMap, entries) =>
+    match (entries) {
+      @[] => True,
+      @[e, ...rest] =>
+        let ok = match (e.value) {
+          @LamGroup(_, _, _) => !termHasAnyFreeVar(e.value),
+          @Literal(_, _) => True,
+          _ => isStaticPureDictArg(defMap, e.value)
+        } in
+        if ok then allStaticPureRecordEntries(defMap, rest) else False
+    }
+
+  isStaticPureDictArg: (M.Map(String, CoreDef), CoreTerm) -> Bool
+  isStaticPureDictArg <- (defMap, arg) =>
+    match (arg) {
+      @Global(_, _) => True,
+      @Projection(inner, _, _) => isStaticPureDictArg(defMap, inner),
+      @AppGroup(@Global(instId, _), instArgs, _) =>
+        isPureParamDictBuilder(defMap, instId)
+          && allStaticDictArgs(defMap, instArgs),
+      @RecordValue(entries, _) => allStaticPureRecordEntries(defMap, entries),
+      _ => False
+    }
+
+  isClosedStaticDictOrTypeArg: (M.Map(String, CoreDef), CoreTerm) -> Bool
+  isClosedStaticDictOrTypeArg <- (defMap, arg) =>
+    if termHasAnyFreeVar(arg) || coreTermHasMeta(arg) then
+      False
+    else if isSyntacticTypeOrProofTerm(arg) then
+      True
+    else if isStaticPureDictArg(defMap, arg) then
+      True
+    else
+      match (arg) {
+        @AppGroup(@Global(headId, _), subArgs, _) =>
+          match (M.lookup<String, CoreDef>(defMap, headId)) {
+            @Some(def) =>
+              (def.kind == DefInductive
+                || def.kind == DefTypeFamily
+                || def.kind == DefNominal
+                || isTypeSignature(def.signature))
+                && allStaticDictArgs(defMap, subArgs),
+            @None => False
+          },
+        _ => False
+      }
+}
+
+classifyArgSlot: (M.Map(String, CoreDef), Binder, Binder, CoreTerm) -> SpecSlot
+classifyArgSlot = (defMap, lamB, piB, arg) =>
+  if termHasAnyFreeVar(arg) || coreTermHasMeta(arg) then
+    SlotDynamic
+  else if isTypeOrErasedPair(lamB, piB) then
+    if termSize(arg) <= maxErasedStaticArgSize then
+      SlotStatic(arg)
+    else
+      SlotDynamic
+  else if isDictPair(lamB, piB) then
+    if termSize(arg) <= maxStaticArgSize
+      && isStaticPureDictArg(defMap, arg) then
+      SlotStatic(arg)
+    else
+      SlotDynamic
+  else
+    SlotDynamic
+
+classifyLayerSlotsLoop: (
+  M.Map(String, CoreDef),
+  List(Binder),
+  List(Binder),
+  List(CoreTerm),
+  Int,
+  Int,
+  List(SpecSlot)
+) -> { slots: List(SpecSlot), staticCnt: Int, dynCnt: Int }
+classifyLayerSlotsLoop <- (defMap, lamPs, piBs, args, sCnt, dCnt, revSlots) =>
+  match (lamPs) {
+    @[] => {
+      slots = reverse<SpecSlot>(revSlots),
+      staticCnt = sCnt,
+      dynCnt = dCnt
+    },
+    @[lb, ...restL] =>
+      match (piBs) {
+        @[] => {
+          slots = reverse<SpecSlot>(revSlots),
+          staticCnt = sCnt,
+          dynCnt = dCnt
+        },
+        @[pb, ...restP] =>
+          match (args) {
+            @[] => {
+              slots = reverse<SpecSlot>(revSlots),
+              staticCnt = sCnt,
+              dynCnt = dCnt
+            },
+            @[a, ...restA] =>
+              let slot = classifyArgSlot(defMap, lb, pb, a) in
+              let isStatic = match (slot) {
+                @SlotStatic(_) => True,
+                @SlotDynamic => False
+              } in
+              classifyLayerSlotsLoop(
+                defMap,
+                restL,
+                restP,
+                restA,
+                sCnt + (if isStatic then 1 else 0),
+                dCnt + (if isStatic then 0 else 1),
+                [slot, ...revSlots]
+              )
+          }
+      }
+  }
+
+serializeSlot: SpecSlot -> String
+serializeSlot = @SlotDynamic => "_" <| @SlotStatic(t) => "S(" + show(t) + ")"
+
+serializeLayerSlots: PeeledLayer -> String
+serializeLayerSlots = layer =>
+  Strings.join(mapList<SpecSlot, String>(layer.slots, serializeSlot), ",")
+
+buildCanonKey: (Bool, Int, List(PeeledLayer)) -> String
+buildCanonKey = (mergedIntoLam, layerCount, layers) =>
+  let mode = if mergedIntoLam then "M|" else "S|" in
+  let body = Strings.join(
+    mapList<PeeledLayer, String>(layers, serializeLayerSlots),
+    ";"
+  ) in
+  mode + show(layerCount) + "|" + body
+
+peelLayersLoop: (
+  M.Map(String, CoreDef),
+  CoreTerm,
+  CoreTerm,
+  List(AppGroupEntry),
+  List(PeeledLayer),
+  Int,
+  Int,
+  Int,
+  Maybe(PeelPlan)
+) -> Maybe(PeelPlan)
+peelLayersLoop <- (
+  defMap,
+  curBody,
+  curSig,
+  remGroups,
+  revLayers,
+  totalStatic,
+  totalDyn,
+  layerCount,
+  bestPlan
+) =>
+  match (remGroups) {
+    @[] => bestPlan,
+    @[grp, ...restGroups] =>
+      match (curBody) {
+        @LamGroup(lamPs, nextBody, lamSpan) =>
+          match (curSig) {
+            @PiGroup(piBs, nextSig, isTotal, resMult, piMult, piSpan) =>
+              let argLen = listLenInt<CoreTerm>(grp.args) in
+              if resMult == Erased
+                || listLenInt<Binder>(lamPs) != argLen
+                || listLenInt<Binder>(piBs) != argLen then
+                bestPlan
+              else
+                let cls = classifyLayerSlotsLoop(
+                  defMap,
+                  lamPs,
+                  piBs,
+                  grp.args,
+                  0,
+                  0,
+                  []
+                ) in
+                let layer: PeeledLayer = {
+                  lamBinders = lamPs,
+                  piBinders = piBs,
+                  slots = cls.slots,
+                  isTotal = isTotal,
+                  resultMult = resMult,
+                  piMult = piMult,
+                  lamSpan = lamSpan,
+                  piSpan = piSpan
+                } in
+                let nextRev = [layer, ...revLayers] in
+                let nextStatic = totalStatic + cls.staticCnt in
+                let nextDyn = totalDyn + cls.dynCnt in
+                let nextCount = layerCount + 1 in
+                let nextBodyIsLam = match (nextBody) {
+                  @LamGroup(_, _, _) => True,
+                  _ => False
+                } in
+                let nextBest: Maybe(PeelPlan) = if nextDyn == 0 then
+                  if nextBodyIsLam && nextStatic > 0 then
+                    let ordered = reverse<PeeledLayer>(nextRev) in
+                    Some({
+                      layers = ordered,
+                      bodyTail = nextBody,
+                      sigTail = nextSig,
+                      mergedIntoLam = False,
+                      totalStatic = nextStatic,
+                      totalDyn = 0,
+                      layerCount = nextCount,
+                      canonKey = buildCanonKey(False, nextCount, ordered)
+                    })
+                  else if nextCount >= 2 then
+                    let ordered = reverse<PeeledLayer>(nextRev) in
+                    Some({
+                      layers = ordered,
+                      bodyTail = nextBody,
+                      sigTail = nextSig,
+                      mergedIntoLam = True,
+                      totalStatic = nextStatic,
+                      totalDyn = 0,
+                      layerCount = nextCount,
+                      canonKey = buildCanonKey(True, nextCount, ordered)
+                    })
+                  else
+                    bestPlan
+                else if nextStatic > 0 || nextCount >= 2 then
+                  let ordered = reverse<PeeledLayer>(nextRev) in
+                  Some({
+                    layers = ordered,
+                    bodyTail = nextBody,
+                    sigTail = nextSig,
+                    mergedIntoLam = True,
+                    totalStatic = nextStatic,
+                    totalDyn = nextDyn,
+                    layerCount = nextCount,
+                    canonKey = buildCanonKey(True, nextCount, ordered)
+                  })
+                else
+                  bestPlan in
+                let shouldContinue = match (restGroups) {
+                  @[] => False,
+                  @[nextGrp, ...afterNext] =>
+                    if nextDyn > 0 then
+                      True
+                    else if !nextBodyIsLam then
+                      False
+                    else
+                      match (nextBody) {
+                        @LamGroup(nLamPs, nNextBody, _) =>
+                          match (nextSig) {
+                            @PiGroup(nPiBs, _, _, nResMult, _, _) =>
+                              let nArgLen = listLenInt<CoreTerm>(
+                                nextGrp.args
+                              ) in
+                              if nResMult == Erased
+                                || listLenInt<Binder>(nLamPs) != nArgLen
+                                || listLenInt<Binder>(nPiBs) != nArgLen then
+                                False
+                              else
+                                let nCls = classifyLayerSlotsLoop(
+                                  defMap,
+                                  nLamPs,
+                                  nPiBs,
+                                  nextGrp.args,
+                                  0,
+                                  0,
+                                  []
+                                ) in
+                                if nCls.staticCnt > 0 then
+                                  True
+                                else
+                                  match (nNextBody) {
+                                    @LamGroup(_, _, _) =>
+                                      match (afterNext) {
+                                        @[] => False,
+                                        _ => True
+                                      },
+                                    _ => False
+                                  },
+                            _ => False
+                          },
+                        _ => False
+                      }
+                } in
+                if shouldContinue then
+                  peelLayersLoop(
+                    defMap,
+                    nextBody,
+                    nextSig,
+                    restGroups,
+                    nextRev,
+                    nextStatic,
+                    nextDyn,
+                    nextCount,
+                    nextBest
+                  )
+                else
+                  nextBest,
+            _ => bestPlan
+          },
+        _ => bestPlan
+      }
+  }
+
+buildPeelPlan: (M.Map(String, CoreDef), CoreDef, List(AppGroupEntry)) ->
+  Maybe(PeelPlan)
+buildPeelPlan = (defMap, def, callGroups) =>
+  match (def.body) {
+    @None => None,
+    @Some(body0) =>
+      peelLayersLoop(
+        defMap,
+        body0,
+        def.signature,
+        callGroups,
+        [],
+        0,
+        0,
+        0,
+        None
+      )
+  }
+
+substClosedVar: (List(SpecSubstEntry), Int, Int, Int, Int, Maybe(Span)) ->
+  CoreTerm
+substClosedVar = (stack, inDepth, outDepth, relIdx, extraDepth, span) =>
+  if relIdx < inDepth then
+    match (listGetInt<SpecSubstEntry>(stack, relIdx)) {
+      @Some(@KeepAtLevel(lvl)) => Var(outDepth - 1 - lvl + extraDepth, span),
+      @Some(@ReplaceClosed(closedTerm)) => closedTerm,
+      @None => Var(relIdx + extraDepth, span)
+    }
+  else
+    Var(relIdx - inDepth + outDepth + extraDepth, span)
+
+substClosedTerm: (List(SpecSubstEntry), Int, Int, CoreTerm) -> CoreTerm
+substClosedTerm = (stack, inDepth, outDepth, term) =>
+  if inDepth == 0 then
+    term
+  else
+    coreWalk(
+      term,
+      (index, span, extraDepth) =>
+        if index < extraDepth then
+          Var(index, span)
+        else
+          substClosedVar(
+            stack,
+            inDepth,
+            outDepth,
+            index - extraDepth,
+            extraDepth,
+            span
+          ),
+      0,
+      None
+    )
+
+substClosedRole: (List(SpecSubstEntry), Int, Int, BinderRole) -> BinderRole
+substClosedRole = (stack, inDepth, outDepth, role) =>
+  if inDepth == 0 then
+    role
+  else
+    match (role) {
+      @NoneRole => NoneRole,
+      @Proof => Proof,
+      @Dictionary(ifaceId, args) =>
+        Dictionary(
+          ifaceId,
+          mapList<CoreTerm, CoreTerm>(
+            args,
+            a => substClosedTerm(stack, inDepth, outDepth, a)
+          )
+        )
+    }
+
+substClosedBinder: (List(SpecSubstEntry), Int, Int, Binder) -> Binder
+substClosedBinder = (stack, inDepth, outDepth, b) =>
+  if inDepth == 0 then
+    b
+  else
+    {
+      ...b,
+      type = substClosedTerm(stack, inDepth, outDepth, b.type),
+      role = substClosedRole(stack, inDepth, outDepth, b.role)
+    }
+
+SubstLayersAcc = {
+  stack: List(SpecSubstEntry),
+  inDepth: Int,
+  outDepth: Int,
+  revLamBinders: List(Binder),
+  revPiBinders: List(Binder)
+}
+
+processSlotListLoop: (
+  List(Binder),
+  List(Binder),
+  List(SpecSlot),
+  SubstLayersAcc
+) -> SubstLayersAcc
+processSlotListLoop <- (lamBs, piBs, slots, acc) =>
+  match (lamBs) {
+    @[] => acc,
+    @[lb, ...restL] =>
+      match (piBs) {
+        @[] => acc,
+        @[pb, ...restP] =>
+          match (slots) {
+            @[] => acc,
+            @[slot, ...restS] =>
+              match (slot) {
+                @SlotStatic(closedArg) =>
+                  let nextAcc: SubstLayersAcc = {
+                    ...acc,
+                    stack = [ReplaceClosed(closedArg), ...acc.stack],
+                    inDepth = acc.inDepth + 1
+                  } in
+                  processSlotListLoop(restL, restP, restS, nextAcc),
+                @SlotDynamic =>
+                  let lb1 = substClosedBinder(
+                    acc.stack,
+                    acc.inDepth,
+                    acc.outDepth,
+                    lb
+                  ) in
+                  let pb1 = substClosedBinder(
+                    acc.stack,
+                    acc.inDepth,
+                    acc.outDepth,
+                    pb
+                  ) in
+                  let nextAcc: SubstLayersAcc = {
+                    stack = [KeepAtLevel(acc.outDepth), ...acc.stack],
+                    inDepth = acc.inDepth + 1,
+                    outDepth = acc.outDepth + 1,
+                    revLamBinders = [lb1, ...acc.revLamBinders],
+                    revPiBinders = [pb1, ...acc.revPiBinders]
+                  } in
+                  processSlotListLoop(restL, restP, restS, nextAcc)
+              }
+          }
+      }
+  }
+
+processLayersLoop: (List(PeeledLayer), SubstLayersAcc) -> SubstLayersAcc
+processLayersLoop <- (layers, acc) =>
+  match (layers) {
+    @[] => acc,
+    @[layer, ...rest] =>
+      let acc1 = processSlotListLoop(
+        layer.lamBinders,
+        layer.piBinders,
+        layer.slots,
+        acc
+      ) in
+      processLayersLoop(rest, acc1)
+  }
+
+combineLayerMetaLoop: (List(PeeledLayer), Bool, Multiplicity, Maybe(Span)) -> {
+  isTotal: Bool,
+  resultMult: Multiplicity,
+  lastLamSpan: Maybe(Span)
+}
+combineLayerMetaLoop <- (layers, accTotal, accResMult, accSpan) =>
+  match (layers) {
+    @[] => {
+      isTotal = accTotal,
+      resultMult = accResMult,
+      lastLamSpan = accSpan
+    },
+    @[layer, ...rest] =>
+      combineLayerMetaLoop(
+        rest,
+        accTotal && layer.isTotal,
+        layer.resultMult,
+        layer.lamSpan
+      )
+  }
+
+instantiatePlan: PeelPlan -> { sig: CoreTerm, body: CoreTerm }
+instantiatePlan = plan =>
+  let initAcc: SubstLayersAcc = {
+    stack = [],
+    inDepth = 0,
+    outDepth = 0,
+    revLamBinders = [],
+    revPiBinders = []
+  } in
+  let finalAcc = processLayersLoop(plan.layers, initAcc) in
+  let newBodyTail = substClosedTerm(
+    finalAcc.stack,
+    finalAcc.inDepth,
+    finalAcc.outDepth,
+    plan.bodyTail
+  ) in
+  let newSigTail = substClosedTerm(
+    finalAcc.stack,
+    finalAcc.inDepth,
+    finalAcc.outDepth,
+    plan.sigTail
+  ) in
+  if !plan.mergedIntoLam then
+    { sig = newSigTail, body = newBodyTail }
+  else
+    let newLamBinders = reverse<Binder>(finalAcc.revLamBinders) in
+    let newPiBinders = reverse<Binder>(finalAcc.revPiBinders) in
+    let firstMeta: {
+      piMult: Multiplicity,
+      piSpan: Maybe(Span)
+    } = match (plan.layers) {
+      @[first, ..._] => { piMult = first.piMult, piSpan = first.piSpan },
+      @[] => { piMult = Default, piSpan = None }
+    } in
+    let meta = combineLayerMetaLoop(plan.layers, True, Default, None) in
+    {
+      sig = PiGroup(
+        newPiBinders,
+        newSigTail,
+        meta.isTotal,
+        meta.resultMult,
+        firstMeta.piMult,
+        firstMeta.piSpan
+      ),
+      body = LamGroup(newLamBinders, newBodyTail, meta.lastLamSpan)
+    }
+
+enqueueWork: (SpecState, WorkItem) -> SpecState
+enqueueWork = (st, item) => { ...st, pendingTail = [item, ...st.pendingTail] }
+
+enqueueOrigIfNeeded: (SpecState, String) -> SpecState
+enqueueOrigIfNeeded = (st, id) =>
+  if SetMod.member<String>(st.visitedOrig, id) then
+    st
+  else
+    match (M.lookup<String, CoreDef>(st.defMap, id)) {
+      @None => st,
+      @Some(def) =>
+        if isRuntimeValueDef(def) then
+          let st1 = {
+            ...st,
+            visitedOrig = SetMod.insert<String>(st.visitedOrig, id)
+          } in
+          enqueueWork(st1, WorkOrig(id))
+        else
+          st
+    }
+
+popWork: SpecState -> Maybe({ item: WorkItem, st: SpecState })
+popWork = st =>
+  match (st.pendingHead) {
+    @[h, ...t] => Some({ item = h, st = { ...st, pendingHead = t } }),
+    @[] =>
+      match (reverse<WorkItem>(st.pendingTail)) {
+        @[] => None,
+        @[h, ...t] =>
+          Some({ item = h, st = { ...st, pendingHead = t, pendingTail = [] } })
+      }
+  }
+
+findFreshSpecIdLoop: (SpecState, String, Int) -> { id: String, count: Int }
+findFreshSpecIdLoop <- (st, origFnId, k) =>
+  let candidate = origFnId + "$mono$" + show(k) in
+  if M.member<String, CoreDef>(st.defMap, candidate)
+    || globalEnvMember(st.globalEnv, candidate)
+    || SetMod.member<String>(st.usedSpecIds, candidate) then
+    findFreshSpecIdLoop(st, origFnId, k + 1)
+  else
+    { id = candidate, count = k }
+
+lookupOrRegisterSpec: (SpecState, String, PeelPlan, Int) -> {
+  specIdOpt: Maybe(String),
+  st: SpecState
+}
+lookupOrRegisterSpec = (st, origFnId, plan, curDepth) =>
+  let fullKey = origFnId + "#" + plan.canonKey in
+  match (M.lookup<String, String>(st.memo, fullKey)) {
+    @Some(existingId) => { specIdOpt = Some(existingId), st = st },
+    @None =>
+      let keyLen = natToInt(Strings.length(plan.canonKey)) in
+      let curCount = match (M.lookup<String, Int>(st.cloneCounts, origFnId)) {
+        @Some(c) => c,
+        @None => 0
+      } in
+      if curDepth >= maxSpecDepth
+        || st.totalClones >= maxTotalClones
+        || keyLen > maxKeyChars
+        || curCount >= maxClonesPerFn then
+        { specIdOpt = None, st = st }
+      else
+        let fresh = findFreshSpecIdLoop(st, origFnId, curCount + 1) in
+        let specId = fresh.id in
+        let st1: SpecState = {
+          ...st,
+          memo = M.insert<String, String>(st.memo, fullKey, specId),
+          usedSpecIds = SetMod.insert<String>(st.usedSpecIds, specId),
+          cloneCounts = M.insert<String, Int>(
+            st.cloneCounts,
+            origFnId,
+            curCount + 1
+          ),
+          totalClones = st.totalClones + 1
+        } in
+        let st2 = enqueueWork(
+          st1,
+          WorkSpec(origFnId, specId, plan, curDepth + 1)
+        ) in
+        { specIdOpt = Some(specId), st = st2 }
+  }
+
+flattenAppSpineLoop: (CoreTerm, List(AppGroupEntry)) -> {
+  head: CoreTerm,
+  groups: List(AppGroupEntry)
+}
+flattenAppSpineLoop <- (term, acc) =>
+  match (term) {
+    @AppGroup(fnTerm, args, span) =>
+      flattenAppSpineLoop(fnTerm, [{ args = args, span = span }, ...acc]),
+    _ => { head = term, groups = acc }
+  }
+
+rebuildAppSpine: (CoreTerm, List(AppGroupEntry)) -> CoreTerm
+rebuildAppSpine <- (head, groups) =>
+  match (groups) {
+    @[] => head,
+    @[grp, ...rest] => rebuildAppSpine(AppGroup(head, grp.args, grp.span), rest)
+  }
+
+dropGroupsInt: (List(AppGroupEntry), Int) -> List(AppGroupEntry)
+dropGroupsInt <- (groups, n) =>
+  if n <= 0 then
+    groups
+  else
+    match (groups) {
+      @[] => [],
+      @[_, ...rest] => dropGroupsInt(rest, n - 1)
+    }
+
+sigAfterPeeledGroups: (CoreTerm, Int) -> Maybe(CoreTerm)
+sigAfterPeeledGroups <- (sig, n) =>
+  if n <= 0 then
+    Some(sig)
+  else
+    match (sig) {
+      @PiGroup(_, res, _, _, _, _) => sigAfterPeeledGroups(res, n - 1),
+      _ => None
+    }
+
+RewriteOut = { term: CoreTerm, st: SpecState }
+
+RewriteListOut = { terms: List(CoreTerm), st: SpecState }
+
+mutual {
+  rewriteArgListPlain: (List(CoreTerm), Int, SpecState) -> RewriteListOut
+  rewriteArgListPlain <- (args, depth, st) =>
+    match (args) {
+      @[] => { terms = [], st = st },
+      @[a, ...rest] =>
+        let r1 = if isSyntacticTypeOrProofTerm(a) then
+          { term = a, st = st }
+        else
+          rewriteTerm(a, depth, st) in
+        let r2 = rewriteArgListPlain(rest, depth, r1.st) in
+        { terms = [r1.term, ...r2.terms], st = r2.st }
+    }
+
+  rewriteArgListWithBinders: (List(CoreTerm), List(Binder), Int, SpecState) ->
+    RewriteListOut
+  rewriteArgListWithBinders <- (args, binders, depth, st) =>
+    match (args) {
+      @[] => { terms = [], st = st },
+      @[a, ...restA] =>
+        match (binders) {
+          @[] => rewriteArgListPlain(args, depth, st),
+          @[b, ...restB] =>
+            let r1 = if isErasedOrTypeBinder(b)
+              || isSyntacticTypeOrProofTerm(a) then
+              { term = a, st = st }
+            else
+              rewriteTerm(a, depth, st) in
+            let r2 = rewriteArgListWithBinders(restA, restB, depth, r1.st) in
+            { terms = [r1.term, ...r2.terms], st = r2.st }
+        }
+    }
+
+  rewriteGroupsWithSig: (
+    List(AppGroupEntry),
+    Maybe(CoreTerm),
+    Int,
+    SpecState
+  ) -> { groups: List(AppGroupEntry), st: SpecState }
+  rewriteGroupsWithSig <- (groups, sigOpt, depth, st) =>
+    match (groups) {
+      @[] => { groups = [], st = st },
+      @[grp, ...rest] =>
+        let stepRes: {
+          args: List(CoreTerm),
+          nextSigOpt: Maybe(CoreTerm),
+          st: SpecState
+        } = match (sigOpt) {
+          @Some(@PiGroup(piBs, nextSig, _, _, _, _)) =>
+            if listLenInt<Binder>(piBs) == listLenInt<CoreTerm>(grp.args) then
+              let r = rewriteArgListWithBinders(grp.args, piBs, depth, st) in
+              { args = r.terms, nextSigOpt = Some(nextSig), st = r.st }
+            else
+              let r = rewriteArgListPlain(grp.args, depth, st) in
+              { args = r.terms, nextSigOpt = None, st = r.st },
+          _ =>
+            let r = rewriteArgListPlain(grp.args, depth, st) in
+            { args = r.terms, nextSigOpt = None, st = r.st }
+        } in
+        let tailRes = rewriteGroupsWithSig(
+          rest,
+          stepRes.nextSigOpt,
+          depth,
+          stepRes.st
+        ) in
+        {
+          groups = [{ ...grp, args = stepRes.args }, ...tailRes.groups],
+          st = tailRes.st
+        }
+    }
+
+  collectDynArgsForLayer: (
+    List(CoreTerm),
+    List(Binder),
+    List(SpecSlot),
+    Int,
+    SpecState,
+    List(CoreTerm)
+  ) -> { revDynArgs: List(CoreTerm), st: SpecState }
+  collectDynArgsForLayer <- (args, piBs, slots, depth, st, revAcc) =>
+    match (args) {
+      @[] => { revDynArgs = revAcc, st = st },
+      @[a, ...restA] =>
+        match (slots) {
+          @[] => { revDynArgs = revAcc, st = st },
+          @[slot, ...restS] =>
+            let pbOpt: Maybe(Binder) = match (piBs) {
+              @[pb, ..._] => Some(pb),
+              @[] => None
+            } in
+            let restP: List(Binder) = match (piBs) {
+              @[_, ...rp] => rp,
+              @[] => []
+            } in
+            match (slot) {
+              @SlotStatic(_) =>
+                collectDynArgsForLayer(restA, restP, restS, depth, st, revAcc),
+              @SlotDynamic =>
+                let skipRewrite = match (pbOpt) {
+                  @Some(pb) =>
+                    isErasedOrTypeBinder(pb) || isSyntacticTypeOrProofTerm(a),
+                  @None => isSyntacticTypeOrProofTerm(a)
+                } in
+                let r1 = if skipRewrite then
+                  { term = a, st = st }
+                else
+                  rewriteTerm(a, depth, st) in
+                collectDynArgsForLayer(
+                  restA,
+                  restP,
+                  restS,
+                  depth,
+                  r1.st,
+                  [r1.term, ...revAcc]
+                )
+            }
+        }
+    }
+
+  collectFlatDynArgsLoop: (
+    List(PeeledLayer),
+    List(AppGroupEntry),
+    Int,
+    SpecState,
+    List(CoreTerm)
+  ) -> { dynArgs: List(CoreTerm), st: SpecState }
+  collectFlatDynArgsLoop <- (layers, groups, depth, st, revAcc) =>
+    match (layers) {
+      @[] => { dynArgs = reverse<CoreTerm>(revAcc), st = st },
+      @[layer, ...restL] =>
+        match (groups) {
+          @[] => { dynArgs = reverse<CoreTerm>(revAcc), st = st },
+          @[grp, ...restG] =>
+            let r = collectDynArgsForLayer(
+              grp.args,
+              layer.piBinders,
+              layer.slots,
+              depth,
+              st,
+              revAcc
+            ) in
+            collectFlatDynArgsLoop(restL, restG, depth, r.st, r.revDynArgs)
+        }
+    }
+
+  rewriteRecordEntries: (List(RecordEntry), Int, SpecState) -> {
+    entries: List(RecordEntry),
+    st: SpecState
+  }
+  rewriteRecordEntries <- (entries, depth, st) =>
+    match (entries) {
+      @[] => { entries = [], st = st },
+      @[e, ...rest] =>
+        let r1 = if isSyntacticTypeOrProofTerm(e.value) then
+          { term = e.value, st = st }
+        else
+          rewriteTerm(e.value, depth, st) in
+        let r2 = rewriteRecordEntries(rest, depth, r1.st) in
+        { entries = [{ ...e, value = r1.term }, ...r2.entries], st = r2.st }
+    }
+
+  rewriteBranches: (List(CaseAlternative), Int, SpecState) -> {
+    branches: List(CaseAlternative),
+    st: SpecState
+  }
+  rewriteBranches <- (branches, depth, st) =>
+    match (branches) {
+      @[] => { branches = [], st = st },
+      @[alt, ...rest] =>
+        let bRes: { body: Maybe(CoreTerm), st: SpecState } = match (alt.body) {
+          @None => { body = None, st = st },
+          @Some(bTerm) =>
+            let r = rewriteTerm(bTerm, depth, st) in
+            { body = Some(r.term), st = r.st }
+        } in
+        let r2 = rewriteBranches(rest, depth, bRes.st) in
+        {
+          branches = [{ ...alt, body = bRes.body }, ...r2.branches],
+          st = r2.st
+        }
+    }
+
+  rewriteRecEntries: (List(RecEntry), Int, SpecState) -> {
+    entries: List(RecEntry),
+    st: SpecState
+  }
+  rewriteRecEntries <- (entries, depth, st) =>
+    match (entries) {
+      @[] => { entries = [], st = st },
+      @[e, ...rest] =>
+        let r1 = rewriteTerm(e.body, depth, st) in
+        let r2 = rewriteRecEntries(rest, depth, r1.st) in
+        { entries = [{ ...e, body = r1.term }, ...r2.entries], st = r2.st }
+    }
+
+  rewriteAppTerm: (CoreTerm, Int, SpecState) -> RewriteOut
+  rewriteAppTerm <- (term, depth, st) =>
+    let spine = flattenAppSpineLoop(term, []) in
+    match (spine.head) {
+      @Global(fnId, fnSpan) =>
+        let isEntry = match (st.entryIdOpt) {
+          @Some(eid) => eid == fnId,
+          @None => False
+        } in
+        match (M.lookup<String, CoreDef>(st.defMap, fnId)) {
+          @Some(def) =>
+            if def.kind == DefInductive
+              || def.kind == DefTypeFamily
+              || def.kind == DefNominal
+              || isTypeSignature(def.signature) then
+              { term = term, st = st }
+            else
+              let specAttempt: Maybe(
+                RewriteOut
+              ) = if !isEntry && isSpecializableTargetDef(def) then
+                match (buildPeelPlan(st.defMap, def, spine.groups)) {
+                  @None => None,
+                  @Some(plan) =>
+                    let reg = lookupOrRegisterSpec(st, fnId, plan, depth) in
+                    match (reg.specIdOpt) {
+                      @None => None,
+                      @Some(specId) =>
+                        let remGroups = dropGroupsInt(
+                          spine.groups,
+                          plan.layerCount
+                        ) in
+                        let remSigOpt = sigAfterPeeledGroups(
+                          def.signature,
+                          plan.layerCount
+                        ) in
+                        let dynRes: {
+                          dynArgs: List(CoreTerm),
+                          st: SpecState
+                        } = if !plan.mergedIntoLam then
+                          { dynArgs = [], st = reg.st }
+                        else
+                          collectFlatDynArgsLoop(
+                            plan.layers,
+                            spine.groups,
+                            depth,
+                            reg.st,
+                            []
+                          ) in
+                        let remRes = rewriteGroupsWithSig(
+                          remGroups,
+                          remSigOpt,
+                          depth,
+                          dynRes.st
+                        ) in
+                        let baseSpan = match (spine.groups) {
+                          @[firstGrp, ..._] => firstGrp.span,
+                          @[] => fnSpan
+                        } in
+                        let baseCall = if !plan.mergedIntoLam then
+                          Global(specId, fnSpan)
+                        else
+                          AppGroup(
+                            Global(specId, fnSpan),
+                            dynRes.dynArgs,
+                            baseSpan
+                          ) in
+                        Some({
+                          term = rebuildAppSpine(baseCall, remRes.groups),
+                          st = remRes.st
+                        })
+                    }
+                }
+              else
+                None in
+              match (specAttempt) {
+                @Some(out) => out,
+                @None =>
+                  let st1 = enqueueOrigIfNeeded(st, fnId) in
+                  let gRes = rewriteGroupsWithSig(
+                    spine.groups,
+                    Some(def.signature),
+                    depth,
+                    st1
+                  ) in
+                  {
+                    term = rebuildAppSpine(spine.head, gRes.groups),
+                    st = gRes.st
+                  }
+              },
+          @None =>
+            let gRes = rewriteGroupsWithSig(spine.groups, None, depth, st) in
+            { term = rebuildAppSpine(spine.head, gRes.groups), st = gRes.st }
+        },
+      _ =>
+        let hRes = rewriteTerm(spine.head, depth, st) in
+        let gRes = rewriteGroupsWithSig(spine.groups, None, depth, hRes.st) in
+        { term = rebuildAppSpine(hRes.term, gRes.groups), st = gRes.st }
+    }
+
+  rewriteTerm: (CoreTerm, Int, SpecState) -> RewriteOut
+  rewriteTerm <- (term, depth, st) =>
+    match (term) {
+      @Var(_, _) | @Literal(_, _) | @Meta(_, _) => { term = term, st = st },
+      @Global(id, _) => { term = term, st = enqueueOrigIfNeeded(st, id) },
+      @Universe(
+        _,
+        _
+      ) | @PiGroup(
+        _,
+        _,
+        _,
+        _,
+        _,
+        _
+      ) | @RecordType(
+        _,
+        _
+      ) | @Choice(
+        _,
+        _,
+        _
+      ) | @Newtype(
+        _,
+        _,
+        _
+      ) | @CoreRefl(
+        _,
+        _,
+        _
+      ) | @Rewrite(
+        _,
+        _,
+        _,
+        _
+      ) | @CoreAcc(
+        _,
+        _,
+        _,
+        _
+      ) | @CoreAccIntro(_, _, _, _, _) | @MultiplicityType(_, _, _) => {
+        term = term,
+        st = st
+      },
+      @LamGroup(params, body, span) =>
+        let r = rewriteTerm(body, depth, st) in
+        { term = LamGroup(params, r.term, span), st = r.st },
+      @AppGroup(_, _, _) => rewriteAppTerm(term, depth, st),
+      @RecordValue(entries, span) =>
+        let r = rewriteRecordEntries(entries, depth, st) in
+        { term = RecordValue(r.entries, span), st = r.st },
+      @Projection(expr, key, span) =>
+        let r = rewriteTerm(expr, depth, st) in
+        { term = Projection(r.term, key, span), st = r.st },
+      @Let(binder, value, body, span) =>
+        let vRes = if isErasedOrTypeBinder(binder)
+          || isSyntacticTypeOrProofTerm(value) then
+          { term = value, st = st }
+        else
+          rewriteTerm(value, depth, st) in
+        let bRes = rewriteTerm(body, depth, vRes.st) in
+        { term = Let(binder, vRes.term, bRes.term, span), st = bRes.st },
+      @Constructor(owner, name, uid, payloads, span) =>
+        let pRes = rewriteArgListPlain(payloads, depth, st) in
+        {
+          term = Constructor(owner, name, uid, pRes.terms, span),
+          st = pRes.st
+        },
+      @Case(expr, scrTy, resTy, motive, branches, span) =>
+        let eRes = rewriteTerm(expr, depth, st) in
+        let bRes = rewriteBranches(branches, depth, eRes.st) in
+        {
+          term = Case(eRes.term, scrTy, resTy, motive, bRes.branches, span),
+          st = bRes.st
+        },
+      @RecGroup(entries, span) =>
+        let r = rewriteRecEntries(entries, depth, st) in
+        { term = RecGroup(r.entries, span), st = r.st },
+      @WfRec(ev, step, indices, span) =>
+        let sRes = rewriteTerm(step, depth, st) in
+        let iRes = rewriteArgListPlain(indices, depth, sRes.st) in
+        { term = WfRec(ev, sRes.term, iRes.terms, span), st = iRes.st },
+      @Coerce(inner, ty, span) =>
+        let r = rewriteTerm(inner, depth, st) in
+        { term = Coerce(r.term, ty, span), st = r.st }
+    }
+}
+
+runWorklistLoop: SpecState -> SpecState
+runWorklistLoop <- st =>
+  match (popWork(st)) {
+    @None => st,
+    @Some(popped) =>
+      let st0 = popped.st in
+      match (popped.item) {
+        @WorkOrig(id) =>
+          match (M.lookup<String, CoreDef>(st0.defMap, id)) {
+            @None => runWorklistLoop(st0),
+            @Some(def) =>
+              match (def.body) {
+                @None =>
+                  let st1 = {
+                    ...st0,
+                    rewrittenOrigs = M.insert<String, CoreDef>(
+                      st0.rewrittenOrigs,
+                      id,
+                      def
+                    )
+                  } in
+                  runWorklistLoop(st1),
+                @Some(body) =>
+                  let r = rewriteTerm(body, 0, st0) in
+                  let updatedDef: CoreDef = { ...def, body = Some(r.term) } in
+                  let st1 = {
+                    ...r.st,
+                    rewrittenOrigs = M.insert<String, CoreDef>(
+                      r.st.rewrittenOrigs,
+                      id,
+                      updatedDef
+                    )
+                  } in
+                  runWorklistLoop(st1)
+              }
+          },
+        @WorkSpec(origFnId, specId, plan, depth) =>
+          match (M.lookup<String, CoreDef>(st0.defMap, origFnId)) {
+            @None => runWorklistLoop(st0),
+            @Some(origDef) =>
+              let inst = instantiatePlan(plan) in
+              let devirtedBody = devirtTermWithIndex(
+                st0.globalEnv,
+                st0.globalIndex,
+                specId,
+                inst.body
+              ) in
+              let r = rewriteTerm(devirtedBody, depth, st0) in
+              let specDef: CoreDef = {
+                ...origDef,
+                id = specId,
+                signature = inst.sig,
+                body = Some(r.term),
+                mutualGroupId = None
+              } in
+              let st1: SpecState = {
+                ...r.st,
+                globalEnv = setGlobalDef(r.st.globalEnv, specDef),
+                specDefs = M.insert<String, CoreDef>(
+                  r.st.specDefs,
+                  specId,
+                  specDef
+                ),
+                specOrderRev = [specId, ...r.st.specOrderRev]
+              } in
+              runWorklistLoop(st1)
+          }
+      }
+  }
+
+buildDefMapLoop: (List(CoreDef), M.Map(String, CoreDef)) ->
+  M.Map(String, CoreDef)
+buildDefMapLoop <- (defs, acc) =>
+  match (defs) {
+    @[] => acc,
+    @[d, ...rest] =>
+      buildDefMapLoop(rest, M.insert<String, CoreDef>(acc, d.id, d))
+  }
+
+seedAllRuntimeLoop: (List(CoreDef), SpecState) -> SpecState
+seedAllRuntimeLoop <- (defs, st) =>
+  match (defs) {
+    @[] => st,
+    @[d, ...rest] =>
+      let st1 = if isRuntimeValueDef(d) then
+        enqueueOrigIfNeeded(st, d.id)
+      else
+        st in
+      seedAllRuntimeLoop(rest, st1)
+  }
+
+seedImpureInitsLoop: (List(CoreDef), SpecState) -> SpecState
+seedImpureInitsLoop <- (defs, st) =>
+  match (defs) {
+    @[] => st,
+    @[d, ...rest] =>
+      let st1 = if isImpureOrPartialInitializer(d) then
+        enqueueOrigIfNeeded(st, d.id)
+      else
+        st in
+      seedImpureInitsLoop(rest, st1)
+  }
+
+collectOrderedSpecDefsLoop: (
+  List(String),
+  M.Map(String, CoreDef),
+  List(CoreDef)
+) -> List(CoreDef)
+collectOrderedSpecDefsLoop <- (ids, specDefs, revAcc) =>
+  match (ids) {
+    @[] => reverse<CoreDef>(revAcc),
+    @[id, ...rest] =>
+      match (M.lookup<String, CoreDef>(specDefs, id)) {
+        @Some(def) =>
+          collectOrderedSpecDefsLoop(rest, specDefs, [def, ...revAcc]),
+        @None => collectOrderedSpecDefsLoop(rest, specDefs, revAcc)
+      }
+  }
+
+filterAndRemapDefsLoop: (
+  List(CoreDef),
+  M.Map(String, CoreDef),
+  Bool,
+  List(CoreDef)
+) -> List(CoreDef)
+filterAndRemapDefsLoop <- (defs, rewrittenOrigs, pruneDead, revAcc) =>
+  match (defs) {
+    @[] => reverse<CoreDef>(revAcc),
+    @[d, ...rest] =>
+      if !isRuntimeValueDef(d) then
+        filterAndRemapDefsLoop(rest, rewrittenOrigs, pruneDead, [d, ...revAcc])
+      else
+        match (M.lookup<String, CoreDef>(rewrittenOrigs, d.id)) {
+          @Some(updated) =>
+            filterAndRemapDefsLoop(
+              rest,
+              rewrittenOrigs,
+              pruneDead,
+              [updated, ...revAcc]
+            ),
+          @None =>
+            if pruneDead then
+              filterAndRemapDefsLoop(rest, rewrittenOrigs, pruneDead, revAcc)
+            else
+              filterAndRemapDefsLoop(
+                rest,
+                rewrittenOrigs,
+                pruneDead,
+                [d, ...revAcc]
+              )
+        }
+  }
+
+specializeProgram: (CheckedProgram, Maybe(String)) -> CheckedProgram
+specializeProgram = (checked, entryIdOpt) =>
+  let hasRt = match (checked.runtimeDefinitions) {
+    @[] => False,
+    _ => True
+  } in
+  let sourceDefs = if hasRt then
+    checked.runtimeDefinitions
+  else
+    checked.definitions in
+  let defMap0 = buildDefMapLoop(
+    checked.definitions,
+    M.empty<String, CoreDef>()
+  ) in
+  let defMap = if hasRt then
+    buildDefMapLoop(checked.runtimeDefinitions, defMap0)
+  else
+    defMap0 in
+  let initState: SpecState = {
+    defMap = defMap,
+    globalEnv = checked.globalEnv,
+    globalIndex = buildGlobalIndex(checked.globalEnv),
+    entryIdOpt = entryIdOpt,
+    memo = M.empty<String, String>(),
+    usedSpecIds = SetMod.empty<String>(),
+    cloneCounts = M.empty<String, Int>(),
+    totalClones = 0,
+    visitedOrig = SetMod.empty<String>(),
+    pendingHead = [],
+    pendingTail = [],
+    rewrittenOrigs = M.empty<String, CoreDef>(),
+    specDefs = M.empty<String, CoreDef>(),
+    specOrderRev = []
+  } in
+  let canPrune = match (entryIdOpt) {
+    @Some(eid) => M.member<String, CoreDef>(defMap, eid),
+    @None => False
+  } in
+  let seededState = if canPrune then
+    let st1 = match (entryIdOpt) {
+      @Some(eid) => enqueueOrigIfNeeded(initState, eid),
+      @None => initState
+    } in
+    seedImpureInitsLoop(sourceDefs, st1)
+  else
+    seedAllRuntimeLoop(sourceDefs, initState) in
+  let finalState = runWorklistLoop(seededState) in
+  let orderedSpecs = collectOrderedSpecDefsLoop(
+    reverse<String>(finalState.specOrderRev),
+    finalState.specDefs,
+    []
+  ) in
+  if hasRt then
+    let newRtOrigs = filterAndRemapDefsLoop(
+      checked.runtimeDefinitions,
+      finalState.rewrittenOrigs,
+      canPrune,
+      []
+    ) in
+    let newRt = appendList<CoreDef>(newRtOrigs, orderedSpecs) in
+    let newDefsOrigs = filterAndRemapDefsLoop(
+      checked.definitions,
+      finalState.rewrittenOrigs,
+      canPrune,
+      []
+    ) in
+    let newDefs = appendList<CoreDef>(newDefsOrigs, orderedSpecs) in
+    {
+      ...checked,
+      definitions = newDefs,
+      runtimeDefinitions = newRt,
+      globalEnv = finalState.globalEnv
+    }
+  else
+    let newDefsOrigs = filterAndRemapDefsLoop(
+      checked.definitions,
+      finalState.rewrittenOrigs,
+      canPrune,
+      []
+    ) in
+    let newDefs = appendList<CoreDef>(newDefsOrigs, orderedSpecs) in
+    { ...checked, definitions = newDefs, globalEnv = finalState.globalEnv }
+
+export { maxClonesPerFn, maxSpecDepth, specializeProgram }

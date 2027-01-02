@@ -71,6 +71,7 @@ import impl "core/ast"
   eraseProgram
 } = import("erase/erase")
 @{ devirtProgram } = import("mono/devirt")
+@{ specializeProgram } = import("mono/specialize")
 @{ entryTypeKind, buildErasedProgram } = import("erase/layout")
 @{ exportErasedProgramToString } = import("erase/export")
 @{ lowerProgram } = import("cir/lower")
@@ -1735,7 +1736,8 @@ eraseCheckedTarget = (_driverCtx, target, requireRunnable) =>
   else
     Ok(target.entryId)
     else! @Err(e) => Err(e) in
-  let optimizedChecked = devirtProgram(target.checked) in
+  let devirtedChecked = devirtProgram(target.checked) in
+  let optimizedChecked = specializeProgram(devirtedChecked, effectiveEntryId) in
   let @Ok(erasedCoreDefs) = eraseProgram(optimizedChecked, None)
     else! @Err(e) => Err(e) in
   Ok(
