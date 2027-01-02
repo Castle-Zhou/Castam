@@ -44,6 +44,12 @@ SlotTypeMap = Maps.Map(Int, CirType)
 
 PayloadTypeMap = Maps.Map(String, List(CirType))
 
+ReadViewCbObs = {
+  count: Int,
+  elemOpt: Maybe(CirType),
+  expectedExtraArgs: Maybe(Int)
+}
+
 ProgTables = {
   layoutTypes: Maps.Map(String, CirType),
   recordLayouts: Maps.Map(String, List(FieldLayout)),
@@ -51,10 +57,12 @@ ProgTables = {
   ctorByUniqueId: Maps.Map(String, CtorLayoutInfo),
   ffiRetTypes: Maps.Map(String, CirType),
   globalInitMap: Maps.Map(String, FnId),
+  fnArities: Maps.Map(FnId, Int),
   protectedParamFns: Sets.Set(FnId)
 }
 
 InterprocState = {
+  fnParamTypes: Maps.Map(FnId, List(CirType)),
   fnRetTypes: Maps.Map(FnId, Maybe(CirType)),
   fnRetSlotTypes: Maps.Map(FnId, SlotTypeMap)
 }
@@ -78,9 +86,10 @@ CallSiteObs = {
   escapedFns: Sets.Set(FnId),
   closureCounts: Maps.Map(FnId, Int),
   minEnvLens: Maps.Map(FnId, Int),
+  maxEnvLens: Maps.Map(FnId, Int),
   captureArgs: Maps.Map(FnId, Maps.Map(Int, CirType)),
   directCallArgs: Maps.Map(FnId, Maps.Map(Int, CirType)),
-  readViewCallbacks: Maps.Map(FnId, { count: Int, elemOpt: Maybe(CirType) }),
+  readViewCallbacks: Maps.Map(FnId, ReadViewCbObs),
   readViewNonLocalUse: Sets.Set(FnId)
 }
 
@@ -88,12 +97,10 @@ emptyCallSiteObs: CallSiteObs = {
   escapedFns = Sets.empty<FnId>(),
   closureCounts = Maps.empty<FnId, Int>(),
   minEnvLens = Maps.empty<FnId, Int>(),
+  maxEnvLens = Maps.empty<FnId, Int>(),
   captureArgs = Maps.empty<FnId, Maps.Map(Int, CirType)>(),
   directCallArgs = Maps.empty<FnId, Maps.Map(Int, CirType)>(),
-  readViewCallbacks = Maps.empty<
-    FnId,
-    { count: Int, elemOpt: Maybe(CirType) }
-  >(),
+  readViewCallbacks = Maps.empty<FnId, ReadViewCbObs>(),
   readViewNonLocalUse = Sets.empty<FnId>()
 }
 
@@ -120,13 +127,13 @@ mergeElemOpt = (a, b) =>
   }
 
 arrayElemOpt: Maybe(CirType) -> Maybe(CirType)
-arrayElemOpt = @Some(@TyArray(e)) => e <| _ => None
+arrayElemOpt = @Some(@TyArray(e)) => concreteElemOpt(e) <| _ => None
 
 mutArrayElemOpt: Maybe(CirType) -> Maybe(CirType)
-mutArrayElemOpt = @Some(@TyMutArray(e)) => e <| _ => None
+mutArrayElemOpt = @Some(@TyMutArray(e)) => concreteElemOpt(e) <| _ => None
 
 readSliceElemOpt: Maybe(CirType) -> Maybe(CirType)
-readSliceElemOpt = @Some(@TyReadSlice(e)) => e <| _ => None
+readSliceElemOpt = @Some(@TyReadSlice(e)) => concreteElemOpt(e) <| _ => None
 
 lubCirType: (CirType, CirType) -> CirType
 lubCirType <- (a, b) =>
@@ -237,6 +244,9 @@ scalarLayoutCirType = (kind, bits, signed) =>
   else
     TyUnknown
 
+normalizeElemCirType: CirType -> Maybe(CirType)
+normalizeElemCirType = @TyUnknown | @TyPoly => None <| ty => Some(ty)
+
 reprHintToCirType: (ReprHint, Maps.Map(String, CirType)) -> CirType
 reprHintToCirType <- (repr, layoutTypes) =>
   match (repr) {
@@ -262,13 +272,13 @@ reprHintToCirType <- (repr, layoutTypes) =>
     @ReprFin => TyFinPrim,
     @ReprArray(@None) => TyArray(None),
     @ReprArray(@Some(elem)) =>
-      TyArray(Some(reprHintToCirType(elem, layoutTypes))),
+      TyArray(normalizeElemCirType(reprHintToCirType(elem, layoutTypes))),
     @ReprMutArray(@None) => TyMutArray(None),
     @ReprMutArray(@Some(elem)) =>
-      TyMutArray(Some(reprHintToCirType(elem, layoutTypes))),
+      TyMutArray(normalizeElemCirType(reprHintToCirType(elem, layoutTypes))),
     @ReprReadSlice(@None) => TyReadSlice(None),
     @ReprReadSlice(@Some(elem)) =>
-      TyReadSlice(Some(reprHintToCirType(elem, layoutTypes))),
+      TyReadSlice(normalizeElemCirType(reprHintToCirType(elem, layoutTypes))),
     @ReprFn => TyFn,
     @ReprRecord => TyRecord(None),
     @ReprChoice => TyChoice(None),
@@ -402,6 +412,17 @@ buildGlobalInitInfo <- (globals, gMap, initFns) =>
       )
   }
 
+buildFnArities: (List(CirFn), Maps.Map(FnId, Int)) -> Maps.Map(FnId, Int)
+buildFnArities <- (fns, acc) =>
+  match (fns) {
+    @[] => acc,
+    @[f, ...rest] =>
+      buildFnArities(
+        rest,
+        Maps.insert(acc, f.id, natToInt(lengthList(f.params)))
+      )
+  }
+
 buildProgTables: CirProgram -> ProgTables
 buildProgTables = prog =>
   let lay = buildProgTablesLoop(
@@ -416,6 +437,7 @@ buildProgTables = prog =>
     @Err(_) => Maps.empty()
   } in
   let gi = buildGlobalInitInfo(prog.globals, Maps.empty(), Sets.empty()) in
+  let fnArities = buildFnArities(prog.fns, Maps.empty()) in
   let protected = match (prog.entry) {
     @Some(eid) => Sets.insert(gi.initFns, eid),
     @None => gi.initFns
@@ -427,6 +449,7 @@ buildProgTables = prog =>
     ctorByUniqueId = lay.ctorByUniqueId,
     ffiRetTypes = ffiRetTypes,
     globalInitMap = gi.gMap,
+    fnArities = fnArities,
     protectedParamFns = protected
   }
 
@@ -565,7 +588,7 @@ fixedOracleReturnType = id =>
   match (id) {
     "std:eqInt" | "std:ltInt" | "std:eqFloat" | "std:ltFloat" | "std:eqFloat32" | "std:ltFloat32" | "std:eqInt8" | "std:ltInt8" | "std:eqInt16" | "std:ltInt16" | "std:eqInt32" | "std:ltInt32" | "std:eqInt64" | "std:ltInt64" | "std:eqUInt8" | "std:ltUInt8" | "std:eqUInt16" | "std:ltUInt16" | "std:eqUInt32" | "std:ltUInt32" | "std:eqUInt64" | "std:ltUInt64" | "std:eqString" | "std:ltString" | "std:eqChar" | "std:ltChar" | "std:eqNat" | "std:lessNat" | "std:isOdd" | "std:charIsDigit" | "std:charIsAlpha" | "std:charIsSpace" | "std:stringStartsWith" | "std:stringEndsWith" | "std:stringContains" | "std:mask16Any" | "std:mask16All" | "std:mask4Any" | "std:mask4All" | "std:mask2Any" | "std:mask2All" =>
       Some(TyBool),
-    "std:addInt" | "std:mulInt" | "std:negInt" | "std:divInt" | "std:modInt" | "std:int8ToInt" | "std:int16ToInt" | "std:int32ToInt" | "std:int64ToInt" | "std:uint8ToInt" | "std:uint16ToInt" | "std:uint32ToInt" | "std:uint64ToInt" | "std:floatFloor" | "std:floatCeil" | "std:floatRound" | "std:floatToBits" | "std:stringLength" | "std:charToInt" | "std:natToInt" | "std:finToInt" =>
+    "std:addInt" | "std:mulInt" | "std:negInt" | "std:divInt" | "std:modInt" | "std:int8ToInt" | "std:int16ToInt" | "std:int32ToInt" | "std:int64ToInt" | "std:uint8ToInt" | "std:uint16ToInt" | "std:uint32ToInt" | "std:uint64ToInt" | "std:floatFloor" | "std:floatCeil" | "std:floatRound" | "std:floatToBits" | "std:charToInt" | "std:natToInt" | "std:finToInt" =>
       Some(TyInt),
     "std:addFloat" | "std:mulFloat" | "std:negFloat" | "std:divFloat" | "std:floatFromInt" | "std:float32ToFloat" | "std:bitsToFloat" | "std:vec2f64LaneAt" | "std:vec2f64ReduceAdd" =>
       Some(TyScalar(SFloat64)),
@@ -589,10 +612,10 @@ fixedOracleReturnType = id =>
       Some(TyScalar(SUInt64)),
     "std:showInt" | "std:showFloat" | "std:showFloat32" | "std:showInt8" | "std:showInt16" | "std:showInt32" | "std:showInt64" | "std:showUInt8" | "std:showUInt16" | "std:showUInt32" | "std:showUInt64" | "std:showChar" | "std:concatString" | "std:formatFloatFixed" | "std:stringFromChars" | "std:stringSubstring" | "std:stringJoin" | "std:stringTrim" | "std:stringToUpper" | "std:stringToLower" =>
       Some(TyString),
-    "std:charToUpper" | "std:charToLower" | "std:charFromInt" => Some(TyChar),
+    "std:charToUpper" | "std:charToLower" => Some(TyChar),
     "std:prefetchArray" | "std:mutArrayDispose" | "std:prefetchRead" =>
       Some(TyUnit),
-    "std:intMeasure" | "std:plus" | "std:mulNat" | "std:natSub" | "std:half" | "std:pred" =>
+    "std:stringLength" | "std:intMeasure" | "std:plus" | "std:mulNat" | "std:natSub" | "std:half" =>
       Some(TyNatPrim),
     "std:vec16u8Splat" | "std:vec16u8FromArray" | "std:vec16u8WithLane" | "std:vec16u8BitAnd" | "std:vec16u8BitOr" | "std:vec16u8BitXor" | "std:vec16u8Select" =>
       Some(TySimd(Simd16u8)),
@@ -620,9 +643,14 @@ maybePayloadRes = innerTy => {
   closure = None
 }
 
-inferOracleCall: (InterprocState, FnLocalEnv, String, List(CirAtom)) ->
-  ExprInferRes
-inferOracleCall = (ip, env, oracleId, args) =>
+inferOracleCall: (
+  ProgTables,
+  InterprocState,
+  FnLocalEnv,
+  String,
+  List(CirAtom)
+) -> ExprInferRes
+inferOracleCall = (tables, ip, env, oracleId, args) =>
   match (fixedOracleReturnType(oracleId)) {
     @Some(ty) => mkSimpleRes(Some(ty)),
     @None =>
@@ -687,13 +715,20 @@ inferOracleCall = (ip, env, oracleId, args) =>
             @Some(@AVar(fnVar)) =>
               match (Maps.lookup(env.closures, fnVar)) {
                 @Some(ci) =>
-                  match (Maps.lookup(ip.fnRetTypes, ci.fnId)) {
-                    @Some(@Some(rTy)) =>
-                      if isUnknownOrPoly(rTy) then
-                        Maps.empty<Int, CirType>()
+                  match (Maps.lookup(tables.fnArities, ci.fnId)) {
+                    @Some(arity) =>
+                      if ci.envLen + 1 == arity then
+                        match (Maps.lookup(ip.fnRetTypes, ci.fnId)) {
+                          @Some(@Some(rTy)) =>
+                            if isUnknownOrPoly(rTy) then
+                              Maps.empty<Int, CirType>()
+                            else
+                              Maps.insert(Maps.empty<Int, CirType>(), 0, rTy),
+                          _ => Maps.empty<Int, CirType>()
+                        }
                       else
-                        Maps.insert(Maps.empty<Int, CirType>(), 0, rTy),
-                    _ => Maps.empty<Int, CirType>()
+                        Maps.empty<Int, CirType>(),
+                    @None => Maps.empty<Int, CirType>()
                   },
                 @None => Maps.empty<Int, CirType>()
               },
@@ -738,10 +773,11 @@ inferOracleCall = (ip, env, oracleId, args) =>
           maybePayloadRes(TyFinPrim),
         "std:intParse" => maybePayloadRes(TyInt),
         "std:floatParse" => maybePayloadRes(TyScalar(SFloat64)),
-        "std:stringCharAt" => maybePayloadRes(TyChar),
+        "std:stringCharAt" | "std:charFromInt" => maybePayloadRes(TyChar),
+        "std:pred" => maybePayloadRes(TyNatPrim),
         "std:seedNext" => {
           ty = Some(TyRecord(None)),
-          slots = Some(Maps.insert(Maps.empty(), 0, TyScalar(SUInt64))),
+          slots = Some(Maps.insert(Maps.empty<Int, CirType>(), 0, TyInt)),
           payloads = None,
           closure = None
         },
@@ -847,26 +883,38 @@ inferExpr = (tables, ip, env, expr) =>
         payloads = None,
         closure = None
       },
-    @ECallIndirect(callee, _) =>
-      let retRes = match (callee) {
+    @ECallIndirect(callee, args) =>
+      let argCount = natToInt(lengthList(args)) in
+      match (callee) {
         @AVar(cid) =>
           match (Maps.lookup(env.closures, cid)) {
             @Some(ci) =>
-              match (Maps.lookup(ip.fnRetTypes, ci.fnId)) {
-                @Some(optTy) => {
-                  ty = optTy,
-                  slots = Maps.lookup(ip.fnRetSlotTypes, ci.fnId),
-                  payloads = None,
-                  closure = None
-                },
+              match (Maps.lookup(tables.fnArities, ci.fnId)) {
+                @Some(arity) =>
+                  let supplied = ci.envLen + argCount in
+                  if supplied == arity then
+                    let retTy = match (Maps.lookup(ip.fnRetTypes, ci.fnId)) {
+                      @Some(optTy) => optTy,
+                      @None => Some(TyUnknown)
+                    } in
+                    {
+                      ty = retTy,
+                      slots = Maps.lookup(ip.fnRetSlotTypes, ci.fnId),
+                      payloads = None,
+                      closure = None
+                    }
+                  else if supplied < arity then
+                    mkSimpleRes(Some(TyFn))
+                  else
+                    mkSimpleRes(Some(TyUnknown)),
                 @None => mkSimpleRes(Some(TyUnknown))
               },
             @None => mkSimpleRes(Some(TyUnknown))
           },
         @ALit(_) => mkSimpleRes(Some(TyUnknown))
-      } in
-      retRes,
-    @EOracleCall(oracleId, args) => inferOracleCall(ip, env, oracleId, args),
+      },
+    @EOracleCall(oracleId, args) =>
+      inferOracleCall(tables, ip, env, oracleId, args),
     @EForeignCall(ffiId, _) =>
       let ty = match (Maps.lookup(tables.ffiRetTypes, ffiId)) {
         @Some(t) => t,
@@ -1180,43 +1228,94 @@ mutual {
         { ...acc, jumpObs = Maps.insert(acc.jumpObs, jpId, nextMap) },
       @BReturn(atom) =>
         let rTy = inferAtom(env.varTypes, atom) in
-        let rSlots = match (atom) {
-          @AVar(vid) => Maps.lookup(env.recSlots, vid),
-          @ALit(_) => None
+        let rSlots: SlotTypeMap = match (atom) {
+          @AVar(vid) =>
+            match (Maps.lookup(env.recSlots, vid)) {
+              @Some(sm) => sm,
+              @None => Maps.empty<Int, CirType>()
+            },
+          @ALit(_) => Maps.empty<Int, CirType>()
         } in
         {
           jumpObs = acc.jumpObs,
           retObs = lubOptType(acc.retObs, rTy),
-          retSlots = mergeOptSlotMaps(acc.retSlots, rSlots)
+          retSlots = mergeOptSlotMaps(acc.retSlots, Some(rSlots))
         },
       @BTailCallDirect(fnId, _) =>
-        let rTy = match (Maps.lookup(ip.fnRetTypes, fnId)) {
+        let retEntry = Maps.lookup(ip.fnRetTypes, fnId) in
+        let rTy = match (retEntry) {
           @Some(optTy) => optTy,
           @None => Some(TyUnknown)
         } in
-        let rSlots = Maps.lookup(ip.fnRetSlotTypes, fnId) in
-        {
-          jumpObs = acc.jumpObs,
-          retObs = lubOptType(acc.retObs, rTy),
-          retSlots = mergeOptSlotMaps(acc.retSlots, rSlots)
-        },
-      @BTailCallIndirect(callee, _) =>
-        let rTy = match (callee) {
-          @AVar(cid) =>
-            match (Maps.lookup(env.closures, cid)) {
-              @Some(ci) =>
-                match (Maps.lookup(ip.fnRetTypes, ci.fnId)) {
-                  @Some(optTy) => optTy,
-                  @None => Some(TyUnknown)
-                },
-              @None => Some(TyUnknown)
-            },
-          @ALit(_) => Some(TyUnknown)
+        let rSlotsOpt: Maybe(SlotTypeMap) = match (retEntry) {
+          @Some(@None) => None,
+          _ =>
+            match (Maps.lookup(ip.fnRetSlotTypes, fnId)) {
+              @Some(sm) => Some(sm),
+              @None => Some(Maps.empty<Int, CirType>())
+            }
         } in
         {
           jumpObs = acc.jumpObs,
           retObs = lubOptType(acc.retObs, rTy),
-          retSlots = None
+          retSlots = mergeOptSlotMaps(acc.retSlots, rSlotsOpt)
+        },
+      @BTailCallIndirect(callee, args) =>
+        let argCount = natToInt(lengthList(args)) in
+        let res: {
+          ty: Maybe(CirType),
+          slots: Maybe(SlotTypeMap)
+        } = match (callee) {
+          @AVar(cid) =>
+            match (Maps.lookup(env.closures, cid)) {
+              @Some(ci) =>
+                match (Maps.lookup(tables.fnArities, ci.fnId)) {
+                  @Some(arity) =>
+                    let supplied = ci.envLen + argCount in
+                    if supplied == arity then
+                      let retEntry = Maps.lookup(ip.fnRetTypes, ci.fnId) in
+                      let rTy = match (retEntry) {
+                        @Some(optTy) => optTy,
+                        @None => Some(TyUnknown)
+                      } in
+                      let rSlotsOpt: Maybe(SlotTypeMap) = match (retEntry) {
+                        @Some(@None) => None,
+                        _ =>
+                          match (Maps.lookup(ip.fnRetSlotTypes, ci.fnId)) {
+                            @Some(sm) => Some(sm),
+                            @None => Some(Maps.empty<Int, CirType>())
+                          }
+                      } in
+                      { ty = rTy, slots = rSlotsOpt }
+                    else if supplied < arity then
+                      {
+                        ty = Some(TyFn),
+                        slots = Some(Maps.empty<Int, CirType>())
+                      }
+                    else
+                      {
+                        ty = Some(TyUnknown),
+                        slots = Some(Maps.empty<Int, CirType>())
+                      },
+                  @None => {
+                    ty = Some(TyUnknown),
+                    slots = Some(Maps.empty<Int, CirType>())
+                  }
+                },
+              @None => {
+                ty = Some(TyUnknown),
+                slots = Some(Maps.empty<Int, CirType>())
+              }
+            },
+          @ALit(_) => {
+            ty = Some(TyUnknown),
+            slots = Some(Maps.empty<Int, CirType>())
+          }
+        } in
+        {
+          jumpObs = acc.jumpObs,
+          retObs = lubOptType(acc.retObs, res.ty),
+          retSlots = mergeOptSlotMaps(acc.retSlots, res.slots)
         }
     }
 }
@@ -1365,13 +1464,15 @@ recordArgTypesMap <- (varTypes, args, idx, acc) =>
       recordArgTypesMap(varTypes, rest, idx + 1, nextAcc)
   }
 
-mergeReadViewCallback: (
-  Maybe({ count: Int, elemOpt: Maybe(CirType) }),
-  Maybe(CirType)
-) -> { count: Int, elemOpt: Maybe(CirType) }
-mergeReadViewCallback = (prevOpt, elemOpt) =>
+mergeReadViewCallback: (Maybe(ReadViewCbObs), Maybe(CirType), Int) ->
+  ReadViewCbObs
+mergeReadViewCallback = (prevOpt, elemOpt, extraArgs) =>
   match (prevOpt) {
-    @None => { count = 1, elemOpt = elemOpt },
+    @None => {
+      count = 1,
+      elemOpt = elemOpt,
+      expectedExtraArgs = Some(extraArgs)
+    },
     @Some(prev) =>
       let mergedElem = match (prev.elemOpt, elemOpt) {
         (@Some(e1), @Some(e2)) =>
@@ -1379,7 +1480,15 @@ mergeReadViewCallback = (prevOpt, elemOpt) =>
           if isUnknownOrPoly(e) then None else Some(e),
         _ => None
       } in
-      { count = prev.count + 1, elemOpt = mergedElem }
+      let mergedExtra = match (prev.expectedExtraArgs) {
+        @Some(ex) => if ex == extraArgs then Some(ex) else None,
+        @None => None
+      } in
+      {
+        count = prev.count + 1,
+        elemOpt = mergedElem,
+        expectedExtraArgs = mergedExtra
+      }
   }
 
 markAtomsUsedOutsideReadView: (
@@ -1412,6 +1521,10 @@ observeExprCallSites = (env, expr, obs) =>
         @Some(m) => if envLen < m then envLen else m,
         @None => envLen
       } in
+      let nextMax = match (Maps.lookup(obs.maxEnvLens, fnId)) {
+        @Some(m) => if envLen > m then envLen else m,
+        @None => envLen
+      } in
       let prevCap: SlotTypeMap = match (Maps.lookup(obs.captureArgs, fnId)) {
         @Some(m) => m,
         @None => Maps.empty<Int, CirType>()
@@ -1427,6 +1540,7 @@ observeExprCallSites = (env, expr, obs) =>
         escapedFns = Sets.insert(obs.escapedFns, fnId),
         closureCounts = Maps.insert(obs.closureCounts, fnId, prevCnt + 1),
         minEnvLens = Maps.insert(obs.minEnvLens, fnId, nextMin),
+        maxEnvLens = Maps.insert(obs.maxEnvLens, fnId, nextMax),
         captureArgs = Maps.insert(obs.captureArgs, fnId, nextCap),
         readViewNonLocalUse = nonLocal
       },
@@ -1451,6 +1565,10 @@ observeExprCallSites = (env, expr, obs) =>
     @EOracleCall(oracleId, args) =>
       if oracleId == "std:mutArrayWithReadView"
         || oracleId == "std:mutArrayWithReadViewIO" then
+        let extraArgs = if oracleId == "std:mutArrayWithReadView" then
+          1
+        else
+          2 in
         let elemOpt = mutArrayElemOpt(atomTypeAt(env.varTypes, args, 0)) in
         match (atomAt(args, 1)) {
           @Some(@AVar(fnVar)) =>
@@ -1461,7 +1579,8 @@ observeExprCallSites = (env, expr, obs) =>
                   ci.fnId,
                   mergeReadViewCallback(
                     Maps.lookup(obs.readViewCallbacks, ci.fnId),
-                    elemOpt
+                    elemOpt,
+                    extraArgs
                   )
                 ) in
                 { ...obs, readViewCallbacks = nextRv },
@@ -1683,68 +1802,135 @@ solveFnJoinPoints: (
   FnLocalEnv,
   CirBlock,
   JumpObsMap,
+  JumpObsMap,
   Int
 ) -> { jpTys: JumpObsMap, retObs: Maybe(CirType), retSlots: Maybe(SlotTypeMap) }
-solveFnJoinPoints <- (tables, ip, rootEnv, body, jpTys, itersLeft) =>
+solveFnJoinPoints <- (tables, ip, rootEnv, body, initJp, jpTys, itersLeft) =>
   let emptyOut: AnalyzeOut = {
     jumpObs = Maps.empty(),
     retObs = None,
     retSlots = None
   } in
   let out = analyzeBlock(tables, ip, jpTys, rootEnv, body, emptyOut) in
-  if itersLeft <= 1 then
-    { jpTys = jpTys, retObs = out.retObs, retSlots = out.retSlots }
-  else
-    let upd = updateAllJpMapsBlock(
+  let upd = updateAllJpMapsBlock(
+    body,
+    jpTys,
+    out.jumpObs,
+    Maps.empty(),
+    False
+  ) in
+  if !upd.changed then
+    { jpTys = upd.jpTys, retObs = out.retObs, retSlots = out.retSlots }
+  else if itersLeft <= 1 then
+    let fallbackOut = analyzeBlock(
+      tables,
+      ip,
+      initJp,
+      rootEnv,
       body,
-      jpTys,
-      out.jumpObs,
-      Maps.empty(),
-      False
+      emptyOut
     ) in
-    if !upd.changed then
-      { jpTys = upd.jpTys, retObs = out.retObs, retSlots = out.retSlots }
-    else
-      solveFnJoinPoints(tables, ip, rootEnv, body, upd.jpTys, itersLeft - 1)
+    {
+      jpTys = initJp,
+      retObs = fallbackOut.retObs,
+      retSlots = fallbackOut.retSlots
+    }
+  else
+    solveFnJoinPoints(
+      tables,
+      ip,
+      rootEnv,
+      body,
+      initJp,
+      upd.jpTys,
+      itersLeft - 1
+    )
 
-propagateFn: (ProgTables, InterprocState, CirFn, CallSiteObs) -> {
-  fn: CirFn,
+applyParamTypesLoop: (List(CirParam), List(CirType), List(CirParam)) ->
+  List(CirParam)
+applyParamTypesLoop <- (params, tys, revAcc) =>
+  match (params) {
+    @[] => reverse(revAcc),
+    @[p, ...restP] =>
+      match (tys) {
+        @[t, ...restT] =>
+          applyParamTypesLoop(restP, restT, [{ ...p, ty = t }, ...revAcc]),
+        @[] => applyParamTypesLoop(restP, [], [p, ...revAcc])
+      }
+  }
+
+effectiveFnParams: (InterprocState, CirFn) -> List(CirParam)
+effectiveFnParams = (ip, origFn) =>
+  match (Maps.lookup(ip.fnParamTypes, origFn.id)) {
+    @Some(tys) => applyParamTypesLoop(origFn.params, tys, []),
+    @None => origFn.params
+  }
+
+analyzeFnInterproc: (ProgTables, InterprocState, CirFn, CallSiteObs) -> {
   retOpt: Maybe(CirType),
   retSlots: Maybe(SlotTypeMap),
   obs: CallSiteObs
 }
-propagateFn = (tables, ip, fn, obs) =>
+analyzeFnInterproc = (tables, ip, origFn, obs) =>
+  let effParams = effectiveFnParams(ip, origFn) in
   let emptyEnv: FnLocalEnv = {
     varTypes = Maps.empty(),
     recSlots = Maps.empty(),
     ctorPayloads = Maps.empty(),
     closures = Maps.empty()
   } in
-  let rootEnv = bindParamsToEnv(emptyEnv, fn.params) in
-  let initJp = initJpTypesBlock(fn.body, Maps.empty()) in
+  let rootEnv = bindParamsToEnv(emptyEnv, effParams) in
+  let initJp = initJpTypesBlock(origFn.body, Maps.empty()) in
   let solved = solveFnJoinPoints(
     tables,
     ip,
     rootEnv,
-    fn.body,
+    origFn.body,
+    initJp,
     initJp,
     maxFnPropIters
   ) in
-  let rw = rewriteBlock(tables, ip, solved.jpTys, rootEnv, fn.body, obs) in
+  let rw = rewriteBlock(tables, ip, solved.jpTys, rootEnv, origFn.body, obs) in
   let retOpt = match (solved.retObs) {
-    @Some(t) => Some(preferMoreSpecific(fn.retType, t)),
-    @None => if isUnknownOrPoly(fn.retType) then None else Some(fn.retType)
+    @Some(t) => Some(preferMoreSpecific(origFn.retType, t)),
+    @None =>
+      if isUnknownOrPoly(origFn.retType) then None else Some(origFn.retType)
   } in
-  let finalRet = match (retOpt) {
-    @Some(t) => t,
-    @None => fn.retType
+  { retOpt = retOpt, retSlots = solved.retSlots, obs = rw.obs }
+
+rewriteFnFinal: (ProgTables, InterprocState, CirFn) -> CirFn
+rewriteFnFinal = (tables, ip, origFn) =>
+  let effParams = effectiveFnParams(ip, origFn) in
+  let emptyEnv: FnLocalEnv = {
+    varTypes = Maps.empty(),
+    recSlots = Maps.empty(),
+    ctorPayloads = Maps.empty(),
+    closures = Maps.empty()
   } in
-  {
-    fn = { ...fn, retType = finalRet, body = rw.block },
-    retOpt = retOpt,
-    retSlots = solved.retSlots,
-    obs = rw.obs
-  }
+  let rootEnv = bindParamsToEnv(emptyEnv, effParams) in
+  let initJp = initJpTypesBlock(origFn.body, Maps.empty()) in
+  let solved = solveFnJoinPoints(
+    tables,
+    ip,
+    rootEnv,
+    origFn.body,
+    initJp,
+    initJp,
+    maxFnPropIters
+  ) in
+  let rw = rewriteBlock(
+    tables,
+    ip,
+    solved.jpTys,
+    rootEnv,
+    origFn.body,
+    emptyCallSiteObs
+  ) in
+  let finalRet = match (Maps.lookup(ip.fnRetTypes, origFn.id)) {
+    @Some(@Some(t)) => preferMoreSpecific(origFn.retType, t),
+    _ => origFn.retType
+  } in
+  { ...origFn, params = effParams, retType = finalRet, body = rw.block }
 
 slotEntriesMatch: (List(Pair(Int, CirType)), SlotTypeMap) -> Bool
 slotEntriesMatch <- (entries, m2) =>
@@ -1771,34 +1957,33 @@ eqSlotTypeMap = (a, b) =>
     _ => False
   }
 
-refineParamsByMap: (
+eqCirTypeList: (List(CirType), List(CirType)) -> Bool
+eqCirTypeList <- (xs, ys) =>
+  match (xs, ys) {
+    (@[], @[]) => True,
+    (@[x, ...rx], @[y, ...ry]) => eqCirType(x, y) && eqCirTypeList(rx, ry),
+    _ => False
+  }
+
+computeRefinedParamTypes: (
   List(CirParam),
   Int,
   Int,
   Maps.Map(Int, CirType),
-  List(CirParam),
-  Bool
-) -> { params: List(CirParam), changed: Bool }
-refineParamsByMap <- (params, idx, limit, argMap, revAcc, changed) =>
-  match (params) {
-    @[] => { params = reverse(revAcc), changed = changed },
+  List(CirType)
+) -> List(CirType)
+computeRefinedParamTypes <- (origParams, idx, limit, argMap, revAcc) =>
+  match (origParams) {
+    @[] => reverse(revAcc),
     @[p, ...rest] =>
-      if idx >= limit then
-        refineParamsByMap(rest, idx + 1, limit, argMap, [p, ...revAcc], changed)
+      let ty = if idx >= limit then
+        p.ty
       else
-        let nextTy = match (Maps.lookup(argMap, idx)) {
+        match (Maps.lookup(argMap, idx)) {
           @Some(t) => preferMoreSpecific(p.ty, t),
           @None => p.ty
         } in
-        let didChange = changed || !eqCirType(p.ty, nextTy) in
-        refineParamsByMap(
-          rest,
-          idx + 1,
-          limit,
-          argMap,
-          [{ ...p, ty = nextTy }, ...revAcc],
-          didChange
-        )
+      computeRefinedParamTypes(rest, idx + 1, limit, argMap, [ty, ...revAcc])
   }
 
 mergeArgMaps: (Maps.Map(Int, CirType), Maps.Map(Int, CirType)) ->
@@ -1815,197 +2000,221 @@ mergeArgMaps = (a, b) =>
       }
   )
 
-refineFnParamsFromObs: (ProgTables, CallSiteObs, CirFn) -> {
-  fn: CirFn,
-  changed: Bool
-}
-refineFnParamsFromObs = (tables, obs, fn) =>
-  if Sets.member(tables.protectedParamFns, fn.id) then
-    { fn = fn, changed = False }
-  else if !Sets.member(obs.escapedFns, fn.id) then
-    match (Maps.lookup(obs.directCallArgs, fn.id)) {
-      @None => { fn = fn, changed = False },
+inferFnParamTypesFromObs: (ProgTables, CallSiteObs, CirFn) -> List(CirType)
+inferFnParamTypesFromObs = (tables, obs, origFn) =>
+  let origParamTys = map(origFn.params, p => p.ty) in
+  if Sets.member(tables.protectedParamFns, origFn.id) then
+    origParamTys
+  else if !Sets.member(obs.escapedFns, origFn.id) then
+    match (Maps.lookup(obs.directCallArgs, origFn.id)) {
+      @None => origParamTys,
       @Some(argMap) =>
-        let r = refineParamsByMap(
-          fn.params,
+        computeRefinedParamTypes(
+          origFn.params,
           0,
-          natToInt(lengthList(fn.params)),
+          natToInt(lengthList(origFn.params)),
           argMap,
-          [],
-          False
-        ) in
-        { fn = { ...fn, params = r.params }, changed = r.changed }
+          []
+        )
     }
   else
-    let envLimit = match (Maps.lookup(obs.minEnvLens, fn.id)) {
+    let minEnv = match (Maps.lookup(obs.minEnvLens, origFn.id)) {
       @Some(n) => n,
       @None => 0
     } in
-    let capMap: SlotTypeMap = match (Maps.lookup(obs.captureArgs, fn.id)) {
+    let maxEnv = match (Maps.lookup(obs.maxEnvLens, origFn.id)) {
+      @Some(n) => n,
+      @None => 0
+    } in
+    let capMap: SlotTypeMap = match (Maps.lookup(obs.captureArgs, origFn.id)) {
       @Some(m) => m,
       @None => Maps.empty<Int, CirType>()
     } in
-    let merged = match (Maps.lookup(obs.directCallArgs, fn.id)) {
+    let merged = match (Maps.lookup(obs.directCallArgs, origFn.id)) {
       @Some(dm) => mergeArgMaps(capMap, dm),
       @None => capMap
     } in
+    let paramCount = natToInt(lengthList(origFn.params)) in
     let withRv: { argMap: SlotTypeMap, limit: Int } = match (
-      Maps.lookup(obs.readViewCallbacks, fn.id)
+      Maps.lookup(obs.readViewCallbacks, origFn.id)
     ) {
       @Some(rv) =>
-        let clCnt = match (Maps.lookup(obs.closureCounts, fn.id)) {
+        let clCnt = match (Maps.lookup(obs.closureCounts, origFn.id)) {
           @Some(c) => c,
           @None => 0
         } in
-        let hasDirect = Maps.member(obs.directCallArgs, fn.id) in
+        let hasDirect = Maps.member(obs.directCallArgs, origFn.id) in
+        let arityMatches = match (rv.expectedExtraArgs) {
+          @Some(extra) => minEnv == maxEnv && minEnv + extra == paramCount,
+          @None => False
+        } in
         if !hasDirect
           && clCnt == rv.count
-          && !Sets.member(obs.readViewNonLocalUse, fn.id) then
+          && arityMatches
+          && !Sets.member(obs.readViewNonLocalUse, origFn.id) then
           {
-            argMap = Maps.insert(merged, envLimit, TyReadSlice(rv.elemOpt)),
-            limit = envLimit + 1
+            argMap = Maps.insert(merged, minEnv, TyReadSlice(rv.elemOpt)),
+            limit = minEnv + 1
           }
         else
-          { argMap = merged, limit = envLimit },
-      @None => { argMap = merged, limit = envLimit }
+          { argMap = merged, limit = minEnv },
+      @None => { argMap = merged, limit = minEnv }
     } in
-    let r = refineParamsByMap(
-      fn.params,
-      0,
-      withRv.limit,
-      withRv.argMap,
-      [],
-      False
-    ) in
-    { fn = { ...fn, params = r.params }, changed = r.changed }
+    computeRefinedParamTypes(origFn.params, 0, withRv.limit, withRv.argMap, [])
 
-initInterprocState: (List(CirFn), Maps.Map(FnId, Maybe(CirType))) ->
-  InterprocState
-initInterprocState <- (fns, acc) =>
+initInterprocStateLoop: (
+  List(CirFn),
+  Maps.Map(FnId, List(CirType)),
+  Maps.Map(FnId, Maybe(CirType))
+) -> InterprocState
+initInterprocStateLoop <- (fns, pAcc, rAcc) =>
   match (fns) {
-    @[] => { fnRetTypes = acc, fnRetSlotTypes = Maps.empty() },
+    @[] => {
+      fnParamTypes = pAcc,
+      fnRetTypes = rAcc,
+      fnRetSlotTypes = Maps.empty()
+    },
     @[fn, ...rest] =>
       let initRet = if isUnknownOrPoly(fn.retType) then
         None
       else
         Some(fn.retType) in
-      initInterprocState(rest, Maps.insert(acc, fn.id, initRet))
+      initInterprocStateLoop(
+        rest,
+        Maps.insert(pAcc, fn.id, map(fn.params, p => p.ty)),
+        Maps.insert(rAcc, fn.id, initRet)
+      )
   }
 
-runFnsPass: (
+initInterprocState: List(CirFn) -> InterprocState
+initInterprocState = fns =>
+  initInterprocStateLoop(fns, Maps.empty(), Maps.empty())
+
+runAnalysisPass: (
   ProgTables,
   InterprocState,
   List(CirFn),
   Maps.Map(FnId, Maybe(CirType)),
   Maps.Map(FnId, SlotTypeMap),
   CallSiteObs,
-  List(CirFn),
   Bool
-) -> { fns: List(CirFn), ip: InterprocState, obs: CallSiteObs, changed: Bool }
-runFnsPass <- (tables, ip, fns, nextRets, nextSlots, obs, revFns, changed) =>
-  match (fns) {
+) -> {
+  nextRets: Maps.Map(FnId, Maybe(CirType)),
+  nextSlots: Maps.Map(FnId, SlotTypeMap),
+  obs: CallSiteObs,
+  changed: Bool
+}
+runAnalysisPass <- (tables, ip, origFns, nextRets, nextSlots, obs, changed) =>
+  match (origFns) {
     @[] => {
-      fns = reverse(revFns),
-      ip = { fnRetTypes = nextRets, fnRetSlotTypes = nextSlots },
+      nextRets = nextRets,
+      nextSlots = nextSlots,
       obs = obs,
       changed = changed
     },
-    @[fn, ...rest] =>
-      let res = propagateFn(tables, ip, fn, obs) in
-      let prevRet = match (Maps.lookup(ip.fnRetTypes, fn.id)) {
+    @[origFn, ...rest] =>
+      let res = analyzeFnInterproc(tables, ip, origFn, obs) in
+      let prevRet = match (Maps.lookup(ip.fnRetTypes, origFn.id)) {
         @Some(x) => x,
         @None => None
       } in
-      let prevSlots = Maps.lookup(ip.fnRetSlotTypes, fn.id) in
+      let prevSlots = Maps.lookup(ip.fnRetSlotTypes, origFn.id) in
       let didChange = changed
         || !eqMaybeCirType(prevRet, res.retOpt)
         || !eqSlotTypeMap(prevSlots, res.retSlots) in
-      let nextRets1 = Maps.insert(nextRets, fn.id, res.retOpt) in
+      let nextRets1 = Maps.insert(nextRets, origFn.id, res.retOpt) in
       let nextSlots1 = match (res.retSlots) {
-        @Some(sm) => Maps.insert(nextSlots, fn.id, sm),
+        @Some(sm) => Maps.insert(nextSlots, origFn.id, sm),
         @None => nextSlots
       } in
-      runFnsPass(
+      runAnalysisPass(
         tables,
         ip,
         rest,
         nextRets1,
         nextSlots1,
         res.obs,
-        [res.fn, ...revFns],
         didChange
       )
   }
 
-applyInterprocParamsLoop: (
+computeNextParamTypesLoop: (
   ProgTables,
+  InterprocState,
   CallSiteObs,
   List(CirFn),
-  List(CirFn),
+  Maps.Map(FnId, List(CirType)),
   Bool
-) -> { fns: List(CirFn), changed: Bool }
-applyInterprocParamsLoop <- (tables, obs, fns, revAcc, changed) =>
-  match (fns) {
-    @[] => { fns = reverse(revAcc), changed = changed },
-    @[fn, ...rest] =>
-      let r = refineFnParamsFromObs(tables, obs, fn) in
-      applyInterprocParamsLoop(
+) -> { paramTypes: Maps.Map(FnId, List(CirType)), changed: Bool }
+computeNextParamTypesLoop <- (tables, ip, obs, origFns, acc, changed) =>
+  match (origFns) {
+    @[] => { paramTypes = acc, changed = changed },
+    @[origFn, ...rest] =>
+      let nextTys = inferFnParamTypesFromObs(tables, obs, origFn) in
+      let prevTys = match (Maps.lookup(ip.fnParamTypes, origFn.id)) {
+        @Some(ts) => ts,
+        @None => map(origFn.params, p => p.ty)
+      } in
+      let didChange = changed || !eqCirTypeList(prevTys, nextTys) in
+      computeNextParamTypesLoop(
         tables,
+        ip,
         obs,
         rest,
-        [r.fn, ...revAcc],
-        changed || r.changed
+        Maps.insert(acc, origFn.id, nextTys),
+        didChange
       )
   }
 
-propagateProgramLoop: (ProgTables, InterprocState, List(CirFn), Int) ->
-  List(CirFn)
-propagateProgramLoop <- (tables, ip, fns, itersLeft) =>
-  let pass = runFnsPass(
+solveInterprocFixedPoint: (
+  ProgTables,
+  InterprocState,
+  InterprocState,
+  List(CirFn),
+  Int
+) -> InterprocState
+solveInterprocFixedPoint <- (tables, initIp, ip, origFns, itersLeft) =>
+  let pass = runAnalysisPass(
     tables,
     ip,
-    fns,
+    origFns,
     Maps.empty(),
     Maps.empty(),
     emptyCallSiteObs,
-    [],
     False
   ) in
-  let paramRef = applyInterprocParamsLoop(
+  let paramPass = computeNextParamTypesLoop(
     tables,
+    ip,
     pass.obs,
-    pass.fns,
-    [],
+    origFns,
+    Maps.empty(),
     False
   ) in
-  if itersLeft <= 1 || !pass.changed && !paramRef.changed then
-    if paramRef.changed then
-      let finalPass = runFnsPass(
-        tables,
-        pass.ip,
-        paramRef.fns,
-        Maps.empty(),
-        Maps.empty(),
-        emptyCallSiteObs,
-        [],
-        False
-      ) in
-      finalPass.fns
-    else
-      paramRef.fns
+  let nextIp: InterprocState = {
+    fnParamTypes = paramPass.paramTypes,
+    fnRetTypes = pass.nextRets,
+    fnRetSlotTypes = pass.nextSlots
+  } in
+  if !pass.changed && !paramPass.changed then
+    nextIp
+  else if itersLeft <= 1 then
+    initIp
   else
-    propagateProgramLoop(tables, pass.ip, paramRef.fns, itersLeft - 1)
+    solveInterprocFixedPoint(tables, initIp, nextIp, origFns, itersLeft - 1)
 
 propagateTypes: CirProgram -> CirProgram
 propagateTypes = prog =>
   let tables = buildProgTables(prog) in
-  let initIp = initInterprocState(prog.fns, Maps.empty()) in
-  let newFns = propagateProgramLoop(
+  let initIp = initInterprocState(prog.fns) in
+  let finalIp = solveInterprocFixedPoint(
     tables,
+    initIp,
     initIp,
     prog.fns,
     maxProgPropIters
   ) in
+  let newFns = map(prog.fns, fn => rewriteFnFinal(tables, finalIp, fn)) in
   { ...prog, fns = newFns }
 
 export { lubCirType, preferMoreSpecific, propagateTypes }

@@ -1035,6 +1035,526 @@ tests: List(Test) = [
               ])
           )
         ]
+      ),
+      suite(
+        "soundness regressions",
+        [
+          test(
+            "interprocedural fixed-point widens pass-1 guesses back to TyUnknown",
+            () =>
+              let strFn: CirFn = {
+                id = "m:strFn",
+                name = Some("strFn"),
+                params = [],
+                retType = TyUnknown,
+                body = BReturn(ALit(LitString("hi")))
+              } in
+              let srcFn: CirFn = {
+                id = "m:src",
+                name = Some("src"),
+                params = [mkParam(0, "flag", TyBool)],
+                retType = TyUnknown,
+                body = BCase(
+                  AVar(0),
+                  [
+                    {
+                      tag = StrTag("std:True"),
+                      ctorName = Some("True"),
+                      uniqueId = Some("std:True"),
+                      binders = [],
+                      body = BReturn(ALit(LitInt(1)))
+                    }
+                  ],
+                  Some(BTailCallDirect("m:strFn", []))
+                )
+              } in
+              let sinkFn: CirFn = {
+                id = "m:sink",
+                name = Some("sink"),
+                params = [mkParam(0, "x", TyUnknown)],
+                retType = TyUnknown,
+                body = BReturn(AVar(0))
+              } in
+              let callerFn: CirFn = {
+                id = "m:caller",
+                name = Some("caller"),
+                params = [mkParam(0, "flag", TyBool)],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(1, "v", TyUnknown),
+                  ECallDirect("m:src", [AVar(0)]),
+                  BLet(
+                    mkParam(2, "out", TyUnknown),
+                    ECallDirect("m:sink", [AVar(1)]),
+                    BReturn(AVar(2))
+                  )
+                )
+              } in
+              let prog = mkProg(
+                [],
+                [],
+                [callerFn, sinkFn, srcFn, strFn],
+                Some("m:caller")
+              ) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(fSrc) = findFn(out.fns, "m:src")
+                    else fail("missing m:src") in
+                  let @Some(fSink) = findFn(out.fns, "m:sink")
+                    else fail("missing m:sink") in
+                  let @Some(fCaller) = findFn(out.fns, "m:caller")
+                    else fail("missing m:caller") in
+                  expectAll([
+                    expectEq(show(fSrc.retType), show(TyUnknown)),
+                    expectVarTy(fSink, 0, TyUnknown),
+                    expectEq(show(fSink.retType), show(TyUnknown)),
+                    expectVarTy(fCaller, 1, TyUnknown),
+                    expectVarTy(fCaller, 2, TyUnknown),
+                    expectEq(show(fCaller.retType), show(TyUnknown))
+                  ])
+              )
+          ),
+          test(
+            "stdlib oracles stringLength, charFromInt, pred, and seedNext have exact types",
+            () =>
+              let fn: CirFn = {
+                id = "m:oracles",
+                name = Some("oracles"),
+                params = [
+                  mkParam(0, "s", TyString),
+                  mkParam(1, "n", TyNatPrim),
+                  mkParam(2, "seed", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(3, "slen", TyUnknown),
+                  EOracleCall("std:stringLength", [AVar(0)]),
+                  BLet(
+                    mkParam(4, "mch", TyUnknown),
+                    EOracleCall("std:charFromInt", [ALit(LitInt(65))]),
+                    BLet(
+                      mkParam(5, "mpred", TyUnknown),
+                      EOracleCall("std:pred", [AVar(1)]),
+                      BLet(
+                        mkParam(6, "snext", TyUnknown),
+                        EOracleCall("std:seedNext", [AVar(2)]),
+                        BLet(
+                          mkParam(7, "rnd", TyUnknown),
+                          EProj(AVar(6), 0, Some("result")),
+                          BCase(
+                            AVar(4),
+                            [
+                              {
+                                tag = IntTag(1),
+                                ctorName = Some("Some"),
+                                uniqueId = None,
+                                binders = [mkParam(8, "ch", TyUnknown)],
+                                body = BCase(
+                                  AVar(5),
+                                  [
+                                    {
+                                      tag = IntTag(1),
+                                      ctorName = Some("Some"),
+                                      uniqueId = None,
+                                      binders = [mkParam(9, "p", TyUnknown)],
+                                      body = BReturn(AVar(7))
+                                    }
+                                  ],
+                                  Some(BReturn(AVar(7)))
+                                )
+                              }
+                            ],
+                            Some(BReturn(AVar(7)))
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              let prog = mkProg([], [], [fn], Some("m:oracles")) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(f) = findFn(out.fns, "m:oracles")
+                    else fail("missing m:oracles") in
+                  expectAll([
+                    expectVarTy(f, 3, TyNatPrim),
+                    expectVarTy(f, 4, TyChoice(Some("std:Maybe"))),
+                    expectVarTy(f, 5, TyChoice(Some("std:Maybe"))),
+                    expectVarTy(f, 7, TyInt),
+                    expectVarTy(f, 8, TyChar),
+                    expectVarTy(f, 9, TyNatPrim),
+                    expectEq(show(f.retType), show(TyInt))
+                  ])
+              )
+          ),
+          test(
+            "ECallIndirect, BTailCallIndirect, and mutArrayWithReadView enforce closure arity",
+            () =>
+              let add3Fn: CirFn = {
+                id = "m:add3",
+                name = Some("add3"),
+                params = [
+                  mkParam(0, "a", TyInt),
+                  mkParam(1, "b", TyInt),
+                  mkParam(2, "c", TyInt)
+                ],
+                retType = TyInt,
+                body = BReturn(AVar(0))
+              } in
+              let partialTailFn: CirFn = {
+                id = "m:partialTail",
+                name = Some("partialTail"),
+                params = [mkParam(0, "a", TyInt), mkParam(1, "b", TyInt)],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(2, "clo", TyUnknown),
+                  EMakeClosure("m:add3", [AVar(0)]),
+                  BTailCallIndirect(AVar(2), [AVar(1)])
+                )
+              } in
+              let mainFn: CirFn = {
+                id = "m:arityMain",
+                name = Some("arityMain"),
+                params = [
+                  mkParam(0, "a", TyInt),
+                  mkParam(1, "b", TyInt),
+                  mkParam(2, "c", TyInt),
+                  mkParam(3, "marr", TyMutArray(Some(TyScalar(SUInt8))))
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(4, "clo", TyUnknown),
+                  EMakeClosure("m:add3", [AVar(0)]),
+                  BLet(
+                    mkParam(5, "under", TyUnknown),
+                    ECallIndirect(AVar(4), [AVar(1)]),
+                    BLet(
+                      mkParam(6, "exact", TyUnknown),
+                      ECallIndirect(AVar(4), [AVar(1), AVar(2)]),
+                      BLet(
+                        mkParam(7, "over", TyUnknown),
+                        ECallIndirect(AVar(4), [AVar(1), AVar(2), AVar(0)]),
+                        BLet(
+                          mkParam(8, "rvBad", TyUnknown),
+                          EOracleCall(
+                            "std:mutArrayWithReadView",
+                            [AVar(3), AVar(4)]
+                          ),
+                          BLet(
+                            mkParam(9, "rvBadSlot0", TyUnknown),
+                            EProj(AVar(8), 0, Some("result")),
+                            BReturn(AVar(6))
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              let prog = mkProg(
+                [],
+                [],
+                [add3Fn, partialTailFn, mainFn],
+                Some("m:arityMain")
+              ) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(fTail) = findFn(out.fns, "m:partialTail")
+                    else fail("missing m:partialTail") in
+                  let @Some(fMain) = findFn(out.fns, "m:arityMain")
+                    else fail("missing m:arityMain") in
+                  expectAll([
+                    expectEq(show(fTail.retType), show(TyFn)),
+                    expectVarTy(fMain, 5, TyFn),
+                    expectVarTy(fMain, 6, TyInt),
+                    expectVarTy(fMain, 7, TyUnknown),
+                    expectVarTy(fMain, 9, TyUnknown)
+                  ])
+              )
+          ),
+          test(
+            "retSlots merging treats opaque return branches as empty top rather than bottom",
+            () =>
+              let branchRecFn: CirFn = {
+                id = "m:branchRec",
+                name = Some("branchRec"),
+                params = [
+                  mkParam(0, "flag", TyBool),
+                  mkParam(1, "opaque", TyRecord(None))
+                ],
+                retType = TyUnknown,
+                body = BCase(
+                  AVar(0),
+                  [
+                    {
+                      tag = StrTag("std:True"),
+                      ctorName = Some("True"),
+                      uniqueId = Some("std:True"),
+                      binders = [],
+                      body = BLet(
+                        mkParam(2, "known", TyUnknown),
+                        EMakeRecord([ALit(LitInt(42))]),
+                        BReturn(AVar(2))
+                      )
+                    }
+                  ],
+                  Some(BReturn(AVar(1)))
+                )
+              } in
+              let callerFn: CirFn = {
+                id = "m:slotCaller",
+                name = Some("slotCaller"),
+                params = [
+                  mkParam(0, "flag", TyBool),
+                  mkParam(1, "opaque", TyRecord(None))
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(2, "rec", TyUnknown),
+                  ECallDirect("m:branchRec", [AVar(0), AVar(1)]),
+                  BLet(
+                    mkParam(3, "s0", TyUnknown),
+                    EProj(AVar(2), 0, None),
+                    BReturn(AVar(3))
+                  )
+                )
+              } in
+              let prog = mkProg(
+                [],
+                [],
+                [branchRecFn, callerFn],
+                Some("m:slotCaller")
+              ) in
+              expectValidAndCheck(
+                prog,
+                out =>
+                  let @Some(fCaller) = findFn(out.fns, "m:slotCaller")
+                    else fail("missing m:slotCaller") in
+                  expectAll([
+                    expectVarTy(fCaller, 3, TyUnknown),
+                    expectEq(show(fCaller.retType), show(TyUnknown))
+                  ])
+              )
+          ),
+          test(
+            "sequential Let-telescope unfolding, ReprPoly normalization, and readViewCallbacks guards",
+            () =>
+              let env0 = standardCoreEnv() in
+              let seqExportBody = Let(
+                makeBinder(
+                  Some("elem"),
+                  typeZero,
+                  Default,
+                  Explicit,
+                  NoneRole,
+                  None
+                ),
+                Global("std:UInt8", None),
+                Let(
+                  makeBinder(
+                    Some("marr"),
+                    typeZero,
+                    Default,
+                    Explicit,
+                    NoneRole,
+                    None
+                  ),
+                  AppGroup(
+                    Global("std:MutArray", None),
+                    [Global("std:Z", None), Var(0, None)],
+                    None
+                  ),
+                  RecordValue(
+                    [
+                      {
+                        name = "arrOfElem",
+                        value = AppGroup(
+                          Global("std:Array", None),
+                          [Global("std:Z", None), Var(1, None)],
+                          None
+                        ),
+                        span = None
+                      },
+                      { name = "mutBuf", value = Var(0, None), span = None }
+                    ],
+                    None
+                  ),
+                  None
+                ),
+                None
+              ) in
+              let env1 = setGlobalDef(
+                env0,
+                mkDef("m:seq:$export", typeZero, Some(seqExportBody))
+              ) in
+              let rArrElem = exportErasedTermReprInEnv(
+                env1,
+                Projection(Global("m:seq:$export", None), "arrOfElem", None)
+              ) in
+              let rMutBuf = exportErasedTermReprInEnv(
+                env1,
+                Projection(Global("m:seq:$export", None), "mutBuf", None)
+              ) in
+              let rPolyMut = exportErasedTermReprInEnv(
+                env1,
+                AppGroup(
+                  Global("std:MutArray", None),
+                  [Global("std:Z", None), Var(0, None)],
+                  None
+                )
+              ) in
+              let polySexp = "(:erased-program (:version 1) (:entry \"m:p\") (:entry-kind :zero) (:oracles nil) (:ffi nil) (:layouts nil) (:definitions ((:def \"m:p\" (:mult :default) (:sig-hint (:params (:param \"a\" :default (:array :poly)) (:param \"m\" :affine (:mut-array :unknown))) (:result (:read-slice :poly))) (:lam \"p\" (\"a\" \"m\") nil nil (:var 1))))))" in
+              let @Ok(polyEp) = decodeErasedSource(polySexp)
+                else! @Err(e) => fail("poly decode failed: " + e) in
+              let @Ok(polyCir) = lowerProgram(polyEp)
+                else! @Err(e) => fail("poly lower failed: " + show(e)) in
+              let @Some(pFn) = findFn(polyCir.fns, "m:p")
+                else fail("missing m:p") in
+              let badArityCb: CirFn = {
+                id = "m:badArityCb",
+                name = Some("badArityCb"),
+                params = [
+                  mkParam(0, "cap", TyUnknown),
+                  mkParam(1, "view", TyUnknown),
+                  mkParam(2, "extra", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BReturn(AVar(1))
+              } in
+              let mixedEnvCb: CirFn = {
+                id = "m:mixedEnvCb",
+                name = Some("mixedEnvCb"),
+                params = [
+                  mkParam(0, "c0", TyUnknown),
+                  mkParam(1, "c1", TyUnknown),
+                  mkParam(2, "view", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BReturn(AVar(2))
+              } in
+              let rvIoCb: CirFn = {
+                id = "m:rvIoCb",
+                name = Some("rvIoCb"),
+                params = [
+                  mkParam(0, "cap", TyUnknown),
+                  mkParam(1, "view", TyUnknown),
+                  mkParam(2, "io", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(3, "b", TyUnknown),
+                  EOracleCall("std:readSliceAt", [AVar(1), AVar(0)]),
+                  BReturn(AVar(3))
+                )
+              } in
+              let rvDriver: CirFn = {
+                id = "m:rvDriver",
+                name = Some("rvDriver"),
+                params = [
+                  mkParam(0, "marr", TyMutArray(Some(TyScalar(SUInt8)))),
+                  mkParam(1, "fi", TyFinPrim),
+                  mkParam(2, "io", TyUnknown)
+                ],
+                retType = TyUnknown,
+                body = BLet(
+                  mkParam(3, "cBad", TyUnknown),
+                  EMakeClosure("m:badArityCb", [AVar(1)]),
+                  BLet(
+                    mkParam(4, "rBad", TyUnknown),
+                    EOracleCall("std:mutArrayWithReadView", [AVar(0), AVar(3)]),
+                    BLet(
+                      mkParam(5, "cMix1", TyUnknown),
+                      EMakeClosure("m:mixedEnvCb", [AVar(1)]),
+                      BLet(
+                        mkParam(6, "cMix2", TyUnknown),
+                        EMakeClosure("m:mixedEnvCb", [AVar(1), AVar(1)]),
+                        BLet(
+                          mkParam(7, "rMix1", TyUnknown),
+                          EOracleCall(
+                            "std:mutArrayWithReadView",
+                            [AVar(0), AVar(5)]
+                          ),
+                          BLet(
+                            mkParam(8, "rMix2", TyUnknown),
+                            EOracleCall(
+                              "std:mutArrayWithReadView",
+                              [AVar(0), AVar(6)]
+                            ),
+                            BLet(
+                              mkParam(9, "cIo", TyUnknown),
+                              EMakeClosure("m:rvIoCb", [AVar(1)]),
+                              BLet(
+                                mkParam(10, "rIo", TyUnknown),
+                                EOracleCall(
+                                  "std:mutArrayWithReadViewIO",
+                                  [AVar(0), AVar(9), AVar(2)]
+                                ),
+                                BReturn(AVar(10))
+                              )
+                            )
+                          )
+                        )
+                      )
+                    )
+                  )
+                )
+              } in
+              let rvProg = mkProg(
+                [],
+                [],
+                [badArityCb, mixedEnvCb, rvIoCb, rvDriver],
+                Some("m:rvDriver")
+              ) in
+              let polyRepRc = lowerToCirRc(
+                mkProg(
+                  [],
+                  [],
+                  [
+                    {
+                      id = "m:polyRep",
+                      name = Some("polyRep"),
+                      params = [mkParam(0, "a", TyMutArray(Some(TyPoly)))],
+                      retType = TyUnit,
+                      body = BReturn(ALit(LitUnit))
+                    }
+                  ],
+                  Some("m:polyRep")
+                )
+              ) in
+              expectValidAndCheck(
+                rvProg,
+                out =>
+                  let @Some(fBad) = findFn(out.fns, "m:badArityCb")
+                    else fail("missing m:badArityCb") in
+                  let @Some(fMix) = findFn(out.fns, "m:mixedEnvCb")
+                    else fail("missing m:mixedEnvCb") in
+                  let @Some(fIo) = findFn(out.fns, "m:rvIoCb")
+                    else fail("missing m:rvIoCb") in
+                  expectAll([
+                    expectEq(reprLabel(rArrElem), "array(uint8)"),
+                    expectEq(reprLabel(rMutBuf), "mut-array(uint8)"),
+                    expectEq(reprLabel(rPolyMut), "mut-array(none)"),
+                    expectVarTy(pFn, 0, TyArray(None)),
+                    expectVarTy(pFn, 1, TyMutArray(None)),
+                    expectEq(show(pFn.retType), show(TyReadSlice(None))),
+                    expectVarTy(fBad, 1, TyUnknown),
+                    expectVarTy(fMix, 1, TyUnknown),
+                    expectVarTy(fMix, 2, TyUnknown),
+                    expectVarTy(fIo, 0, TyFinPrim),
+                    expectVarTy(fIo, 1, TyReadSlice(Some(TyScalar(SUInt8)))),
+                    expectVarTy(fIo, 3, TyScalar(SUInt8)),
+                    expectEq(
+                      formatTypeReport(polyRepRc),
+                      "types m:polyRep: known=2 unknown=0 scalar=0 simd=0 arrays=0"
+                    )
+                  ])
+              )
+          )
+        ]
       )
     ]
   )

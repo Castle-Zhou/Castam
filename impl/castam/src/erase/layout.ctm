@@ -161,30 +161,33 @@ dropListInt <- <A: Type>(xs, n) =>
       @[_, ...rest] => dropListInt<A>(rest, n - 1)
     }
 
-resolveInLetEnv: (CoreTerm, List(CoreTerm), Int) -> CoreTerm
-resolveInLetEnv <- (term, letVals, fuel) =>
-  if fuel <= 0 then
-    term
-  else
-    match (letVals) {
-      @[] => term,
-      _ =>
-        match (term) {
-          @Var(idx, _) =>
-            match (listGetInt<CoreTerm>(letVals, idx)) {
-              @Some(boundVal) =>
-                resolveInLetEnv(
-                  boundVal,
-                  dropListInt<CoreTerm>(letVals, idx + 1),
-                  fuel - 1
-                ),
-              @None => coreSubstMany(term, letVals)
-            },
-          @MultiplicityType(m, inner, sp) =>
-            MultiplicityType(m, resolveInLetEnv(inner, letVals, fuel - 1), sp),
-          _ => coreSubstMany(term, letVals)
-        }
-    }
+substLetSeq: (CoreTerm, List(CoreTerm)) -> CoreTerm
+substLetSeq <- (term, letVals) =>
+  match (letVals) {
+    @[] => term,
+    @[v, ...rest] => substLetSeq(coreSubstMany(term, [v]), rest)
+  }
+
+resolveInLetEnv: (CoreTerm, List(CoreTerm)) -> CoreTerm
+resolveInLetEnv <- (term, letVals) =>
+  match (letVals) {
+    @[] => term,
+    _ =>
+      match (term) {
+        @Var(idx, _) =>
+          match (listGetInt<CoreTerm>(letVals, idx)) {
+            @Some(boundVal) =>
+              resolveInLetEnv(
+                boundVal,
+                dropListInt<CoreTerm>(letVals, idx + 1)
+              ),
+            @None => substLetSeq(term, letVals)
+          },
+        @MultiplicityType(m, inner, sp) =>
+          MultiplicityType(m, resolveInLetEnv(inner, letVals), sp),
+        _ => substLetSeq(term, letVals)
+      }
+  }
 
 peelRecordLetsAndProject: (CoreTerm, String, List(CoreTerm)) -> Maybe(CoreTerm)
 peelRecordLetsAndProject <- (term, key, letVals) =>
@@ -193,7 +196,7 @@ peelRecordLetsAndProject <- (term, key, letVals) =>
       peelRecordLetsAndProject(body, key, [val, ...letVals]),
     @RecordValue(entries, _) =>
       match (findRecordEntryValue(entries, key)) {
-        @Some(entryVal) => Some(resolveInLetEnv(entryVal, letVals, 64)),
+        @Some(entryVal) => Some(resolveInLetEnv(entryVal, letVals)),
         @None => None
       },
     _ => None
@@ -284,7 +287,7 @@ elemReprOptFromArg = (globalEnv, visited, depth, args, idx, recur) =>
     @Some(elemTerm) =>
       let r = recur(globalEnv, visited, depth - 1, elemTerm) in
       match (r) {
-        @ReprUnknown => None,
+        @ReprUnknown | @ReprPoly => None,
         _ => Some(r)
       },
     @None => None
@@ -396,7 +399,7 @@ exportErasedTermRepr <- term =>
           match (listGetInt<CoreTerm>(flat.args, 1)) {
             @Some(et) =>
               match (exportErasedTermRepr(et)) {
-                @ReprUnknown => ReprArray(None),
+                @ReprUnknown | @ReprPoly => ReprArray(None),
                 r => ReprArray(Some(r))
               },
             @None => ReprArray(None)
@@ -405,7 +408,7 @@ exportErasedTermRepr <- term =>
           match (listGetInt<CoreTerm>(flat.args, 1)) {
             @Some(et) =>
               match (exportErasedTermRepr(et)) {
-                @ReprUnknown => ReprMutArray(None),
+                @ReprUnknown | @ReprPoly => ReprMutArray(None),
                 r => ReprMutArray(Some(r))
               },
             @None => ReprMutArray(None)
@@ -414,7 +417,7 @@ exportErasedTermRepr <- term =>
           match (listGetInt<CoreTerm>(flat.args, 2)) {
             @Some(et) =>
               match (exportErasedTermRepr(et)) {
-                @ReprUnknown => ReprReadSlice(None),
+                @ReprUnknown | @ReprPoly => ReprReadSlice(None),
                 r => ReprReadSlice(Some(r))
               },
             @None => ReprReadSlice(None)

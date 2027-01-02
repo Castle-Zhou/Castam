@@ -411,17 +411,20 @@ formatFnAllocLine = fn =>
 formatAllocReport: CirRcProgram -> String
 formatAllocReport = prog => Strings.join(map(prog.fns, formatFnAllocLine), "\n")
 
+isUnknownOrPolyTy: CirType -> Bool
+isUnknownOrPolyTy = @TyUnknown | @TyPoly => True <| _ => False
+
 countCirType: (CirType, FnTypeCounts) -> FnTypeCounts
 countCirType = (ty, c) =>
   match (ty) {
     @TyUnknown | @TyPoly => { ...c, unknown = c.unknown + 1 },
     @TyScalar(_) => { ...c, known = c.known + 1, scalar = c.scalar + 1 },
     @TySimd(_) | @TyMask(_) => { ...c, known = c.known + 1, simd = c.simd + 1 },
-    @TyArray(@Some(_)) | @TyMutArray(@Some(_)) | @TyReadSlice(@Some(_)) => {
-      ...c,
-      known = c.known + 1,
-      arrays = c.arrays + 1
-    },
+    @TyArray(@Some(e)) | @TyMutArray(@Some(e)) | @TyReadSlice(@Some(e)) =>
+      if isUnknownOrPolyTy(e) then
+        { ...c, known = c.known + 1 }
+      else
+        { ...c, known = c.known + 1, arrays = c.arrays + 1 },
     _ => { ...c, known = c.known + 1 }
   }
 

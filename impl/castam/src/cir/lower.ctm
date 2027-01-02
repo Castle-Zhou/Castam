@@ -233,6 +233,9 @@ collectLayoutTypes <- (layouts, acc) =>
       collectLayoutTypes(rest, nextAcc)
   }
 
+normalizeElemCirType: CirType -> Maybe(CirType)
+normalizeElemCirType = @TyUnknown | @TyPoly => None <| ty => Some(ty)
+
 reprHintToCirType: (ReprHint, Maps.Map(String, CirType)) -> CirType
 reprHintToCirType <- (repr, layoutTypes) =>
   match (repr) {
@@ -258,13 +261,13 @@ reprHintToCirType <- (repr, layoutTypes) =>
     @ReprFin => TyFinPrim,
     @ReprArray(@None) => TyArray(None),
     @ReprArray(@Some(elem)) =>
-      TyArray(Some(reprHintToCirType(elem, layoutTypes))),
+      TyArray(normalizeElemCirType(reprHintToCirType(elem, layoutTypes))),
     @ReprMutArray(@None) => TyMutArray(None),
     @ReprMutArray(@Some(elem)) =>
-      TyMutArray(Some(reprHintToCirType(elem, layoutTypes))),
+      TyMutArray(normalizeElemCirType(reprHintToCirType(elem, layoutTypes))),
     @ReprReadSlice(@None) => TyReadSlice(None),
     @ReprReadSlice(@Some(elem)) =>
-      TyReadSlice(Some(reprHintToCirType(elem, layoutTypes))),
+      TyReadSlice(normalizeElemCirType(reprHintToCirType(elem, layoutTypes))),
     @ReprFn => TyFn,
     @ReprRecord => TyRecord(None),
     @ReprChoice => TyChoice(None),
